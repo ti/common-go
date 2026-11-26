@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [SQLite, tables from structs, counters](#sqlite-tables-from-structs-counters-8191ea0-2026-11-25) | `8191ea0` | 2026-11-25 |
 | [Client IP](#client-ip-5ef0166-2026-11-19) | `5ef0166` | 2026-11-19 |
 | [Platform capabilities](#platform-capabilities-af101ba-to-fd97b61-2026-11-18-to-2026-11-19) | `af101ba` to `fd97b61` | 2026-11-18 to 2026-11-19 |
 | [OIDC relying party](#oidc-relying-party-1247dd8-to-80d3e63-2026-11-06-to-2026-11-16) | `1247dd8` to `80d3e63` | 2026-11-06 to 2026-11-16 |
@@ -17,6 +18,56 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## SQLite, tables from structs, counters (`8191ea0`, 2026-11-25)
+
+Unreleased. One commit. It builds for an existing consumer unchanged; the entries under Changed and Fixed change
+the behaviour of the counters, read "what to do" if you use `IncrCounter`, `DecrCounter` or `GetCounter`.
+
+### Added
+
+- **SQLite** as a `database.Database` backend: `sqlite:///abs/path.db`, `sqlite:rel/path.db`, `sqlite::memory:`.
+  Blank-import `github.com/ti/common-go/dependencies/sql/sqlite`, which registers the scheme and links the
+  driver (`modernc.org/sqlite`, pure Go, no cgo); programs that only use MySQL or PostgreSQL do not link it.
+  Defaults: WAL, 5 s busy timeout, foreign keys on, immediate transactions. Times are stored as UTC text,
+  slices, maps and structs as JSON text. See `dependencies/sql/README.md`, "SQLite".
+- `migrate`: the dialect `migrate.SQLite` and `NNNN_name.sqlite.sql` files. On SQLite a run is one transaction.
+- **Tables from structs**: `sql.CreateTableSQL(dialect, model, opts...)` and `(*sql.SQL).EnsureTable(ctx, model, opts...)`
+  for PostgreSQL, MySQL and SQLite; the table is named after the struct, columns after the `json` tags, keys and
+  indexes come from an optional `sql` tag, from options (`WithTableName`, `WithPrimaryKey`, `WithIndexes`,
+  `WithColumnType`, `WithAutoID`, `WithProjectColumn`) or from a `database.Schema` (`WithSchema`).
+  `sql.TableName`, `(*sql.SQL).Dialect`.
+- `(*sql.SQL).EnsureCounterTable(ctx, table)`: the table the counters work on, on the three dialects.
+- `dbtest`: the counter contract (`Counters`) and `dbtest.CounterTable`. **What to do** if you run `dbtest.Run`
+  against a SQL backend of your own: create `dbtest_counters` first; `dbtest.Migrations` has it (`0002_counters`).
+
+### Changed
+
+- **One counter contract on every backend** (`docs/guides/database.md`, "Counters"). A counter that does not
+  exist reads 0; the first increment of 1 yields `start` (a new counter becomes `start + count - 1`);
+  `DecrCounter` does nothing to a counter that does not exist; a counter may reach zero and go below it and is
+  never removed implicitly. What changed per backend:
+  - MongoDB: `DecrCounter` no longer deletes a counter that reaches zero or less. Before, the next
+    `IncrCounter` started over at `start`, and an increment made between the decrement and the delete was lost.
+  - SQL: `GetCounter` of a counter that does not exist returns `0, nil` instead of `NotFound`.
+  - mock: a new counter becomes `start + count - 1` (it was `start + count`), and `DecrCounter` of a counter
+    that does not exist no longer creates it with a negative value.
+
+  **What to do:** tests on the mock that assert the value after the first `IncrCounter` expect one less; code
+  that relied on MongoDB removing a counter at zero, or on `NotFound` from the SQL `GetCounter`, must check the
+  value instead.
+- MySQL: a statement on a table that does not exist (error 1146) is `NotFound`, as on PostgreSQL, not `Unknown`.
+
+### Fixed
+
+- SQL: `IncrCounter` and `DecrCounter` did not work on PostgreSQL (MySQL syntax), and on every dialect they ran
+  outside the transaction of a `WithTransaction` handle, so a rollback did not undo them.
+- SQL: `IncrCounter` on a handle without a project failed when it had to create the counter (one placeholder
+  too many).
+
+### Deprecated
+
+- `sql.GenerateScheme`, `sql.TransformScheme`: MySQL only, no keys or indexes. Use `CreateTableSQL` / `EnsureTable`.
 
 ## Client IP (`5ef0166`, 2026-11-19)
 
