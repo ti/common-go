@@ -15,8 +15,8 @@ import (
 // parameters. A caller may build a key from request data (a filter field, an
 // update mask, a sort parameter), so every identifier is checked against a
 // strict grammar before a statement is assembled, and anything else is
-// InvalidArgument. Quoting alone would not do: MySQL and PostgreSQL escape
-// quotes differently and the PostgreSQL path rewrites the statement.
+// InvalidArgument. Quoting alone would not do: MySQL, PostgreSQL and SQLite
+// escape quotes differently and the PostgreSQL path rewrites the statement.
 var (
 	// A column, or a table (optionally schema-qualified).
 	identRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

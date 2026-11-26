@@ -6,15 +6,18 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/ti/common-go/dependencies/database"
 	csql "github.com/ti/common-go/dependencies/sql"
 	"github.com/ti/common-go/dependencies/sql/migrate"
+	_ "github.com/ti/common-go/dependencies/sql/sqlite"
 )
 
 func TestSplit(t *testing.T) {
@@ -87,6 +90,16 @@ func TestSplitDialects(t *testing.T) {
 			[]string{"SELECT '`'", "SELECT 1 # 2", "SELECT 3"},
 		},
 		{
+			"sqlite: backtick and bracket identifiers", migrate.SQLite,
+			"SELECT `a;b`, [c;d] FROM t; SELECT 2",
+			[]string{"SELECT `a;b`, [c;d] FROM t", "SELECT 2"},
+		},
+		{
+			"sqlite: backslashes, hashes and dollars are ordinary characters", migrate.SQLite,
+			`INSERT INTO p VALUES ('C:\'); SELECT e'\'; SELECT '$$;$$' # 1; SELECT $a$ ; SELECT 5`,
+			[]string{`INSERT INTO p VALUES ('C:\')`, `SELECT e'\'`, "SELECT '$$;$$' # 1", "SELECT $a$", "SELECT 5"},
+		},
+		{
 			"mysql: a backslash escapes the quote", migrate.MySQL,
 			`INSERT INTO p VALUES ('it\'s; one'); SELECT 2`,
 			[]string{`INSERT INTO p VALUES ('it\'s; one')`, "SELECT 2"},
@@ -115,6 +128,7 @@ func TestLoad(t *testing.T) {
 		"m/0001_one.mysql.sql":    {Data: []byte("SELECT 'my'")},
 		"m/0003_three.sql":        {Data: []byte("SELECT 3")},
 		"m/0003_three.mysql.sql":  {Data: []byte("SELECT 'my3'")},
+		"m/0002_two.sqlite.sql":   {Data: []byte("SELECT 'lite2'")},
 		"m/README.md":             {Data: []byte("ignored")},
 	}
 	pg, err := migrate.Load(fsys, "m", migrate.Postgres)
@@ -134,6 +148,13 @@ func TestLoad(t *testing.T) {
 	}
 	if my[0].SQL != "SELECT 'my'" || my[2].SQL != "SELECT 'my3'" {
 		t.Fatalf("mysql did not prefer its own files: %+v", my)
+	}
+	lite, err := migrate.Load(fsys, "m", migrate.SQLite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lite) != 2 || lite[0].SQL != "SELECT 'lite2'" || lite[1].File != "0003_three.sql" {
+		t.Fatalf("sqlite files: %+v", lite)
 	}
 	if len(pg[0].Checksum) != 64 || pg[0].Checksum == my[0].Checksum {
 		t.Fatalf("checksums: %q %q", pg[0].Checksum, my[0].Checksum)
@@ -165,6 +186,7 @@ func TestLoadRefusesUnsplittableBodies(t *testing.T) {
 		"postgres BEGIN ATOMIC":                   {migrate.Postgres, atomic},
 		"mysql procedure":                         {migrate.MySQL, procedure},
 		"mysql trigger":                           {migrate.MySQL, "CREATE TABLE t (a int, b int);\n" + trigger},
+		"sqlite trigger":                          {migrate.SQLite, "CREATE TRIGGER trg AFTER INSERT ON t BEGIN UPDATE t SET a = 1; UPDATE t SET b = 2; END"},
 		"mysql DELIMITER":                         {migrate.MySQL, "DELIMITER //\n" + procedure + "//\nDELIMITER ;"},
 		"mysql DELIMITER even with the directive": {migrate.MySQL, "-- migrate:no-split\nDELIMITER //\n" + procedure + "//"},
 	} {
@@ -185,9 +207,10 @@ func TestLoadRefusesUnsplittableBodies(t *testing.T) {
 	for name, tc := range map[string]struct {
 		dialect, body string
 	}{
-		"postgres dollar body":   {migrate.Postgres, "CREATE FUNCTION g() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql; SELECT 1"},
-		"postgres plain BEGIN":   {migrate.Postgres, "CREATE TABLE begin_log (id int); INSERT INTO begin_log VALUES (1)"},
-		"mysql plain statements": {migrate.MySQL, "CREATE TABLE a (id int); CREATE INDEX a_idx ON a (id)"},
+		"postgres dollar body":    {migrate.Postgres, "CREATE FUNCTION g() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql; SELECT 1"},
+		"postgres plain BEGIN":    {migrate.Postgres, "CREATE TABLE begin_log (id int); INSERT INTO begin_log VALUES (1)"},
+		"mysql plain statements":  {migrate.MySQL, "CREATE TABLE a (id int); CREATE INDEX a_idx ON a (id)"},
+		"sqlite plain statements": {migrate.SQLite, "CREATE TABLE begin_log (id int); CREATE INDEX a_idx ON begin_log (id)"},
 	} {
 		got, err := migrate.Load(one(tc.body), ".", tc.dialect)
 		if err != nil || got[0].NoSplit {
@@ -211,8 +234,25 @@ func TestUpNoSplitMySQL(t *testing.T) {
 	}, "SELECT migrate_test_fn(41)", "DROP FUNCTION IF EXISTS migrate_test_fn")
 }
 
+func TestUpNoSplitSQLite(t *testing.T) {
+	db, dialect := openSQLite(t)
+	runUpNoSplit(t, db, dialect, fstest.MapFS{
+		"0001_t.sql": {Data: []byte("CREATE TABLE migrate_test_t (a int, b int)")},
+		"0002_trg.sql": {Data: []byte("-- migrate:no-split\nCREATE TRIGGER migrate_test_trg AFTER INSERT ON migrate_test_t\n" +
+			"BEGIN\n  UPDATE migrate_test_t SET a = 40;\n  UPDATE migrate_test_t SET a = a + 2;\nEND")},
+		"0003_row.sql": {Data: []byte("INSERT INTO migrate_test_t (a) VALUES (0)")},
+	}, "SELECT a FROM migrate_test_t", "DROP TABLE IF EXISTS migrate_test_t")
+	if err := migrate.Up(t.Context(), db, dialect, fstest.MapFS{"0001_vacuum.sql": {Data: []byte("VACUUM")}}); err == nil {
+		t.Error("VACUUM cannot run in the transaction of a run: want an error")
+	}
+}
+
 func testUpNoSplit(t *testing.T, env string, fsys fstest.MapFS, query, drop string) {
 	db, dialect := open(t, env)
+	runUpNoSplit(t, db, dialect, fsys, query, drop)
+}
+
+func runUpNoSplit(t *testing.T, db *sql.DB, dialect string, fsys fstest.MapFS, query, drop string) {
 	const books = "migrate_test_nosplit"
 	cleanup := func() {
 		_, _ = db.ExecContext(context.Background(), drop)
@@ -230,7 +270,7 @@ func testUpNoSplit(t *testing.T, env string, fsys fstest.MapFS, query, drop stri
 }
 
 func TestUpRejectsBadInput(t *testing.T) {
-	if err := migrate.Up(t.Context(), nil, "sqlite", fstest.MapFS{}); err == nil {
+	if err := migrate.Up(t.Context(), nil, "oracle", fstest.MapFS{}); err == nil {
 		t.Error("unsupported dialect: want an error")
 	}
 	if err := migrate.Up(t.Context(), nil, migrate.Postgres, fstest.MapFS{}, migrate.WithTable("x; DROP TABLE y")); err == nil {
@@ -253,12 +293,83 @@ func open(t *testing.T, env string) (*sql.DB, string) {
 	return db.(*csql.SQL).DB, u.Scheme
 }
 
+// openSQLite returns a pool on a SQLite file of the test's own.
+func openSQLite(t *testing.T) (*sql.DB, string) {
+	db, err := database.New(t.Context(), "sqlite://"+filepath.ToSlash(filepath.Join(t.TempDir(), "migrate.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(context.Background()) })
+	return db.(*csql.SQL).DB, migrate.SQLite
+}
+
 func TestUpPostgres(t *testing.T) { testUp(t, "TEST_POSTGRES_URI") }
 
 func TestUpMySQL(t *testing.T) { testUp(t, "TEST_MYSQL_URI") }
 
+func TestUpSQLite(t *testing.T) {
+	db, dialect := openSQLite(t)
+	runUp(t, db, dialect)
+}
+
+// On SQLite a run is one transaction: a failure also undoes the migrations
+// the run applied before it, and a pool without a busy timeout still waits
+// for the lock.
+func TestUpSQLiteRunIsAtomic(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "atomic.db")
+	db, err := sql.Open("sqlite", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := t.Context()
+	fsys := fstest.MapFS{
+		"0001_a.sql": {Data: []byte("CREATE TABLE a (id int)")},
+		"0002_b.sql": {Data: []byte("CREATE TABLE b (id int); INSERT INTO nope VALUES (1)")},
+	}
+	if err := migrate.Up(ctx, db, migrate.SQLite, fsys); err == nil || !strings.Contains(err.Error(), "0002_b.sql") {
+		t.Fatalf("failing run: %v", err)
+	}
+	var n int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("objects left by a failed run = %d, %v", n, err)
+	}
+	// Another connection holds the write lock for a while.
+	writer, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{"PRAGMA busy_timeout = 5000", "BEGIN IMMEDIATE", "CREATE TABLE other (id int)"} {
+		if _, err := writer.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fsys["0002_b.sql"] = &fstest.MapFile{Data: []byte("CREATE TABLE b (id int)")}
+	if err := migrate.Up(ctx, db, migrate.SQLite, fsys, migrate.WithLockTimeout(100*time.Millisecond)); err == nil ||
+		!strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("Up against a held lock: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- migrate.Up(ctx, db, migrate.SQLite, fsys) }()
+	time.Sleep(200 * time.Millisecond)
+	if _, err := writer.ExecContext(ctx, "COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("Up after the lock was released: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM schema_migrations").Scan(&n); err != nil || n != 2 {
+		t.Fatalf("bookkeeping rows = %d, %v", n, err)
+	}
+}
+
 func testUp(t *testing.T, env string) {
 	db, dialect := open(t, env)
+	runUp(t, db, dialect)
+}
+
+func runUp(t *testing.T, db *sql.DB, dialect string) {
 	ctx := t.Context()
 	const books = "migrate_test_migrations"
 	drop := func() {

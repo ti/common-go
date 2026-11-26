@@ -62,7 +62,7 @@ jobs:
       - name: No CJK text in code or docs
         run: |
           if grep -rlP '[\x{3000}-\x{303f}\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{ff00}-\x{ffef}]' \
-               --include='*.go' --include='*.md' --include='*.proto' --include='*.yaml' --include='*.yml' \
+               --include='*.go' --include='*.md' --include='*.proto' --include='*.yaml' --include='*.yml' --include='*.sql' \
                --include='*.ts' --include='*.js' --include='*.py' --include='*.html' \
                --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=gen . ; then
             echo "::error::Non-English text found in the files above"; exit 1

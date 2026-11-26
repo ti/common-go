@@ -15,7 +15,8 @@ func ConvertError(err error) error {
 		// if the database is not found, return the error
 		var code codes.Code
 		switch mySQLError.Number {
-		case 1049:
+		// ER_BAD_DB_ERROR, ER_NO_SUCH_TABLE
+		case 1049, 1146:
 			code = codes.NotFound
 		// ER_DUP_ENTRY: a unique key is already taken
 		case 1062, 1602:

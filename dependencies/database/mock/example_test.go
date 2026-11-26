@@ -117,10 +117,10 @@ func ExampleMock_counter() {
 		_ = db.Close(ctx)
 	}()
 
-	// Initialize and increment counter
-	_ = db.IncrCounter(ctx, "stats", "page_views", 0, 1)
-	_ = db.IncrCounter(ctx, "stats", "page_views", 0, 1)
-	_ = db.IncrCounter(ctx, "stats", "page_views", 0, 1)
+	// The counter starts at 1: that is what the first increment yields.
+	_ = db.IncrCounter(ctx, "stats", "page_views", 1, 1)
+	_ = db.IncrCounter(ctx, "stats", "page_views", 1, 1)
+	_ = db.IncrCounter(ctx, "stats", "page_views", 1, 1)
 
 	// Get counter value
 	value, _ := db.GetCounter(ctx, "stats", "page_views")

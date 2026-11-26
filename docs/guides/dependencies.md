@@ -68,6 +68,7 @@ Group names are matched case-insensitively; groups without configuration are ski
 |---|---|---|---|
 | `database.Database` (+ `WithNewFns(database.New)`) or `*database.DB` | `mysql` | `mysql://user:pass@host:3306/db?charset=utf8mb4&parseTime=true` | blank-import `dependencies/sql`; see [database.md](database.md) |
 | same | `postgres` | `postgres://user:pass@host:5432/db?sslmode=disable` | blank-import `dependencies/sql` |
+| same | `sqlite` | `sqlite:///var/lib/app/app.db`, `sqlite:data/app.db`, `sqlite::memory:` | blank-import `dependencies/sql/sqlite` (pure Go driver); an embedded database in one file |
 | same, or `*mongo.Mongo` | `mongodb` | `mongodb://user:pass@host:27017/db?authSource=admin` | blank-import `dependencies/mongo`; the path (database) is required |
 | same | `mock` | `mock://local/db` | in-memory; blank-import `dependencies/database/mock` |
 | `*redis.Redis` | `redis`, `rediss` (TLS) | `redis://user:pass@h1:6379,h2:6379?db=0&client=app` | `master=` (Sentinel), `cache=true` (client-side cache), `shuffle=true` |

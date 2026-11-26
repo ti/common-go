@@ -19,10 +19,11 @@ import (
 	"github.com/ti/common-go/grpcmux"
 
 	// Database drivers register their URI schemes (mock://, mongodb://,
-	// mysql://, postgres://). Import the ones your deployment uses.
+	// mysql://, postgres://, sqlite:). Import the ones your deployment uses.
 	_ "github.com/ti/common-go/dependencies/database/mock"
 	_ "github.com/ti/common-go/dependencies/mongo"
 	_ "github.com/ti/common-go/dependencies/sql"
+	_ "github.com/ti/common-go/dependencies/sql/sqlite"
 )
 
 // Config is the file configuration (configs/config.yaml).

@@ -12,7 +12,12 @@ import (
 	"github.com/ti/common-go/dependencies/database"
 )
 
-// GenerateScheme gen scheme
+// GenerateScheme returns a MySQL CREATE TABLE statement for data, with an
+// `_id` and a `project` column.
+//
+// Deprecated: use CreateTableSQL or (*SQL).EnsureTable, which know the three
+// dialects, keys and indexes (with WithAutoID and WithProjectColumn for the
+// same two columns).
 func GenerateScheme(table string, data any) string {
 	var scheme strings.Builder
 	fmt.Fprintf(&scheme, "create table %s \n("+
@@ -102,7 +107,9 @@ func GenerateAutoExpScheme(dbName, table, expiriedAtField string) string {
 	return query
 }
 
-// TransformScheme transform any object to sql scheme
+// TransformScheme lists the columns of a struct with MySQL types.
+//
+// Deprecated: use CreateTableSQL.
 func TransformScheme(ptrVal any) database.D {
 	v := reflect.ValueOf(ptrVal).Elem()
 	t := v.Type()
@@ -186,6 +193,9 @@ func convertDocsToSet(scheme string, d database.D) (query string, args []any) {
 			// into the statement).
 			expr := fmt.Sprintf("JSON_REMOVE(`%s`, JSON_UNQUOTE(JSON_SEARCH(JSON_EXTRACT(`%s` ,'$[*].%s'), 'one', ?)))",
 				jsonKey, jsonKey, jsonSubKey)
+			if scheme == schemeSQLite {
+				expr = sqliteArrayRemove(jsonKey, jsonSubKey)
+			}
 			query += fmt.Sprintf("%s`%s` = %s ", cond, jsonKey, expr)
 			args = append(args, fmt.Sprint(v.Value))
 			continue

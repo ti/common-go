@@ -15,6 +15,7 @@ import (
 
 	"github.com/ti/common-go/dependencies/sql/adapters/mysql"
 	"github.com/ti/common-go/dependencies/sql/adapters/postgres"
+	"github.com/ti/common-go/dependencies/sql/adapters/sqlite"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -571,7 +572,11 @@ func decodeExs(scheme string, exs []*EX, timeLoc *time.Location) error {
 				return fmt.Errorf("error unmarshal %s for %w", vs, err)
 			}
 		} else if v.IsTime {
-			t, err := parseSQLTime(vs, timeLoc)
+			parseLoc := timeLoc
+			if scheme == schemeSQLite {
+				parseLoc = time.UTC // see layoutTimeSQLite
+			}
+			t, err := parseSQLTime(vs, parseLoc)
 			if err != nil || t.IsZero() {
 				continue
 			}
@@ -580,6 +585,9 @@ func decodeExs(scheme string, exs []*EX, timeLoc *time.Location) error {
 				ts := &timestamppb.Timestamp{Seconds: t.UTC().Unix()}
 				v.Field.Set(reflect.ValueOf(ts))
 			case timeType:
+				if scheme == schemeSQLite && timeLoc != nil {
+					t = t.In(timeLoc)
+				}
 				v.Field.Set(reflect.ValueOf(t))
 			default:
 				return fmt.Errorf("error time type %s", v.Type)
@@ -664,6 +672,8 @@ func convertSQLError(scheme string, err error) error {
 			return mysql.ConvertError(err)
 		case schemePostgres:
 			return postgres.ConvertError(err)
+		case schemeSQLite:
+			return sqlite.ConvertError(err)
 		}
 	}
 	return status.Error(code, msg)
@@ -674,66 +684,84 @@ func (s *SQL) DeleteOne(ctx context.Context, table string, conds database.C) (co
 	return s.Delete(ctx, table, conds)
 }
 
-// IncrCounter +1 a value
+// Counters. The contract shared by the backends is spelled out, and tested,
+// in database/dbtest (testCounters). The counter table has the columns
+// project, key and count with a unique key on (project, key);
+// EnsureCounterTable creates it.
+
+// addToCounter adds delta to an existing counter and reports whether there
+// was one.
+func (s *SQL) addToCounter(ctx context.Context, counterTable, key string, delta int64) (bool, error) {
+	query := fmt.Sprintf("UPDATE `%s` SET count = count + ? WHERE ", counterTable)
+	args := []any{delta}
+	if s.project != "" {
+		query += queryProject
+		args = append(args, s.project)
+	}
+	n, err := s.ExecQuery(ctx, query+queryKey, append(args, key)...)
+	return n > 0, err
+}
+
+// IncrCounter adds count to a counter. A counter that does not exist yet
+// becomes start+count-1: start is the value the first increment of 1 yields.
 func (s *SQL) IncrCounter(ctx context.Context, counterTable, key string, start int64, count int64) error {
 	if err := checkTable(counterTable); err != nil {
 		return err
 	}
-	query := "UPDATE " + counterTable + fmt.Sprintf(" SET count = count + %d WHERE ", count)
-	var args []any
-	if s.project != "" {
-		query += queryProject
-		args = append(args, s.project)
-	}
-	query += queryKey
-	args = append(args, key)
-	ret, err := s.ExecContext(ctx, query, args...)
-	if err != nil {
+	if found, err := s.addToCounter(ctx, counterTable, key, count); err != nil || found {
 		return err
 	}
-	rowsAffected, _ := ret.RowsAffected()
-	if rowsAffected == 0 {
-		query = "INSERT INTO " + counterTable + " ("
-		args = []any{}
-		if s.project != "" {
-			query += queryFieldProject
-			args = append(args, s.project)
-		}
-		query += fmt.Sprintf("`key`,count) VALUES (?,?,?) ON DUPLICATE KEY UPDATE count = count + %d;", count)
-		args = append(args, key, start+count-1)
-		_, err = s.ExecContext(ctx, query, args...)
-		if err != nil {
-			return convertSQLError(s.scheme, err)
-		}
-		return nil
+	// Create the counter. Another caller may do the same at this moment; the
+	// unique key decides who creates it and the other one adds to it.
+	columns, args := "`key`,count", []any{key, start + count - 1}
+	if s.project != "" {
+		columns, args = queryFieldProject+columns, append([]any{s.project}, args...)
 	}
-	return nil
+	insert := fmt.Sprintf("INSERT INTO `%s` (%s) VALUES (%s) ", counterTable, columns,
+		strings.TrimSuffix(strings.Repeat("?,", len(args)), ","))
+	switch s.scheme {
+	case schemePostgres:
+		// DO UPDATE would need the columns of the unique key spelled out.
+		created, err := s.ExecQuery(ctx, insert+"ON CONFLICT DO NOTHING", args...)
+		if err != nil || created > 0 {
+			return err
+		}
+		_, err = s.addToCounter(ctx, counterTable, key, count)
+		return err
+	case schemeSQLite:
+		insert += "ON CONFLICT DO UPDATE SET count = count + ?"
+	default:
+		insert += "ON DUPLICATE KEY UPDATE count = count + ?"
+	}
+	_, err := s.ExecQuery(ctx, insert, append(args, count)...)
+	return err
 }
 
-// DecrCounter decr the counter of a table
+// DecrCounter subtracts count from a counter. A counter that does not exist
+// is left alone; one that exists may reach zero and go below it.
 func (s *SQL) DecrCounter(ctx context.Context, counterTable, key string, count int64) error {
 	if err := checkTable(counterTable); err != nil {
 		return err
 	}
-	query := "UPDATE " + counterTable + fmt.Sprintf(" SET count = count - %d WHERE ", count)
-	var args []any
-	if s.project != "" {
-		query += queryProject
-		args = append(args, s.project)
-	}
-	query += queryKey
-	args = append(args, key)
-	_, err := s.ExecContext(ctx, query, args...)
-	if err != nil {
-		return convertSQLError(s.scheme, err)
-	}
-	return nil
+	_, err := s.addToCounter(ctx, counterTable, key, -count)
+	return err
 }
 
-// GetCounter Decr Counter
-// the counter table for example:
-// ```create table counter (`_id` bigint unsigned auto_increment, `project` CHAR(64) not null, `key` CHAR(12),
-// `count` int, KEY (`project`), UNIQUE KEY (`project`,`key`), constraint counter_pk primary key (_id));```
+// counterRow is the model of a counter table.
+type counterRow struct {
+	Key   string `json:"key"`
+	Count int64  `json:"count" sql:"notnull"`
+}
+
+// EnsureCounterTable creates the table IncrCounter, DecrCounter and
+// GetCounter work on when it does not exist: the columns project, key and
+// count, with (project, key) as the primary key.
+func (s *SQL) EnsureCounterTable(ctx context.Context, counterTable string) error {
+	return s.EnsureTable(ctx, &counterRow{}, WithTableName(counterTable), WithPrimaryKey("key"), WithProjectColumn())
+}
+
+// GetCounter returns the value of a counter; a counter that does not exist
+// reads 0.
 func (s *SQL) GetCounter(ctx context.Context, counterTable, key string) (int64, error) {
 	if err := checkTable(counterTable); err != nil {
 		return 0, err
@@ -748,8 +776,11 @@ func (s *SQL) GetCounter(ctx context.Context, counterTable, key string) (int64, 
 	args = append(args, key)
 	var count int64
 	err := s.QueryRowContext(ctx, query, args...).Scan(&count)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
 	if err != nil {
 		return 0, convertSQLError(s.scheme, err)
 	}
-	return count, err
+	return count, nil
 }

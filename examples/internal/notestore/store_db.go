@@ -42,8 +42,8 @@ var _ Store = (*DBStore)(nil)
 // NewDBStore prepares the schema and returns the store. It is safe to call
 // from every replica at startup:
 //
-//   - on PostgreSQL and MySQL it applies the embedded migrations (one
-//     replica at a time, each migration once);
+//   - on PostgreSQL, MySQL and SQLite it applies the embedded migrations
+//     (one replica at a time, each migration once);
 //   - on MongoDB and the mock it ensures the indexes, which is idempotent.
 func NewDBStore(ctx context.Context, db database.Database) (*DBStore, error) {
 	db = database.Unwrap(db)

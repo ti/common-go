@@ -12,8 +12,11 @@ import (
 
 	"github.com/ti/common-go/dependencies/sql/adapters/mysql"
 	"github.com/ti/common-go/dependencies/sql/adapters/postgres"
+	"github.com/ti/common-go/dependencies/sql/adapters/sqlite"
 
 	sqldblogger "github.com/simukti/sqldb-logger"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/ti/common-go/dependencies/database"
 	"github.com/ti/common-go/log"
@@ -32,9 +35,16 @@ type SQL struct {
 	dbName          string
 	scheme          string
 	project         string
+	// keep holds one connection of an in-memory SQLite database open: the
+	// database is dropped when its last connection closes.
+	keep *sql.Conn
 }
 
 // New sql client, exp: mysql://user:password@127.0.0.1:3306?log=info
+//
+// The mysql and postgres drivers are linked with this package. The sqlite
+// scheme needs its driver, which is linked by a blank import of
+// github.com/ti/common-go/dependencies/sql/sqlite (see sqlite.go).
 func New(ctx context.Context, uri string) (database.Database, error) {
 	u, err := url.Parse(uri)
 	if err != nil {
@@ -47,6 +57,7 @@ func New(ctx context.Context, uri string) (database.Database, error) {
 const (
 	schemeMysql    = "mysql"
 	schemePostgres = "postgres"
+	schemeSQLite   = "sqlite"
 )
 
 func init() {
@@ -76,6 +87,9 @@ func (s *SQL) Init(ctx context.Context, u *url.URL) error {
 		query.Del(k)
 	}
 	u.RawQuery = query.Encode()
+	if u.Scheme == schemeSQLite {
+		return s.initSQLite(ctx, u)
+	}
 	var err error
 	s.DB, err = newSQLClient(u, s.logMode)
 	if err != nil {
@@ -112,6 +126,8 @@ func convertError(scheme string, err error) error {
 		return mysql.ConvertError(err)
 	case schemePostgres:
 		return postgres.ConvertError(err)
+	case schemeSQLite:
+		return sqlite.ConvertError(err)
 	default:
 		return err
 	}
@@ -126,7 +142,13 @@ func newSQLClient(uri *url.URL, logMode string) (*sql.DB, error) {
 	if uri.Scheme != schemeMysql {
 		dsn = uri.Scheme + "://" + dsn
 	}
-	db, err := sql.Open(uri.Scheme, dsn)
+	return openDB(uri.Scheme, dsn, logMode)
+}
+
+// openDB opens a pool for a registered database/sql driver, wrapped with the
+// statement logger when logMode is set.
+func openDB(driverName, dsn, logMode string) (*sql.DB, error) {
+	db, err := sql.Open(driverName, dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -170,6 +192,9 @@ func (s sqlLogger) Log(ctx context.Context, level sqldblogger.Level, msg string,
 
 // Close Sql close
 func (s *SQL) Close(_ context.Context) error {
+	if s.keep != nil {
+		_ = s.keep.Close()
+	}
 	return s.DB.Close()
 }
 
@@ -182,6 +207,9 @@ func (s *SQL) EnsureIndex(ctx context.Context, table string, field []string, uni
 
 // EnsureDatabase ensures that the database has been created
 func (s *SQL) EnsureDatabase(ctx context.Context) error {
+	if s.scheme == schemeSQLite {
+		return nil // the file is created when it is opened
+	}
 	s.uri.Path = "/"
 	sqlDB, err := newSQLClient(s.uri, s.logMode)
 	if err != nil {
@@ -196,6 +224,10 @@ func (s *SQL) EnsureDatabase(ctx context.Context) error {
 
 // AutoExpirieData Automatic data expiration
 func (s *SQL) AutoExpirieData(ctx context.Context, table, expiriedAtField string) error {
+	if s.scheme == schemeSQLite {
+		return status.Error(codes.Unimplemented, "AutoExpirieData needs the MySQL event scheduler; "+
+			"on SQLite delete expired rows with background.Every")
+	}
 	query := GenerateAutoExpScheme(s.dbName, table, expiriedAtField)
 	_, err := s.ExecContext(ctx, query)
 	return err

@@ -425,7 +425,9 @@ func (m *Mongo) Count(ctx context.Context, table string, conds database.C) (int6
 	return ret, nil
 }
 
-// IncrCounter incr counter
+// IncrCounter adds count to a counter. A counter that does not exist yet
+// becomes start+count-1: start is the value the first increment of 1 yields.
+// Callers racing to create a counter need a unique index on (project, key).
 func (m *Mongo) IncrCounter(ctx context.Context, counterTable, key string, start, count int64) error {
 	ctx = m.sessionContext(ctx)
 	col := m.Collection(counterTable)
@@ -446,13 +448,16 @@ func (m *Mongo) IncrCounter(ctx context.Context, counterTable, key string, start
 			})
 			if errInsert != nil {
 				if IsConflictError(errInsert) {
-					return col.FindOneAndUpdate(ctx, filter, bson.M{"$inc": bson.M{"count": count}}).Err()
+					// Another caller created it meanwhile (the unique index
+					// on project and key decides): add to that one.
+					return convertToStatusError(counterTable,
+						col.FindOneAndUpdate(ctx, filter, bson.M{"$inc": bson.M{"count": count}}).Err())
 				}
-				return status.Errorf(codes.Internal, "insert counter error %s", errInsert)
+				return convertToStatusError(counterTable, errInsert)
 			}
 			return nil
 		}
-		return status.Errorf(codes.Internal, "find docs error %s", err)
+		return convertToStatusError(counterTable, err)
 	}
 	return nil
 }
@@ -465,7 +470,8 @@ type counter struct {
 	Count   int64         `bson:"count"`
 }
 
-// DecrCounter Decr Counter
+// DecrCounter subtracts count from a counter; see database/dbtest for the
+// contract shared by the backends.
 func (m *Mongo) DecrCounter(ctx context.Context, counterTable, key string, count int64) error {
 	ctx = m.sessionContext(ctx)
 	col := m.Collection(counterTable)
@@ -475,22 +481,18 @@ func (m *Mongo) DecrCounter(ctx context.Context, counterTable, key string, count
 			Value: key,
 		},
 	})
-	var docsNew counter
-	err := col.FindOneAndUpdate(ctx, filter, bson.M{"$inc": bson.M{"count": -1 * count}}).Decode(&docsNew)
-	if err != nil {
-		if IsNotFoundError(err) {
-			return nil
-		}
-		return status.Errorf(codes.Internal, "find docs error %s", err)
-	}
-	if docsNew.Count <= 0 {
-		_, err = col.DeleteOne(ctx, filter)
-		return err
+	// A counter that does not exist matches nothing and stays absent. One
+	// that reaches zero or less stays: it used to be deleted here, in a
+	// second step that could drop an increment made in between, and the
+	// next increment then started over at its start value.
+	if _, err := col.UpdateOne(ctx, filter, bson.M{"$inc": bson.M{"count": -1 * count}}); err != nil {
+		return convertToStatusError(counterTable, err)
 	}
 	return nil
 }
 
-// GetCounter Decr Counter
+// GetCounter returns the value of a counter; a counter that does not exist
+// reads 0.
 func (m *Mongo) GetCounter(ctx context.Context, counterTable, key string) (int64, error) {
 	ctx = m.sessionContext(ctx)
 	col := m.Collection(counterTable)

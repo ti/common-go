@@ -1,6 +1,6 @@
 # Databases
 
-`database.Database` is one interface for MySQL, PostgreSQL, MongoDB and an in-memory mock, so application code doesn't change when the store does. The URI scheme picks the driver.
+`database.Database` is one interface for MySQL, PostgreSQL, SQLite, MongoDB and an in-memory mock, so application code doesn't change when the store does. The URI scheme picks the driver.
 
 ## Drivers
 
@@ -10,10 +10,11 @@ Blank-import the drivers you use; each registers its schemes:
 |---|---|---|
 | `mysql://` | `_ "github.com/ti/common-go/dependencies/sql"` | go-sql-driver/mysql |
 | `postgres://` | `_ "github.com/ti/common-go/dependencies/sql"` | lib/pq |
+| `sqlite:` | `_ "github.com/ti/common-go/dependencies/sql/sqlite"` | modernc.org/sqlite (pure Go, no cgo); an embedded database in one file |
 | `mongodb://` | `_ "github.com/ti/common-go/dependencies/mongo"` | mongo-go-driver v2 |
 | `mock://` | `_ "github.com/ti/common-go/dependencies/database/mock"` | in-memory, for tests and local development |
 
-Importing `github.com/ti/common-go/dependencies/database/query` (for `PageQuery`/`StreamQuery`) also registers all of them.
+Importing `github.com/ti/common-go/dependencies/database/query` (for `PageQuery`/`StreamQuery`) also registers all of them except `sqlite:`, whose driver is only linked by its own import.
 
 ```go
 db, err := database.New(ctx, "postgres://app:secret@localhost:5432/app?sslmode=disable")
@@ -41,9 +42,16 @@ dependencies:
   # PostgreSQL
   db: postgres://user:pass@localhost:5432/app?sslmode=disable
   db: postgres://user:pass@db:5432/app?sslmode=require&connect_timeout=10&application_name=app
+
+  # SQLite: a file (created when missing; its directory must exist) or memory.
+  db: sqlite:///var/lib/app/app.db
+  db: sqlite:data/app.db
+  db: sqlite::memory:
 ```
 
 Driver options are passed through to the driver (see their documentation). Options read by the SQL adapter itself: `loc` (time zone for time values, default local), `compact` (MariaDB-compatible queries), `bustedIndex` (no JSON indexes, MySQL 5.7 and older), `updateTime`.
+
+SQLite is one writer at a time on one host. The adapter opens it in WAL mode with a 5 s busy timeout, foreign keys on and immediate transactions; every default can be overridden in the URI (`?_pragma=busy_timeout(10000)`). Details: [dependencies/sql](../../dependencies/sql/README.md#sqlite).
 
 ## Interface
 
@@ -92,7 +100,7 @@ Errors are gRPC status errors (for example `NotFound` when `FindOne` matches not
 | `Eq` (default), `Ne` | equal / not equal | times compare as instants |
 | `Lt`, `Lte`, `Gt`, `Gte` | range | all backends; MongoDB used to treat these as equality, see [upgrades](../upgrades/2026-Q4.md) |
 | `In`, `Nin` | value in / not in a slice | |
-| `Contains` | the array field holds the value | `text[]`/`bigint[]` on PostgreSQL, a JSON column on MySQL 8.0.17+, an array in MongoDB |
+| `Contains` | the array field holds the value | `text[]`/`bigint[]` on PostgreSQL, a JSON column on MySQL 8.0.17+, JSON text on SQLite, an array in MongoDB |
 
 Conditions are combined with AND. What is the same on every backend, and what is not:
 
@@ -100,10 +108,10 @@ Conditions are combined with AND. What is the same on every backend, and what is
 |---|---|---|
 | Result slices | `Find` fills `*[]T` and `*[]*T` | |
 | Errors | gRPC codes, see [Errors](#errors) | message texts |
-| `time.Time` | round-trips at **microsecond** precision on SQL | MongoDB stores **milliseconds** (BSON date): truncate before writing if you compare what you wrote with what you read. On SQL, times are written in the `loc` zone; use `timestamptz` on PostgreSQL, `datetime(6)` on MySQL, and set `loc=UTC` |
-| Slices of scalars (`[]string`) | read and written as a Go slice | PostgreSQL column type is an array (`text[]`), MySQL `json` |
-| Structs, maps, slices of structs | stored as JSON (`jsonb`/`json`) or a sub-document | querying inside them (`a.b`, `a[*].b`) is MySQL/MongoDB only |
-| String comparison | case-sensitive, bytewise order on PostgreSQL (with `COLLATE "C"` for ordered ids), MongoDB and the mock | MySQL's default collation is case-insensitive: declare id, owner and version columns `COLLATE utf8mb4_bin`, or `Alice` reads `alice`'s records |
+| `time.Time` | round-trips at **microsecond** precision on SQL | MongoDB stores **milliseconds** (BSON date): truncate before writing if you compare what you wrote with what you read. On SQL, times are written in the `loc` zone; use `timestamptz` on PostgreSQL, `datetime(6)` on MySQL, and set `loc=UTC`. SQLite stores text in UTC (`text` column), whatever `loc` is |
+| Slices of scalars (`[]string`) | read and written as a Go slice | PostgreSQL column type is an array (`text[]`), MySQL `json`, SQLite `text` (JSON) |
+| Structs, maps, slices of structs | stored as JSON (`jsonb`/`json`) or a sub-document | querying inside them (`a.b`, `a[*].b`) is MySQL/SQLite/MongoDB only |
+| String comparison | case-sensitive, bytewise order on PostgreSQL (with `COLLATE "C"` for ordered ids), SQLite, MongoDB and the mock | MySQL's default collation is case-insensitive: declare id, owner and version columns `COLLATE utf8mb4_bin`, or `Alice` reads `alice`'s records |
 | Empty values | `InsertOne` omits empty fields (column default / absent field); they read back as zero values | |
 | `UpdateOne` when nothing matches | | SQL and the mock return `0, nil`; MongoDB returns `NotFound`. `Repo` hides the difference |
 | `ReplaceOne` | | upserts on MongoDB and the mock; use `Repo.Replace` for a replace that never inserts |
@@ -131,7 +139,7 @@ Every backend reports failures as gRPC status errors with the same codes, so a h
 The recommended shape, with the scaffold template's `note.v1.NoteService` as the worked example ([`examples/internal/notestore`](../../examples/internal/notestore)):
 
 1. **The interface lives in the domain package**, next to the entity and the domain errors, and knows nothing about databases. The service depends on it.
-2. **One implementation on `database.Database`** serves PostgreSQL, MySQL, MongoDB and the mock; the URI of the dependency picks the engine.
+2. **One implementation on `database.Database`** serves PostgreSQL, MySQL, SQLite, MongoDB and the mock; the URI of the dependency picks the engine.
 3. **Tests run the same behaviour suite** against `mock://` always and against real engines when a URI is configured.
 
 ```go
@@ -251,6 +259,22 @@ page, err := query.PageQuery[User](ctx, db, "users", &database.PageQueryRequest{
 
 For exports and batch jobs, iterate with `FindRows` to keep memory flat.
 
+## Counters
+
+`IncrCounter`, `DecrCounter` and `GetCounter` keep named integers in a table of their own, for sequence numbers, quotas and statistics. The contract is the same on every backend and is part of the conformance suite:
+
+```go
+err := db.IncrCounter(ctx, "counters", "orders", 1000, 1) // 1000, then 1001, 1002, ...
+err := db.DecrCounter(ctx, "counters", "orders", 1)
+n, err := db.GetCounter(ctx, "counters", "orders")
+```
+
+- `IncrCounter(table, key, start, count)` adds `count`. On a counter that does not exist yet the first increment of 1 yields `start`, so the value becomes `start + count - 1`; `start` is ignored afterwards.
+- `DecrCounter` subtracts `count`. It does nothing to a counter that does not exist. A counter may reach zero and go below it; it is never removed implicitly.
+- `GetCounter` of a counter that does not exist is `0`.
+- Increments are atomic and none is lost under concurrency. Callers racing to create the same counter need a unique key on `(project, key)`: on SQL the table from `(*sql.SQL).EnsureCounterTable(ctx, table)` has it as its primary key; on MongoDB create it with `database.EnsureIndexes(ctx, db, table, database.Index{Fields: []string{"project", "key"}, Unique: true})`.
+- Counters take part in transactions, and the views of `GetDatabase` have counters of their own (the mock ignores the project, as everywhere).
+
 ## Schema and indexes
 
 **SQL: forward-only migrations**, embedded in the binary and applied at startup ([`dependencies/sql/migrate`](../../dependencies/sql/migrate/migrate.go)):
@@ -262,11 +286,17 @@ var migrations embed.FS
 err := db.(*sql.SQL).Migrate(ctx, migrations, migrate.WithDir("migrations"))
 ```
 
-- Files are `NNNN_name.sql`, or `NNNN_name.postgres.sql` / `NNNN_name.mysql.sql` when the dialects differ. They are applied in version order, once, and recorded with a SHA-256 in `schema_migrations` (`migrate.WithTable` for a component of its own). An applied file that was edited or removed fails the run; fix mistakes with a new migration. There are no down migrations.
-- Safe with several replicas starting at once: the run holds a session lock (`pg_advisory_lock` / `GET_LOCK`) on a dedicated connection, so replicas migrate one after the other.
-- On PostgreSQL a migration and its bookkeeping row are one transaction. MySQL commits implicitly on DDL, so keep MySQL migrations to one statement each or make them idempotent (`IF NOT EXISTS`).
-- A statement whose body contains bare semicolons cannot be split: a MySQL procedure, function, trigger or event with `BEGIN ... END`, and a PostgreSQL function with `BEGIN ATOMIC ... END`. Put such an object alone in a file whose first line is `-- migrate:no-split`; the file is then sent as one statement. Without the directive the run fails when the migrations are loaded, naming the file. `DELIMITER` is a command of the `mysql` client, not SQL, and is always refused. PostgreSQL bodies in dollar quotes (`$$ ... $$`) need no directive.
+- Files are `NNNN_name.sql`, or `NNNN_name.postgres.sql` / `NNNN_name.mysql.sql` / `NNNN_name.sqlite.sql` when the dialects differ. They are applied in version order, once, and recorded with a SHA-256 in `schema_migrations` (`migrate.WithTable` for a component of its own). An applied file that was edited or removed fails the run; fix mistakes with a new migration. There are no down migrations.
+- Safe with several replicas starting at once: the run holds a session lock (`pg_advisory_lock` / `GET_LOCK`) on a dedicated connection, so replicas migrate one after the other. SQLite has no session locks: there the whole run is one write transaction (`BEGIN IMMEDIATE`), which waits for other writers the same way.
+- On PostgreSQL a migration and its bookkeeping row are one transaction. MySQL commits implicitly on DDL, so keep MySQL migrations to one statement each or make them idempotent (`IF NOT EXISTS`). On SQLite a failing run leaves nothing behind, including the migrations it applied before the failing one; `VACUUM` and `PRAGMA journal_mode` cannot run in a transaction and do not belong in a migration.
+- A statement whose body contains bare semicolons cannot be split: a MySQL procedure, function, trigger or event with `BEGIN ... END`, a SQLite trigger, and a PostgreSQL function with `BEGIN ATOMIC ... END`. Put such an object alone in a file whose first line is `-- migrate:no-split`; the file is then sent as one statement. Without the directive the run fails when the migrations are loaded, naming the file. `DELIMITER` is a command of the `mysql` client, not SQL, and is always refused. PostgreSQL bodies in dollar quotes (`$$ ... $$`) need no directive.
 - Statements are split at semicolons and sent one by one; no multi-statement driver mode is needed. The splitter follows each dialect's rules for quotes, comments (`--`, `/* */`, `#` on MySQL), backslash escapes (MySQL strings and PostgreSQL `E'..'`) and PostgreSQL `$tag$` bodies.
+
+**SQL without migrations: tables from structs.** For tests, prototypes and tools, `EnsureTable` derives the table from the struct (name, `json` tags, an optional `sql` tag) and, with `WithSchema`, from the schema of the collection, on all three dialects. It creates what is missing and never alters a table, so a schema that evolves belongs in migrations; `sql.CreateTableSQL(dialect, model)` prints the statements to start one from. See [dependencies/sql](../../dependencies/sql/README.md#tables-from-structs).
+
+```go
+err := db.(*sql.SQL).EnsureTable(ctx, &Note{}, sql.WithSchema(notesSchema))
+```
 
 **MongoDB and the mock: ensure indexes at startup.**
 
@@ -277,7 +307,7 @@ err := database.EnsureIndexes(ctx, db, "notes",
 )
 ```
 
-It is idempotent and safe from several replicas (`createIndexes` is a no-op for an identical index). An index with the same name or keys but other options is an error: that is drift, not a race. The mock keeps no indexes but enforces the unique ones, so duplicate inserts are `AlreadyExists` in tests as in production. `EnsureIndexes` also works on SQL (the table must exist; `CREATE INDEX IF NOT EXISTS` on PostgreSQL, a tolerated duplicate on MySQL), but migrations are the better home for SQL indexes. `NewDBStore` in the example shows one startup path for all engines: migrate on SQL, ensure indexes elsewhere.
+It is idempotent and safe from several replicas (`createIndexes` is a no-op for an identical index). An index with the same name or keys but other options is an error: that is drift, not a race. The mock keeps no indexes but enforces the unique ones, so duplicate inserts are `AlreadyExists` in tests as in production. `EnsureIndexes` also works on SQL (the table must exist; `CREATE INDEX IF NOT EXISTS` on PostgreSQL and SQLite, a tolerated duplicate on MySQL), but migrations are the better home for SQL indexes. `NewDBStore` in the example shows one startup path for all engines: migrate on SQL, ensure indexes elsewhere.
 
 ## Transactions
 
@@ -292,7 +322,7 @@ err := database.Transact(ctx, db, func(ctx context.Context, tx database.Database
 })
 ```
 
-`Transact` commits when the function returns nil and rolls back on an error or a panic. Reads through `tx` see the transaction's own writes. MySQL and PostgreSQL always support it; MongoDB needs a replica set or mongos. The mock restores a snapshot on rollback (all-or-nothing for one transaction; it does not isolate concurrent ones). A transaction the engine aborts because of a conflict with another one is `database.IsConflict`.
+`Transact` commits when the function returns nil and rolls back on an error or a panic. Reads through `tx` see the transaction's own writes. MySQL, PostgreSQL and SQLite always support it (SQLite runs one write transaction at a time; the others wait up to the busy timeout); MongoDB needs a replica set or mongos. The mock restores a snapshot on rollback (all-or-nothing for one transaction; it does not isolate concurrent ones). A transaction the engine aborts because of a conflict with another one is `database.IsConflict`.
 
 Most single-record writes do not need a transaction: compare-and-swap on a version is cheaper and works on a standalone MongoDB too.
 
@@ -318,13 +348,14 @@ Every `Repo` operation runs in an OpenTelemetry client span named `<operation> <
   go test ./dependencies/...
   ```
 
-  Without the variables those tests are skipped and only the mock runs.
+  Without the variables those tests are skipped and only the mock and SQLite (embedded, a temporary file) run.
+- For tests that need real SQL (migrations, constraints, raw statements) without a server, use SQLite: `database.New(ctx, "sqlite::memory:")`.
 - Give your store one behaviour suite and run it the same way; `examples/internal/notestore/store_test.go` is the template.
 
 ## Package documentation
 
 - [dependencies/database](../../dependencies/database/README.md): interface details and transactions
-- [dependencies/sql](../../dependencies/sql/README.md): MySQL/PostgreSQL adapter, schema helpers
+- [dependencies/sql](../../dependencies/sql/README.md): MySQL/PostgreSQL/SQLite adapter, tables from structs (`EnsureTable`)
 - [dependencies/sql/migrate](../../dependencies/sql/migrate/migrate.go): forward-only migration runner
 - [dependencies/database/dbtest](../../dependencies/database/dbtest/dbtest.go): conformance suite
 - [examples/internal/notestore](../../examples/internal/notestore): the worked repository example

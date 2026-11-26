@@ -1,10 +1,10 @@
 // Package dbtest is the conformance suite of the storage layer: one set of
 // behavioural tests that every database.Database backend must pass, so that
-// code tested against the mock behaves the same on PostgreSQL, MySQL and
-// MongoDB.
+// code tested against the mock behaves the same on PostgreSQL, MySQL, SQLite
+// and MongoDB.
 //
-// The backends of this module run it in their own tests (the real engines
-// when TEST_POSTGRES_URI, TEST_MYSQL_URI or TEST_MONGODB_URI is set). A
+// The backends of this module run it in their own tests (SQLite always, the
+// servers when TEST_POSTGRES_URI, TEST_MYSQL_URI or TEST_MONGODB_URI is set). A
 // product with its own backend, or its own wrapper around one, can run it
 // too.
 package dbtest
@@ -29,8 +29,12 @@ import (
 // first with Migrations; document stores create it on the first write.
 const Table = "dbtest_items"
 
-// Migrations holds the SQL schema of Table for dependencies/sql/migrate
-// (directory "migrations").
+// CounterTable is the table of the counters the suite increments. SQL
+// backends must create it first with Migrations as well.
+const CounterTable = "dbtest_counters"
+
+// Migrations holds the SQL schema of Table and CounterTable for
+// dependencies/sql/migrate (directory "migrations").
 //
 //go:embed migrations/*.sql
 var Migrations embed.FS
@@ -95,6 +99,7 @@ func Run(t *testing.T, db database.Database, opts Options) {
 		{"List", s.testList},
 		{"PageTokens", s.testPageTokens},
 		{"Transactions", s.testTransactions},
+		{"Counters", s.testCounters},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s.reset(t)
@@ -115,6 +120,9 @@ func (s *suite) reset(t *testing.T) {
 	t.Helper()
 	if _, err := s.db.Delete(t.Context(), Table, database.C{{Key: "id", Value: "", C: database.Ne}}); err != nil {
 		t.Fatalf("reset: %v", err)
+	}
+	if _, err := s.db.Delete(t.Context(), CounterTable, database.C{{Key: "key", Value: "", C: database.Ne}}); err != nil {
+		t.Fatalf("reset counters: %v", err)
 	}
 }
 
@@ -646,4 +654,123 @@ func (s *suite) testTransactions(t *testing.T) {
 	if ok, err := s.items.Scope("alice").Exists(ctx, "i003"); err != nil || ok {
 		t.Fatalf("after panic: exists = %v, %v (want false)", ok, err)
 	}
+}
+
+// testCounters fixes the contract of IncrCounter, DecrCounter and GetCounter:
+//
+//   - a counter that does not exist reads 0;
+//   - IncrCounter adds count; on a counter that does not exist the first
+//     increment of 1 yields start, so the value becomes start+count-1
+//     (start is the first number of a sequence: with start 1000 the calls
+//     hand out 1000, 1001, ...). start is ignored once the counter exists;
+//   - DecrCounter subtracts count and does nothing to a counter that does
+//     not exist. A counter may reach zero and go below it; it is never
+//     removed implicitly;
+//   - concurrent increments are not lost, including the ones that race to
+//     create the counter (which needs the unique key on project and key);
+//   - counters take part in transactions.
+func (s *suite) testCounters(t *testing.T) {
+	ctx := t.Context()
+	// Unique per (project, key): two callers creating the same counter must
+	// not make two of them. SQL tables declare it as their primary key.
+	if err := database.EnsureIndexes(ctx, s.db, CounterTable,
+		database.Index{Fields: []string{"project", "key"}, Unique: true}); err != nil {
+		t.Fatalf("EnsureIndexes: %v", err)
+	}
+	want := func(key string, want int64, what string) {
+		t.Helper()
+		got, err := s.db.GetCounter(ctx, CounterTable, key)
+		if err != nil || got != want {
+			t.Fatalf("%s: counter %q = %d, %v (want %d)", what, key, got, err, want)
+		}
+	}
+	do := func(what string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	want("orders", 0, "a counter that does not exist")
+	do("DecrCounter of a missing counter", s.db.DecrCounter(ctx, CounterTable, "orders", 3))
+	want("orders", 0, "after DecrCounter of a missing counter")
+	// The decrement above did not create the counter: it still starts at start.
+	do("first IncrCounter", s.db.IncrCounter(ctx, CounterTable, "orders", 1000, 1))
+	want("orders", 1000, "first increment of 1")
+	do("IncrCounter", s.db.IncrCounter(ctx, CounterTable, "orders", 1000, 1))
+	want("orders", 1001, "second increment of 1")
+	do("IncrCounter by 5", s.db.IncrCounter(ctx, CounterTable, "orders", 7, 5))
+	want("orders", 1006, "increment of 5 with another start")
+	do("DecrCounter", s.db.DecrCounter(ctx, CounterTable, "orders", 6))
+	want("orders", 1000, "decrement of 6")
+	// A first increment of more than one.
+	do("first IncrCounter by 10", s.db.IncrCounter(ctx, CounterTable, "batch", 1, 10))
+	want("batch", 10, "first increment of 10 from start 1")
+	want("orders", 1000, "another key")
+	// Zero and below: the counter stays, and the next increment continues
+	// from its value instead of starting over.
+	do("DecrCounter to zero", s.db.DecrCounter(ctx, CounterTable, "batch", 10))
+	want("batch", 0, "decrement to zero")
+	do("IncrCounter from zero", s.db.IncrCounter(ctx, CounterTable, "batch", 500, 2))
+	want("batch", 2, "increment after reaching zero")
+	do("DecrCounter below zero", s.db.DecrCounter(ctx, CounterTable, "batch", 5))
+	want("batch", -3, "decrement below zero")
+	do("IncrCounter from below zero", s.db.IncrCounter(ctx, CounterTable, "batch", 500, 1))
+	want("batch", -2, "increment from below zero")
+	// A key is data, never statement text.
+	const hostile = "k' OR '1'='1"
+	do("IncrCounter with a hostile key", s.db.IncrCounter(ctx, CounterTable, hostile, 1, 1))
+	want(hostile, 1, "hostile key")
+	want("orders", 1000, "after the hostile key")
+
+	// Concurrent callers, all racing to create the counter first.
+	const writers, each = 8, 5
+	var (
+		wg     sync.WaitGroup
+		failed atomic.Value
+	)
+	for range writers {
+		wg.Go(func() {
+			for range each {
+				if err := s.db.IncrCounter(ctx, CounterTable, "tickets", 1, 1); err != nil {
+					failed.Store(err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if err, _ := failed.Load().(error); err != nil {
+		t.Fatalf("concurrent IncrCounter: %v", err)
+	}
+	want("tickets", writers*each, "concurrent increments from start 1")
+
+	if s.opts.NoTransactions {
+		return
+	}
+	boom := fmt.Errorf("boom")
+	err := database.Transact(ctx, s.db, func(ctx context.Context, tx database.Database) error {
+		if err := tx.IncrCounter(ctx, CounterTable, "orders", 1000, 50); err != nil {
+			return err
+		}
+		if err := tx.IncrCounter(ctx, CounterTable, "in_tx", 1, 1); err != nil {
+			return err
+		}
+		if got, err := tx.GetCounter(ctx, CounterTable, "orders"); err != nil || got != 1050 {
+			return fmt.Errorf("read own write: %d, %w", got, err)
+		}
+		return boom
+	})
+	if err == nil || err.Error() != boom.Error() {
+		t.Fatalf("Transact error = %v, want boom", err)
+	}
+	want("orders", 1000, "after rollback")
+	want("in_tx", 0, "a counter created in a rolled back transaction")
+	do("Transact commit", database.Transact(ctx, s.db, func(ctx context.Context, tx database.Database) error {
+		if err := tx.IncrCounter(ctx, CounterTable, "orders", 1000, 50); err != nil {
+			return err
+		}
+		return tx.DecrCounter(ctx, CounterTable, "tickets", 40)
+	}))
+	want("orders", 1050, "after commit")
+	want("tickets", 0, "after commit")
 }

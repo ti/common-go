@@ -166,15 +166,18 @@ for rows.Next() {
 ### Counter Operations
 
 ```go
-// Initialize counter and increment
-err := db.IncrCounter(ctx, "counters", "page_views", 0, 1)
+// Add 1. A counter that does not exist yet starts at 1 (the start value is
+// what the first increment of 1 yields).
+err := db.IncrCounter(ctx, "counters", "page_views", 1, 1)
 
-// Decrement counter
+// Decrement counter (nothing happens to a counter that does not exist)
 err := db.DecrCounter(ctx, "counters", "page_views", 1)
 
-// Get counter value
+// Get counter value (0 for a counter that does not exist)
 value, err := db.GetCounter(ctx, "counters", "page_views")
 ```
+
+The counters follow the same contract as on the real engines; see [Counters](../../../docs/guides/database.md#counters).
 
 ### Transaction (Simulated)
 

@@ -122,3 +122,63 @@ func TestRollbackAfterCancelledRequest(t *testing.T) {
 	}
 	_, _ = db.Delete(t.Context(), table, nil)
 }
+
+// The views of GetDatabase have counters of their own under the same key.
+// (The contract of the counters is in the conformance suite.)
+func TestCounterProjects(t *testing.T) {
+	uri := os.Getenv("TEST_MONGODB_URI")
+	if uri == "" {
+		t.Skip("TEST_MONGODB_URI is not set")
+	}
+	ctx := t.Context()
+	db, err := database.New(ctx, uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const table = "dbtest_project_counters"
+	// Also runs as cleanup, when t.Context() is already cancelled.
+	clean := func() {
+		_, _ = db.Delete(context.Background(), table, database.C{{Key: "key", Value: "", C: database.Ne}})
+	}
+	clean()
+	t.Cleanup(func() {
+		clean()
+		_ = db.Close(context.Background())
+	})
+	if err := database.EnsureIndexes(ctx, db, table, database.Index{Fields: []string{"project", "key"}, Unique: true}); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := db.GetDatabase(ctx, "tenant-a")
+	b, _ := db.GetDatabase(ctx, "tenant-b")
+	for _, step := range []struct {
+		view  database.Database
+		delta int64
+	}{{a, 1}, {b, 10}, {a, 1}, {b, -4}, {a, 1}, {a, -3}, {a, 2}} {
+		if step.delta > 0 {
+			err = step.view.IncrCounter(ctx, table, "orders", 1, step.delta)
+		} else {
+			err = step.view.DecrCounter(ctx, table, "orders", -step.delta)
+		}
+		if err != nil {
+			t.Fatalf("step %+d: %v", step.delta, err)
+		}
+	}
+	for what, tc := range map[string]struct {
+		view database.Database
+		key  string
+		want int64
+	}{
+		// a: 1, 2, 3, down to 0 (the counter stays), then 2.
+		"tenant-a":        {a, "orders", 2},
+		"tenant-b":        {b, "orders", 6},
+		"a missing key":   {a, "missing", 0},
+		"a key of nobody": {b, "missing", 0},
+	} {
+		if got, err := tc.view.GetCounter(ctx, table, tc.key); err != nil || got != tc.want {
+			t.Errorf("%s: counter = %d, %v (want %d)", what, got, err, tc.want)
+		}
+	}
+	if n, err := db.Count(ctx, table, nil); err != nil || n != 2 {
+		t.Errorf("documents in the counter collection = %d, %v (want one per project)", n, err)
+	}
+}

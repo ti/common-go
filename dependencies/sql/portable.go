@@ -37,9 +37,15 @@ func (s *SQL) location() *time.Location {
 // Time values are sent as text with microsecond precision, in the zone of the
 // handle. PostgreSQL also gets the UTC offset, which timestamptz columns use
 // and plain timestamp columns ignore; MySQL DATETIME has no zone.
+//
+// SQLite has no time type: a time is a text value, compared as text. It is
+// therefore always written in UTC with a fixed width, whatever the loc
+// option says (loc only sets the zone of the values read back), which keeps
+// comparisons, ORDER BY and SQLite's own date functions correct.
 const (
 	layoutTimeMySQL    = "2006-01-02 15:04:05.999999"
 	layoutTimePostgres = "2006-01-02 15:04:05.999999Z07:00"
+	layoutTimeSQLite   = "2006-01-02 15:04:05.000000"
 )
 
 func formatTime(scheme string, t time.Time, loc *time.Location) string {
@@ -47,8 +53,11 @@ func formatTime(scheme string, t time.Time, loc *time.Location) string {
 		//nolint:gosmopolitan // the documented default of the loc option
 		loc = time.Local
 	}
-	if scheme == schemePostgres {
+	switch scheme {
+	case schemePostgres:
 		return t.In(loc).Format(layoutTimePostgres)
+	case schemeSQLite:
+		return t.UTC().Format(layoutTimeSQLite)
 	}
 	return t.In(loc).Format(layoutTimeMySQL)
 }
@@ -112,6 +121,12 @@ func buildWhere(scheme, project string, conds database.C, compact bool) (string,
 				continue
 			}
 		}
+		if scheme == schemeSQLite && strings.Contains(c.Key, ".") {
+			q, a := sqliteJSONCond(c)
+			parts = append(parts, q)
+			args = append(args, a...)
+			continue
+		}
 		q, a := tidySQLConds(database.C{c}, compact)
 		parts = append(parts, strings.TrimSpace(q))
 		args = append(args, a...)
@@ -121,11 +136,13 @@ func buildWhere(scheme, project string, conds database.C, compact bool) (string,
 
 // containsSQL is the predicate "the array column holds the bound value".
 // PostgreSQL stores slices of scalars as arrays (text[], bigint[]); MySQL
-// stores them as JSON.
+// and SQLite store them as JSON.
 func containsSQL(scheme string, compact bool, column string) string {
 	switch {
 	case scheme == schemePostgres:
 		return fmt.Sprintf("? = ANY(`%s`)", column)
+	case scheme == schemeSQLite:
+		return fmt.Sprintf("EXISTS (SELECT 1 FROM json_each(`%s`) WHERE value = ?)", column)
 	case compact:
 		return fmt.Sprintf("JSON_CONTAINS(`%s`, JSON_QUOTE(?))", column)
 	default:
@@ -238,7 +255,7 @@ func (s *SQL) EnsureIndexes(ctx context.Context, table string, indexes ...databa
 		if idx.Unique {
 			unique = "UNIQUE "
 		}
-		if s.scheme == schemePostgres {
+		if s.scheme == schemePostgres || s.scheme == schemeSQLite {
 			ifNotExists = "IF NOT EXISTS "
 		}
 		query := fmt.Sprintf("CREATE %sINDEX %s`%s` ON `%s` (%s)",

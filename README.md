@@ -3,7 +3,7 @@
 `github.com/ti/common-go` is the foundation for proto-first Go services:
 
 - **One implementation, every protocol.** A gRPC service implementation is served as native gRPC, REST (from `google.api.http` annotations), ConnectRPC and plain HTTP from one `grpcmux.Server`, with no code generation beyond the gRPC stubs. Validation, metrics, recovery and the rest of the interceptor chain behave the same on every protocol.
-- **URI-driven dependencies.** Databases (MySQL, PostgreSQL, MongoDB, in-memory mock), Redis, Kafka, HTTP and gRPC clients are declared as struct fields and configured with one URI each, such as `mongodb://host/db` or `dns://svc:8081?timeout=5s`.
+- **URI-driven dependencies.** Databases (MySQL, PostgreSQL, SQLite, MongoDB, in-memory mock), Redis, Kafka, HTTP and gRPC clients are declared as struct fields and configured with one URI each, such as `mongodb://host/db` or `dns://svc:8081?timeout=5s`.
 - **Batteries included.** JSON logs with request context, Prometheus metrics, optional OpenTelemetry tracing, auth hooks, CORS, health and readiness endpoints, and graceful shutdown that drains in-flight requests.
 - **Small concurrency helpers.** `async.Future` for typed fan-out/await, and `graceful` for process lifecycle.
 
@@ -58,7 +58,7 @@ grpcurl -plaintext -d '{"name":"World"}' localhost:8081 hello.v1.GreeterService/
 ```go
 type Dependencies struct {
 	dependencies.Dependency                      // marks the struct for config.Init
-	DB    database.Database `required:"false"`  // mysql://, postgres://, mongodb://, mock://
+	DB    database.Database `required:"false"`  // mysql://, postgres://, sqlite:, mongodb://, mock://
 	Users *dephttp.HTTP                          // http(s)://host?timeout=5s&try=2
 }
 

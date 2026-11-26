@@ -180,7 +180,8 @@ func TestMockDatabase(t *testing.T) {
 	})
 
 	t.Run("Counter", func(t *testing.T) {
-		// Increment counter
+		// A new counter: the first increment of 1 yields the start value,
+		// so an increment of 5 from start 100 is 104.
 		err := db.IncrCounter(ctx, "stats", "page_views", 100, 5)
 		if err != nil {
 			t.Fatal("IncrCounter failed:", err)
@@ -192,8 +193,8 @@ func TestMockDatabase(t *testing.T) {
 			t.Fatal("GetCounter failed:", err)
 		}
 
-		if value != 105 {
-			t.Errorf("Expected counter value 105, got %d", value)
+		if value != 104 {
+			t.Errorf("Expected counter value 104, got %d", value)
 		}
 
 		// Decrement counter
@@ -207,8 +208,8 @@ func TestMockDatabase(t *testing.T) {
 			t.Fatal("GetCounter failed:", err)
 		}
 
-		if value != 100 {
-			t.Errorf("Expected counter value 100, got %d", value)
+		if value != 99 {
+			t.Errorf("Expected counter value 99, got %d", value)
 		}
 	})
 

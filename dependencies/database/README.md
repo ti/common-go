@@ -1,6 +1,6 @@
 # database
 
-`database.Database` is the storage interface shared by the MySQL/PostgreSQL ([`dependencies/sql`](../sql/README.md)), MongoDB (`dependencies/mongo`) and in-memory ([`dependencies/database/mock`](mock/README.md)) implementations. Implementations register a URI scheme with `database.RegisterImplements`; `database.New(ctx, uri)` (or a `*database.DB` dependency field) picks one by scheme.
+`database.Database` is the storage interface shared by the MySQL/PostgreSQL/SQLite ([`dependencies/sql`](../sql/README.md)), MongoDB (`dependencies/mongo`) and in-memory ([`dependencies/database/mock`](mock/README.md)) implementations. Implementations register a URI scheme with `database.RegisterImplements`; `database.New(ctx, uri)` (or a `*database.DB` dependency field) picks one by scheme.
 
 Usage, connection strings and paging are covered in [docs/guides/database.md](../../docs/guides/database.md). This page lists the model.
 

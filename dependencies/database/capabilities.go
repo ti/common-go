@@ -41,7 +41,8 @@ type HealthChecker interface {
 }
 
 // SystemNamer is implemented by backends to name their engine with the
-// OpenTelemetry `db.system.name` value ("postgresql", "mysql", "mongodb").
+// OpenTelemetry `db.system.name` value ("postgresql", "mysql", "sqlite",
+// "mongodb").
 type SystemNamer interface {
 	DBSystem() string
 }
@@ -144,7 +145,7 @@ func SystemName(db Database) string {
 // rolls back when fn returns an error or panics. tx is the handle whose
 // operations belong to the transaction; ctx is passed through unchanged.
 //
-// Transactions need engine support: MySQL/PostgreSQL always, MongoDB only on
+// Transactions need engine support: MySQL/PostgreSQL/SQLite always, MongoDB only on
 // a replica set or mongos. An engine may abort a transaction that conflicts
 // with another one; that is reported as a conflict (IsConflict) and fn may be
 // run again by the caller.

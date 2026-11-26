@@ -1,16 +1,17 @@
 // Package migrate is a small forward-only SQL migration runner for
-// PostgreSQL and MySQL.
+// PostgreSQL, MySQL and SQLite.
 //
 // Migrations are files in an fs.FS (usually an embed.FS), named
 //
 //	0001_create_notes.sql            every dialect
 //	0002_add_index.postgres.sql      PostgreSQL only
 //	0002_add_index.mysql.sql         MySQL only
+//	0002_add_index.sqlite.sql        SQLite only
 //
 // A file is cut into statements at semicolons (Split). A statement whose body
 // contains bare semicolons cannot be cut that way: a MySQL stored procedure,
-// function, trigger or event with BEGIN ... END, and a PostgreSQL function
-// with BEGIN ATOMIC ... END. Put such an object alone in a file whose first
+// function, trigger or event with BEGIN ... END, a SQLite trigger, and a
+// PostgreSQL function with BEGIN ATOMIC ... END. Put such an object alone in a file whose first
 // line is
 //
 //	-- migrate:no-split
@@ -37,6 +38,13 @@
 // failing migration leaves no trace. MySQL commits implicitly on every DDL
 // statement, so a failing MySQL migration can be applied in part; write MySQL
 // migrations as one statement each, or idempotently (IF NOT EXISTS).
+//
+// SQLite has no session locks. There the whole run is one write transaction
+// (BEGIN IMMEDIATE): it waits for other writers, replicas sharing the file
+// run one after the other, and a failing run leaves no trace, including the
+// migrations it applied before the failing one. A statement that cannot run
+// inside a transaction (VACUUM, PRAGMA journal_mode) does not belong in a
+// migration.
 package migrate
 
 import (
@@ -54,12 +62,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ti/common-go/dependencies/sql/adapters/sqlite"
 )
 
 // Dialects.
 const (
 	Postgres = "postgres"
 	MySQL    = "mysql"
+	SQLite   = "sqlite"
 )
 
 // DefaultTable is the bookkeeping table.
@@ -122,14 +133,14 @@ func checkSplittable(m Migration, dialect string) error {
 		return nil
 	case dialect == Postgres && beginAtomicRE.MatchString(m.SQL):
 		return fmt.Errorf("migrate: %s: a BEGIN ATOMIC body contains semicolons; %s, or use a dollar-quoted body", m.File, hint)
-	case dialect == MySQL && compoundRE.MatchString(m.SQL):
+	case (dialect == MySQL || dialect == SQLite) && compoundRE.MatchString(m.SQL):
 		return fmt.Errorf("migrate: %s: a BEGIN ... END body contains semicolons; %s", m.File, hint)
 	}
 	return nil
 }
 
 var (
-	fileRE  = regexp.MustCompile(`^(\d+)_([A-Za-z0-9_\-]+?)(?:\.(postgres|mysql))?\.sql$`)
+	fileRE  = regexp.MustCompile(`^(\d+)_([A-Za-z0-9_\-]+?)(?:\.(postgres|mysql|sqlite))?\.sql$`)
 	tableRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
@@ -152,7 +163,7 @@ func Load(fsys fs.FS, dir, dialect string) ([]Migration, error) {
 		}
 		m := fileRE.FindStringSubmatch(e.Name())
 		if m == nil {
-			return nil, fmt.Errorf("migrate: %s: want NNNN_name.sql or NNNN_name.<postgres|mysql>.sql", e.Name())
+			return nil, fmt.Errorf("migrate: %s: want NNNN_name.sql or NNNN_name.<postgres|mysql|sqlite>.sql", e.Name())
 		}
 		if m[3] != "" && m[3] != dialect {
 			continue
@@ -193,13 +204,13 @@ func Load(fsys fs.FS, dir, dialect string) ([]Migration, error) {
 }
 
 // Up applies the migrations of fsys that are not recorded yet, in order.
-// dialect is Postgres or MySQL.
+// dialect is Postgres, MySQL or SQLite.
 func Up(ctx context.Context, db *sql.DB, dialect string, fsys fs.FS, opts ...Option) error {
 	cfg := config{table: DefaultTable, dir: ".", lockTimeout: 2 * time.Minute, logf: func(string, ...any) {}}
 	for _, o := range opts {
 		o(&cfg)
 	}
-	if dialect != Postgres && dialect != MySQL {
+	if dialect != Postgres && dialect != MySQL && dialect != SQLite {
 		return fmt.Errorf("migrate: unsupported dialect %q", dialect)
 	}
 	if !tableRE.MatchString(cfg.table) {
@@ -223,7 +234,16 @@ func Up(ctx context.Context, db *sql.DB, dialect string, fsys fs.FS, opts ...Opt
 	// Unlock even when ctx was cancelled meanwhile; closing the connection
 	// would release the lock too, but returning it to the pool would not.
 	defer r.unlock(context.WithoutCancel(ctx))
-	return r.up(ctx, migrations)
+	if err := r.up(ctx, migrations); err != nil {
+		return err
+	}
+	if dialect == SQLite {
+		// The lock is the transaction of the run (see lock).
+		if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+			return fmt.Errorf("migrate: commit: %w", err)
+		}
+	}
+	return nil
 }
 
 type runner struct {
@@ -242,7 +262,10 @@ func (r *runner) lockKey() int64 {
 func (r *runner) lock(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, r.cfg.lockTimeout)
 	defer cancel()
-	if r.dialect == Postgres {
+	switch r.dialect {
+	case SQLite:
+		return r.lockSQLite(ctx)
+	case Postgres:
 		if _, err := r.conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", r.lockKey()); err != nil {
 			return fmt.Errorf("migrate: lock: %w", err)
 		}
@@ -260,9 +283,36 @@ func (r *runner) lock(ctx context.Context) error {
 	return nil
 }
 
+// lockSQLite takes the write lock of the database file by opening the
+// transaction the whole run happens in. SQLite waits for the busy timeout of
+// the connection, which may be shorter than the lock timeout or zero, so a
+// busy database is tried again until ctx ends.
+func (r *runner) lockSQLite(ctx context.Context) error {
+	for {
+		_, err := r.conn.ExecContext(ctx, "BEGIN IMMEDIATE")
+		if err == nil {
+			return nil
+		}
+		if !sqlite.IsBusy(err) && ctx.Err() == nil {
+			return fmt.Errorf("migrate: lock: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("migrate: lock: timed out waiting for another migration run")
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 func (r *runner) unlock(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	if r.dialect == SQLite {
+		// Fails with "no transaction is active" after the COMMIT of a
+		// successful run.
+		_, _ = r.conn.ExecContext(ctx, "ROLLBACK")
+		return
+	}
 	if r.dialect == Postgres {
 		_, _ = r.conn.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", r.lockKey())
 		return
@@ -337,16 +387,26 @@ func (r *runner) apply(ctx context.Context, m Migration) error {
 	if r.dialect == Postgres {
 		record = "INSERT INTO " + r.cfg.table + " (version, name, checksum) VALUES ($1, $2, $3)"
 	}
+	statements := []string{m.SQL}
+	if !m.NoSplit {
+		statements = Split(m.SQL, r.dialect)
+	}
+	if r.dialect == SQLite {
+		// Already inside the transaction of the run.
+		for _, stmt := range statements {
+			if _, err := r.conn.ExecContext(ctx, stmt); err != nil {
+				return err
+			}
+		}
+		_, err := r.conn.ExecContext(ctx, record, m.Version, m.Name, m.Checksum)
+		return err
+	}
 	tx, err := r.conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	// On MySQL the DDL statements commit implicitly; the transaction then
 	// only covers what the engine lets it cover.
-	statements := []string{m.SQL}
-	if !m.NoSplit {
-		statements = Split(m.SQL, r.dialect)
-	}
 	for _, stmt := range statements {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			_ = tx.Rollback()
@@ -370,13 +430,15 @@ func (r *runner) apply(ctx context.Context, m Migration) error {
 //	            $$..$$ and $tag$..$tag$, comments -- and /* */
 //	MySQL       '..', ".." and `..` (a backslash escapes the next character in
 //	            '..' and ".."), comments --, # and /* */
+//	SQLite      '..', "..", `..` and [..] (a backslash is an ordinary
+//	            character), comments -- and /* */
 func Split(script, dialect string) []string {
 	var (
 		out   []string
 		start int
 		i     int
 	)
-	mysql := dialect == MySQL
+	mysql, postgres, lite := dialect == MySQL, dialect == Postgres, dialect == SQLite
 	flush := func(end int) {
 		if stmt := strings.TrimSpace(script[start:end]); stmt != "" && !onlyComments(stmt, mysql) {
 			out = append(out, stmt)
@@ -389,17 +451,19 @@ func Split(script, dialect string) []string {
 			i++
 			start = i
 		case c == '\'' || c == '"':
-			escapes := mysql || (c == '\'' && escapePrefix(script, i))
+			escapes := mysql || (postgres && c == '\'' && escapePrefix(script, i))
 			i = skipQuoted(script, i, escapes)
-		case c == '`' && mysql:
+		case c == '`' && (mysql || lite):
 			i = skipQuoted(script, i, false)
+		case c == '[' && lite:
+			i = skipTo(script, i, "]")
 		case c == '-' && strings.HasPrefix(script[i:], "--"):
 			i = skipTo(script, i, "\n")
 		case c == '#' && mysql:
 			i = skipTo(script, i, "\n")
 		case c == '/' && strings.HasPrefix(script[i:], "/*"):
 			i = skipTo(script, i+2, "*/")
-		case c == '$' && !mysql:
+		case c == '$' && postgres:
 			i = skipDollar(script, i)
 		default:
 			i++

@@ -11,7 +11,7 @@ gen/                               generated code (committed, so `go run` works 
 internal/userservice               the implementation: business logic only
 internal/reportservice             background work: StartReport submits a job, WatchReport streams its progress
 internal/app                       wiring: config, dependencies, protocols, health; integration test
-internal/notestore                 repository pattern: a domain Store interface on database.Database (PostgreSQL, MySQL, MongoDB, mock)
+internal/notestore                 repository pattern: a domain Store interface on database.Database (PostgreSQL, MySQL, SQLite, MongoDB, mock)
 cmd/server                         main: config.Init → app.New → Start
 cmd/client                         calls the server over gRPC and Connect
 cmd/httpclient                     dependencies/http client usage
@@ -63,7 +63,7 @@ The browser client:
 cd web/connect && npm install && npm run dev               # http://localhost:5173
 ```
 
-To use a real database, change `dependencies.db` in `configs/config.yaml`, for example to `mongodb://localhost:27017/app` or `postgres://user:pass@localhost:5432/app?sslmode=disable`. All three drivers are imported in `internal/app`.
+To use a real database, change `dependencies.db` in `configs/config.yaml`, for example to `mongodb://localhost:27017/app`, `postgres://user:pass@localhost:5432/app?sslmode=disable` or `sqlite:app.db` (a file, no server). The drivers are imported in `internal/app`.
 
 ## How the protocols are wired
 

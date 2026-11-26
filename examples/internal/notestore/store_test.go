@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,18 +16,21 @@ import (
 	_ "github.com/ti/common-go/dependencies/database/mock"
 	_ "github.com/ti/common-go/dependencies/mongo"
 	_ "github.com/ti/common-go/dependencies/sql"
+	_ "github.com/ti/common-go/dependencies/sql/sqlite"
 
 	"github.com/ti/common-go/examples/internal/notestore"
 )
 
-// One behaviour suite for the store, run against every engine. The mock
-// always runs; the real engines run when their URI is set (the same
+// One behaviour suite for the store, run against every engine. The mock and
+// SQLite (a file in a temporary directory) always run; the servers run when
+// their URI is set (the same
 // variables as the library's conformance tests):
 //
 //	TEST_POSTGRES_URI  TEST_MYSQL_URI  TEST_MONGODB_URI
 func TestStore(t *testing.T) {
 	engines := map[string]string{
 		"mock":     "mock://local/" + strings.ReplaceAll(t.Name(), "/", "_"),
+		"sqlite":   "sqlite://" + filepath.ToSlash(filepath.Join(t.TempDir(), "notes.db")),
 		"postgres": os.Getenv("TEST_POSTGRES_URI"),
 		"mysql":    os.Getenv("TEST_MYSQL_URI"),
 		"mongodb":  os.Getenv("TEST_MONGODB_URI"),
