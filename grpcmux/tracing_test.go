@@ -3,6 +3,8 @@ package grpcmux
 import (
 	"context"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,5 +75,54 @@ func TestNoTraceFieldsWithoutTracing(t *testing.T) {
 	post(t, "http://"+s.opts.httpAddr+testCheckPath, nil, "{}")
 	if l := findLog(t, lines, testCheckPath); l["trace_id"] != nil || l["span_id"] != nil {
 		t.Errorf("log line has trace fields without tracing: %v", l)
+	}
+}
+
+// Query parameter values never reach the trace backend: the server span keeps
+// the parameter names in url.query and nothing else.
+func TestServerSpanRedactsQueryValues(t *testing.T) {
+	exp := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp), sdktrace.WithSampler(sdktrace.AlwaysSample()))
+	prev := otel.GetTracerProvider()
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() { otel.SetTracerProvider(prev) })
+
+	s, _ := connectServer(t, WithTracing())
+	post(t, "http://"+s.opts.httpAddr+testCheckPath+"?code=s3cret&state=xyz&flag", nil, "{}")
+
+	deadline := time.Now().Add(3 * time.Second)
+	for len(exp.GetSpans()) < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	spans := exp.GetSpans()
+	if len(spans) != 1 {
+		t.Fatalf("spans = %d, want 1", len(spans))
+	}
+	var query []string
+	for _, kv := range spans[0].Attributes {
+		if v := kv.Value.String(); strings.Contains(v, "s3cret") || strings.Contains(v, "xyz") {
+			t.Errorf("span attribute %s = %q carries a query value", kv.Key, v)
+		}
+		if kv.Key == "url.query" {
+			query = append(query, kv.Value.AsString())
+		}
+	}
+	if want := []string{"code=REDACTED&state=REDACTED&flag"}; !slices.Equal(query, want) {
+		t.Errorf("url.query = %q, want %q", query, want)
+	}
+}
+
+func TestRedactQueryValues(t *testing.T) {
+	for in, want := range map[string]string{
+		"a=1":         "a=REDACTED",
+		"a=1&b=2":     "a=REDACTED&b=REDACTED",
+		"flag":        "flag",
+		"a=&b":        "a=REDACTED&b",
+		"a=1&&b=x=y":  "a=REDACTED&&b=REDACTED",
+		"token=a%26b": "token=REDACTED",
+	} {
+		if got := redactQueryValues(in); got != want {
+			t.Errorf("redactQueryValues(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

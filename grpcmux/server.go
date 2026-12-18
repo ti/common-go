@@ -418,6 +418,13 @@ func (s *Server) httpHandler() http.Handler {
 		// gRPC StatsHandler, so trace them here. Spans are named after the
 		// request path (for an RPC, /pkg.Service/Method).
 		if s.opts.tracing {
+			// otelhttp records the raw query string on the server span
+			// (url.query); keep the parameter names and drop the values.
+			traced := handler
+			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				redactSpanQuery(r)
+				traced.ServeHTTP(w, r)
+			})
 			handler = otelhttp.NewHandler(handler, "http.server",
 				// Health probes are neither logged nor traced.
 				otelhttp.WithFilter(func(r *http.Request) bool { return !probePaths[r.URL.Path] }),

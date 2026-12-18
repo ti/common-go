@@ -51,8 +51,10 @@ func TestProxyDoesNotMutateUserClient(t *testing.T) {
 // ?tracing=true wraps the transport with otelhttp.
 func TestTracingWrapsTransport(t *testing.T) {
 	h := newTestClient(t, "http://example.invalid?tracing=true")
-	if _, ok := h.client.Transport.(*otelhttp.Transport); !ok {
-		t.Fatalf("transport = %T, want *otelhttp.Transport", h.client.Transport)
+	// otelhttp no longer exports its transport type: the tracing transport is
+	// what NewTransport returns, not the bare *http.Transport.
+	if got, want := reflect.TypeOf(h.client.Transport), reflect.TypeOf(otelhttp.NewTransport(http.DefaultTransport)); got != want {
+		t.Fatalf("transport = %v, want %v", got, want)
 	}
 }
 

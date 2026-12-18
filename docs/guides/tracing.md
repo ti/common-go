@@ -48,6 +48,8 @@ The names are the OpenTelemetry specification's; a Helm chart sets them on the c
 
 Probes arrive every few seconds per pod and would dominate the trace store. They are excluded twice: grpcmux creates no span for `/healthz`, `/readyz`, `/favicon.ico` and `grpc.health.v1.Health` (as it writes no access log for them), and the sampler `Init` installs drops spans with those names whoever started them. `tracing.WithProbeSpans()` keeps them.
 
+Query strings carry authorization codes, tokens and reset links, so the HTTP server span never exports their values: `url.query` keeps the parameter names and replaces every value with `REDACTED` (`code=REDACTED&state=REDACTED`).
+
 ## Logs
 
 With tracing on, the request log line of every HTTP request and gRPC call has `trace_id` and `span_id`, and so has everything logged through the request logger (`log.Extract(ctx)`), so a log line links to its trace and a trace to its logs. Nothing is added when there is no valid span (tracing off, or no provider installed). `mux.TraceFields(ctx)` returns the two fields for your own logging.

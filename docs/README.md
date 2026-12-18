@@ -31,6 +31,7 @@ Runnable code: the [examples](../examples/) module.
 - [Server platform](upgrades/server-platform.md): drain hook, stream interceptors on the HTTP port, reflection, auth exemptions, protocol errors, package `tracing`, and the behavior changes that came with them
 
 - [REST and rate limiting](upgrades/rest-and-rate-limiting.md): `WithREST`, `WithRateLimit`, `WithTimeouts`, the error-body and limiter behavior changes, and the observable contract for other-language backends
+- [December 2026 maintenance](upgrades/2026-12.md): Go 1.27.5, dependency refresh, and the behavior changes the upgraded dependencies bring
 
 ## Maintenance
 
