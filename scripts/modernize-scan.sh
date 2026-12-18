@@ -31,7 +31,7 @@ cd "$ROOT" || exit 1
 # Tool versions are pinned so two scans a quarter apart are comparable.
 # Bump them deliberately as step 1 of each cycle (playbook §3.1).
 GOVULNCHECK="golang.org/x/vuln/cmd/govulncheck@latest"
-GOLANGCI="github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0"
+GOLANGCI="github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0"
 
 section() { printf '\n## %s\n\n' "$1"; }
 fence()   { printf '```text\n'; cat; printf '```\n'; }
