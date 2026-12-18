@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Go 1.27.5 and dependency refresh](#go-1275-and-dependency-refresh-63d5933-to-debec64-2026-12-17) | `63d5933` to `debec64` | 2026-12-17 |
 | [SQLite, tables from structs, counters](#sqlite-tables-from-structs-counters-8191ea0-2026-11-25) | `8191ea0` | 2026-11-25 |
 | [Client IP](#client-ip-5ef0166-2026-11-19) | `5ef0166` | 2026-11-19 |
 | [Platform capabilities](#platform-capabilities-af101ba-to-fd97b61-2026-11-18-to-2026-11-19) | `af101ba` to `fd97b61` | 2026-11-18 to 2026-11-19 |
@@ -18,6 +19,26 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Go 1.27.5 and dependency refresh (`63d5933` to `debec64`, 2026-12-17)
+
+Unreleased; on local branches, not merged. Commits: `63d5933` (toolchain and x/net), `2e79560` (dependencies), `be14155` (grpc-gateway v2.35.0), `e194635` (golangci-lint), `debec64` (idioms). No exported identifier changes and an existing consumer builds unchanged. The upgraded dependencies change behaviour in places; [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md) lists every row (D1 to D6) with what to do.
+
+### Security
+
+- **The toolchain is pinned to go1.27.5** (`63d5933`). go1.27.4 carries six advisories that `govulncheck` reports as reachable from library code: GO-2026-7052 (HTTP/2 `ReverseProxy` trailers), GO-2026-7051 (IDNA processing in net/http), GO-2026-7049 (an HTTPS proxy HTTP/2 connection pooled under the target authority), GO-2026-7039 (mime/multipart), GO-2026-7038 (encoding/json decoding) and GO-2026-7037 (media type parsing). `golang.org/x/net` v0.65.0 carries the fixes for the first two, `golang.org/x/crypto` v0.62.0 clears GO-2026-5932 (not called). Build consumers with Go 1.27.5 or newer.
+- `grpc-gateway` v2.35.0 (`be14155`): a Content-Type header full of continuation parameters cost about 62 bytes of allocations per header byte on every REST request.
+- `mongo-driver` v2.11.0: CVE-2026-129934 (a secret quoted in a connection string parse error) and CVE-2026-129935 (NUL characters in `PLAIN` credentials). `mysql` v1.11.0: GHSA-9qjq-77h9-895w and GHSA-4v5x-9mc8-gr98. `grpc` v1.86.0: a stream context leak when an `InTapHandle` rejects an RPC (`2e79560`).
+- **Query parameter values are not exported on HTTP server spans** (`2e79560`). `otelhttp` v0.73.0 starts recording the raw query string (`url.query`) and redacts only cloud signature parameters; the server overwrites the attribute so that it keeps the parameter names and replaces every value with `REDACTED`. Nothing to do (D1).
+
+### Changed
+
+- Direct dependencies at their latest releases (`2e79560`, `be14155`): connect v2.2.0, grpc v1.86.0, grpc-gateway v2.35.0, mongo-driver v2.11.0, mysql v1.11.0, sarama v1.62.0, rueidis v1.0.81, otel v1.48.0, otelgrpc/otelhttp v0.73.0, protovalidate v1.4.1, modernc.org/sqlite v1.64.0, x/sync v0.25.0. No direct dependency has a new major version.
+- REST requests are parsed as `protojson` parses a JSON body (grpc-gateway v2.35.0): zero-padded or `+`-prefixed numbers in query and path parameters are rejected with 400, FieldMask paths in query parameters arrive in snake_case, a `Grpc-Timeout` of zero fails with `DEADLINE_EXCEEDED`. Check clients that send such values (D6).
+- Tracing: HTTP client spans are named after the method (`GET`, was `HTTP GET`); `otelgrpc` renames `rpc.response.status_code` to `rpc.status_code`; the OpenTelemetry HTTP body-size metrics are opt-in. Update trace queries and dashboards (D2 to D4).
+- The MySQL driver needs MySQL 8.0 / MariaDB 10.11 or newer.
+- CI and the scan use golangci-lint v2.16.0 (`e194635`).
+- Idioms (`debec64`): `strings.CutLast`, `slices.Sorted(maps.Keys(...))`, `slices.SortFunc`, `errors.AsType`, `synctest.Sleep`. No behaviour change.
 
 ## SQLite, tables from structs, counters (`8191ea0`, 2026-11-25)
 
