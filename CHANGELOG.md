@@ -8,7 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
-| [Go 1.27.5 and dependency refresh](#go-1275-and-dependency-refresh-63d5933-to-debec64-2026-12-17) | `63d5933` to `debec64` | 2026-12-17 |
+| [Go 1.27.5, dependency refresh, Connect over WebSocket](#go-1275-dependency-refresh-connect-over-websocket-63d5933-to-f4f9f97-2026-12-17) | `63d5933` to `f4f9f97` | 2026-12-17 |
 | [SQLite, tables from structs, counters](#sqlite-tables-from-structs-counters-8191ea0-2026-11-25) | `8191ea0` | 2026-11-25 |
 | [Client IP](#client-ip-5ef0166-2026-11-19) | `5ef0166` | 2026-11-19 |
 | [Platform capabilities](#platform-capabilities-af101ba-to-fd97b61-2026-11-18-to-2026-11-19) | `af101ba` to `fd97b61` | 2026-11-18 to 2026-11-19 |
@@ -20,9 +20,9 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
 
-## Go 1.27.5 and dependency refresh (`63d5933` to `debec64`, 2026-12-17)
+## Go 1.27.5, dependency refresh, Connect over WebSocket (`63d5933` to `f4f9f97`, 2026-12-17)
 
-Unreleased; on local branches, not merged. Commits: `63d5933` (toolchain and x/net), `2e79560` (dependencies), `be14155` (grpc-gateway v2.35.0), `e194635` (golangci-lint), `debec64` (idioms). No exported identifier changes and an existing consumer builds unchanged. The upgraded dependencies change behaviour in places; [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md) lists every row (D1 to D6) with what to do.
+Unreleased. Commits: `63d5933` (toolchain and x/net), `2e79560` (dependencies), `be14155` (grpc-gateway v2.35.0), `e194635` (golangci-lint), `debec64` (idioms), `804799f` (Connect over WebSocket), `f4f9f97` (test contexts). No exported identifier is removed or changed, only added, and an existing consumer builds unchanged. The upgraded dependencies change behaviour in places; [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md) lists every row (D1 to D6) with what to do.
 
 ### Security
 
@@ -33,7 +33,7 @@ Unreleased; on local branches, not merged. Commits: `63d5933` (toolchain and x/n
 
 ### Added
 
-- **Connect streams over WebSocket** (connect-go v2.2.0, Connect RFC 008): `grpcmux.WithConnectWebSocket(grpcmux.WebSocketConfig{AllowedOrigins, AllowedHeaders})` / `apis.webSocket`, off by default. Browsers can then call client streaming and bidi streaming procedures of `gs.ConnectServer()` and of `RegisterConnectStreams`. Such a call is authenticated with the request headers of its first WebSocket message (a browser cannot set `Authorization` on the handshake), by the same AuthFunc and before any interceptor runs; cross-origin pages must be listed; `WithDrainStreams` ends open WebSocket streams with `UNAVAILABLE`. See [docs/guides/connectrpc.md](docs/guides/connectrpc.md#streams-from-the-browser-websocket). Also new: `mux.WithDeferredAuth`, `mux.AuthDeferred`, `mux.IncomingMetadataContext`.
+- **Connect streams over WebSocket** (`804799f`; connect-go v2.2.0, Connect RFC 008): `grpcmux.WithConnectWebSocket(grpcmux.WebSocketConfig{AllowedOrigins, AllowedHeaders})` / `apis.webSocket`, off by default. Browsers can then call client streaming and bidi streaming procedures of `gs.ConnectServer()` and of `RegisterConnectStreams`. Such a call is authenticated with the request headers of its first WebSocket message (a browser cannot set `Authorization` on the handshake), by the same AuthFunc and before any interceptor runs; cross-origin pages must be listed; `WithDrainStreams` ends open WebSocket streams with `UNAVAILABLE`. See [docs/guides/connectrpc.md](docs/guides/connectrpc.md#streams-from-the-browser-websocket). Also new: `mux.WithDeferredAuth`, `mux.AuthDeferred`, `mux.IncomingMetadataContext`.
 
 ### Changed
 
@@ -43,6 +43,7 @@ Unreleased; on local branches, not merged. Commits: `63d5933` (toolchain and x/n
 - Tracing: HTTP client spans are named after the method (`GET`, was `HTTP GET`); `otelgrpc` renames `rpc.response.status_code` to `rpc.status_code`; the OpenTelemetry HTTP body-size metrics are opt-in. Update trace queries and dashboards (D2 to D4).
 - The MySQL driver needs MySQL 8.0 / MariaDB 10.11 or newer.
 - CI and the scan use golangci-lint v2.16.0 (`e194635`).
+- Tests take `t.Context()` instead of `context.Background()` where the context serves the test body (`f4f9f97`).
 - Idioms (`debec64`): `strings.CutLast`, `slices.Sorted(maps.Keys(...))`, `slices.SortFunc`, `errors.AsType`, `synctest.Sleep`. No behaviour change.
 
 ## SQLite, tables from structs, counters (`8191ea0`, 2026-11-25)
