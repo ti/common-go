@@ -11,6 +11,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -495,6 +496,11 @@ func (s *Server) ConnectServer() *connect.Server {
 		// Outermost: handlers return gRPC status errors (one implementation
 		// for every protocol); connect-go v2 only sends *connect.Error.
 		interceptors := []connect.ServerInterceptor{statusErrorInterceptor}
+		if s.opts.webSocket != nil && s.opts.authFunction != nil {
+			// Before everything else: the HTTP middleware did not
+			// authenticate WebSocket calls.
+			interceptors = append(interceptors, s.deferredAuthInterceptor())
+		}
 		if s.httpUnary != nil {
 			interceptors = append(interceptors, connectUnaryInterceptor(s.httpUnary))
 		}
@@ -517,10 +523,21 @@ func (s *Server) mountConnect(mux *http.ServeMux) {
 		marshal:   protojson.MarshalOptions{UseProtoNames: !s.opts.useCamelCase},
 		unmarshal: connectUnmarshalOptions,
 	}
-	connecthttp.Mount(connectMux{mux: mux, skip: s.bridgedServices}, s.connectServer,
+	opts := []connecthttp.Option{
 		connecthttp.WithCodecs(connectproto.NewBinaryCodec(), jsonCodec),
 		connecthttp.WithReadMaxBytes(int(s.opts.maxRequestBodyBytes)),
-	)
+	}
+	target := connectMux{mux: mux, skip: s.bridgedServices}
+	if ws := s.opts.webSocket; ws != nil {
+		s.wsProcedures = map[string]bool{}
+		target.mounted = s.wsProcedures
+		opts = append(opts,
+			connecthttp.WithWebSocket(),
+			connecthttp.WithWebSocketAllowedOrigins(ws.AllowedOrigins...),
+			connecthttp.WithWebSocketAllowedHeaders(append(slices.Clone(webSocketHeaders), ws.AllowedHeaders...)...),
+		)
+	}
+	connecthttp.Mount(target, s.connectServer, opts...)
 }
 
 // connectMux mounts connect-go's routes, except the per-service catch-all
@@ -530,11 +547,17 @@ func (s *Server) mountConnect(mux *http.ServeMux) {
 type connectMux struct {
 	mux  *http.ServeMux
 	skip map[string]bool
+	// mounted, when not nil, records the procedure patterns that were
+	// mounted ("/pkg.Service/Method", not the per-service catch-all).
+	mounted map[string]bool
 }
 
 func (m connectMux) Handle(pattern string, handler http.Handler) {
 	if m.skip[pattern] {
 		return
+	}
+	if m.mounted != nil && !strings.HasSuffix(pattern, "/") {
+		m.mounted[pattern] = true
 	}
 	m.mux.Handle(pattern, handler)
 }

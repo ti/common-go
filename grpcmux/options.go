@@ -64,6 +64,7 @@ type options struct {
 	noAuthMethods                []string
 	reflection                   bool
 	drainStreams                 bool
+	webSocket                    *WebSocketConfig
 	drainStreamsGrace            time.Duration
 	protocolErrors               bool
 	withoutQueryAccessToken      bool
@@ -195,6 +196,51 @@ func WithDrainStreams(grace time.Duration) Option {
 	}
 }
 
+// WebSocketConfig configures Connect RPCs over WebSocket; see
+// [WithConnectWebSocket].
+type WebSocketConfig struct {
+	// AllowedOrigins are the origins of web pages on other hosts that may
+	// open a WebSocket to this server, each a whole origin such as
+	// "https://app.example.com" (no wildcards). A page on the server's own
+	// host and clients that send no Origin header are always accepted. CORS
+	// does not apply to WebSocket: a browser sends the handshake without a
+	// preflight and with the user's cookies, so list only origins you trust
+	// with them.
+	AllowedOrigins []string `yaml:"allowedOrigins"`
+	// AllowedHeaders are request headers a client may send in the first
+	// WebSocket message, in addition to Authorization, X-Project-Id and
+	// X-Device-Id. Any client can set a listed header: never list one that a
+	// proxy sets to identify the user.
+	AllowedHeaders []string `yaml:"allowedHeaders"`
+}
+
+// webSocketHeaders are the request headers always accepted from the first
+// WebSocket message.
+var webSocketHeaders = []string{"Authorization", "X-Project-Id", "X-Device-Id"}
+
+// WithConnectWebSocket lets clients call the client streaming and bidi
+// streaming procedures of [Server.ConnectServer] (and of
+// [RegisterConnectStreams]) over WebSocket, the Connect protocol's transport
+// for browsers, which cannot stream a request body with fetch. Unary and
+// server streaming procedures stay on HTTP. The handshake is HTTP/1.1.
+//
+// A browser cannot set headers on the handshake, so a client sends the
+// request headers of the call (Authorization) in the first WebSocket message.
+// The server therefore authenticates a WebSocket call when that message has
+// arrived, with the same AuthFunc and the same exemptions as every other
+// call, and before any interceptor or the handler runs; a call without valid
+// credentials ends with UNAUTHENTICATED. The rest of the HTTP middleware
+// (request ID, client-IP rate limits, access log) sees the handshake only:
+// the access log line of a WebSocket call has no user fields and its status
+// is the handshake's, and subject-keyed rate-limit rules do not apply.
+//
+// Off by default.
+func WithConnectWebSocket(cfg WebSocketConfig) Option {
+	return func(o *options) {
+		o.webSocket = &cfg
+	}
+}
+
 // WithProtocolErrors answers requests the HTTP middleware rejects itself
 // (authentication failures, recovered panics) in the client's RPC wire format
 // when the request is a Connect stream, gRPC or gRPC-Web call: HTTP 200 with
@@ -302,6 +348,10 @@ type Config struct {
 	// on their own first, as a Go duration ("5s"); empty means none.
 	DrainStreams      bool   `yaml:"drainStreams"`
 	DrainStreamsGrace string `yaml:"drainStreamsGrace"`
+	// WebSocket, when set, serves Connect client and bidi streams over
+	// WebSocket; see [WithConnectWebSocket]. An empty block ("webSocket: {}")
+	// turns it on for pages on the server's own host.
+	WebSocket *WebSocketConfig `yaml:"webSocket"`
 	// ProtocolErrors: see [WithProtocolErrors].
 	ProtocolErrors bool `yaml:"protocolErrors"`
 	// DisableQueryAccessToken: see [WithoutQueryAccessToken].
@@ -368,6 +418,9 @@ func WithConfig(c *Config) Option {
 				log.Action("grpcmux.Config").Error("drainStreamsGrace: " + err.Error() + "; using 0s")
 			}
 			WithDrainStreams(grace)(o)
+		}
+		if c.WebSocket != nil {
+			WithConnectWebSocket(*c.WebSocket)(o)
 		}
 		if c.ProtocolErrors {
 			o.protocolErrors = true

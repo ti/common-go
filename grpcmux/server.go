@@ -86,6 +86,9 @@ func NewServer(opts ...Option) *Server {
 		mux.WithNoAuthMethods(o.noAuthMethods...),
 		mux.WithClientIP(o.trustedProxies().FromRequest),
 	}
+	if o.webSocket != nil && o.authFunction != nil {
+		muxOpts = append(muxOpts, mux.WithDeferredAuth(s.deferWebSocketAuth))
+	}
 	if o.platform.rest {
 		muxOpts = append(muxOpts, mux.WithRouteResolver(s.resolveREST), mux.WithNotFoundStatus())
 	}
@@ -149,8 +152,11 @@ type Server struct {
 	mux           *mux.ServeMux
 	httpServerMux *http.ServeMux // custom handlers registered with Handle
 	wsServeMux    *http.ServeMux // WebSocket handlers
-	health        *simpleHealthServer
-	grpcServer    *grpc.Server
+	// wsProcedures are the Connect procedures mounted with WebSocket support
+	// (mountConnect); written before the server starts.
+	wsProcedures map[string]bool
+	health       *simpleHealthServer
+	grpcServer   *grpc.Server
 	// httpUnary is the interceptor chain run by the HTTP bridges; nil when
 	// disabled with WithoutHTTPInterceptors.
 	httpUnary grpc.UnaryServerInterceptor
@@ -408,8 +414,12 @@ func (s *Server) httpHandler() http.Handler {
 			wsMux, inner := s.wsServeMux, handler
 			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-					wsMux.ServeHTTP(w, r)
-					return
+					// Upgrades without a HandleWebSocket route go on to the
+					// main handler (Connect RPCs over WebSocket).
+					if _, pattern := wsMux.Handler(r); pattern != "" {
+						wsMux.ServeHTTP(w, r)
+						return
+					}
 				}
 				inner.ServeHTTP(w, r)
 			})

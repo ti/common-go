@@ -31,8 +31,13 @@ Unreleased; on local branches, not merged. Commits: `63d5933` (toolchain and x/n
 - `mongo-driver` v2.11.0: CVE-2026-129934 (a secret quoted in a connection string parse error) and CVE-2026-129935 (NUL characters in `PLAIN` credentials). `mysql` v1.11.0: GHSA-9qjq-77h9-895w and GHSA-4v5x-9mc8-gr98. `grpc` v1.86.0: a stream context leak when an `InTapHandle` rejects an RPC (`2e79560`).
 - **Query parameter values are not exported on HTTP server spans** (`2e79560`). `otelhttp` v0.73.0 starts recording the raw query string (`url.query`) and redacts only cloud signature parameters; the server overwrites the attribute so that it keeps the parameter names and replaces every value with `REDACTED`. Nothing to do (D1).
 
+### Added
+
+- **Connect streams over WebSocket** (connect-go v2.2.0, Connect RFC 008): `grpcmux.WithConnectWebSocket(grpcmux.WebSocketConfig{AllowedOrigins, AllowedHeaders})` / `apis.webSocket`, off by default. Browsers can then call client streaming and bidi streaming procedures of `gs.ConnectServer()` and of `RegisterConnectStreams`. Such a call is authenticated with the request headers of its first WebSocket message (a browser cannot set `Authorization` on the handshake), by the same AuthFunc and before any interceptor runs; cross-origin pages must be listed; `WithDrainStreams` ends open WebSocket streams with `UNAVAILABLE`. See [docs/guides/connectrpc.md](docs/guides/connectrpc.md#streams-from-the-browser-websocket). Also new: `mux.WithDeferredAuth`, `mux.AuthDeferred`, `mux.IncomingMetadataContext`.
+
 ### Changed
 
+- On a server with a `HandleWebSocket` route, a WebSocket upgrade for a path without such a route goes through the normal handler chain (middleware, authentication, routing); it used to get 404 from the WebSocket mux. Nothing to do.
 - Direct dependencies at their latest releases (`2e79560`, `be14155`): connect v2.2.0, grpc v1.86.0, grpc-gateway v2.35.0, mongo-driver v2.11.0, mysql v1.11.0, sarama v1.62.0, rueidis v1.0.81, otel v1.48.0, otelgrpc/otelhttp v0.73.0, protovalidate v1.4.1, modernc.org/sqlite v1.64.0, x/sync v0.25.0. No direct dependency has a new major version.
 - REST requests are parsed as `protojson` parses a JSON body (grpc-gateway v2.35.0): zero-padded or `+`-prefixed numbers in query and path parameters are rejected with 400, FieldMask paths in query parameters arrive in snake_case, a `Grpc-Timeout` of zero fails with `DEADLINE_EXCEEDED`. Check clients that send such values (D6).
 - Tracing: HTTP client spans are named after the method (`GET`, was `HTTP GET`); `otelgrpc` renames `rpc.response.status_code` to `rpc.status_code`; the OpenTelemetry HTTP body-size metrics are opt-in. Update trace queries and dashboards (D2 to D4).

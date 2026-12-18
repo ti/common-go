@@ -123,10 +123,16 @@ func defaultInterceptor(opts *options) func(http.Handler) http.Handler {
 				}
 			}
 			if opts.authFunc != nil && !opts.noAuth(r.URL.Path) && (rpcMethod == "" || !opts.noAuth(rpcMethod)) {
-				ctx, err = opts.authFunc(ctx)
-				if err != nil {
-					reject(err)
-					return
+				if opts.deferAuth != nil && opts.deferAuth(r) {
+					// The credentials are not in this request (WithDeferredAuth):
+					// its handler authenticates the call.
+					ctx = context.WithValue(ctx, authDeferredKey{}, true)
+				} else {
+					ctx, err = opts.authFunc(ctx)
+					if err != nil {
+						reject(err)
+						return
+					}
 				}
 			}
 			ctx = injectAuthInfo(ctx, logger)
@@ -511,6 +517,22 @@ func forwardResponser(opts *options) func(ctx context.Context, w http.ResponseWr
 		}
 		return nil
 	}
+}
+
+type authDeferredKey struct{}
+
+// AuthDeferred reports whether the middleware left the authentication of the
+// request to its handler (see [WithDeferredAuth]).
+func AuthDeferred(ctx context.Context) bool {
+	deferred, _ := ctx.Value(authDeferredKey{}).(bool)
+	return deferred
+}
+
+// IncomingMetadataContext returns ctx with the incoming gRPC metadata the
+// middleware derives from request headers: the headers gRPC forwards and
+// every "x-" header, plus the host. An AuthFunc reads its credentials there.
+func IncomingMetadataContext(ctx context.Context, header http.Header, host string) context.Context {
+	return medataCtx(ctx, &http.Request{Header: header, Host: host})
 }
 
 func medataCtx(ctx context.Context, r *http.Request) context.Context {

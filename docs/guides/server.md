@@ -119,6 +119,7 @@ Requests the HTTP middleware rejects itself (an auth failure, a recovered panic)
 | `WithoutQueryAccessToken()`, `WithoutMethodOverride()` | both accepted | Ignore `?access_token=` / `X-HTTP-Method-Override` |
 | `WithReflection()` | off | gRPC server reflection, see [Reflection](#reflection) |
 | `WithDrainStreams(grace)` | off | End open streams when the server drains, see [Graceful shutdown](#graceful-shutdown) |
+| `WithConnectWebSocket(cfg)` | off | Connect client and bidi streams over WebSocket, for browsers ([connectrpc.md](connectrpc.md#streams-from-the-browser-websocket)) |
 | `WithDebugHandlers(bool)` | off | `/debug/**` on the HTTP port, see [Debug handlers](#debug-handlers) |
 | `WithAuthzPolicy(json)` | | gRPC authorization policy |
 | `WithREST()` | off | REST routes from `google.api.http` annotations, see [rest.md](rest.md) |

@@ -98,6 +98,7 @@ type options struct {
 	newErrorBody      func(grpcStatus *status.Status, statusCodeStr string) proto.Message
 	bodyReWriter      func(contentType, requestID string, orgErrorBody []byte) (body []byte)
 	httpAuthFunc      func(context.Context, *http.Request) (context.Context, error)
+	deferAuth         func(*http.Request) bool
 	withoutHTTPStatus bool
 	useCamelCase      bool
 }
@@ -280,6 +281,20 @@ func WithoutHTTPStatus() Option {
 func WithoutRecovery() Option {
 	return func(o *options) {
 		o.recovery = false
+	}
+}
+
+// WithDeferredAuth names the requests the middleware must not authenticate
+// itself because their credentials arrive after the HTTP request: a Connect
+// RPC over WebSocket sends its request headers (Authorization) in the first
+// WebSocket message, a browser cannot set them on the handshake. For such a
+// request the middleware skips the AuthFunc and marks the request context
+// ([AuthDeferred]); whoever serves the request must then authenticate it
+// before running the call. fn must return true only for requests whose
+// handler does that, anything else would be served unauthenticated.
+func WithDeferredAuth(fn func(*http.Request) bool) Option {
+	return func(o *options) {
+		o.deferAuth = fn
 	}
 }
 

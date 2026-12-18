@@ -76,6 +76,7 @@ The file form of the most common server options, applied with `grpcmux.WithConfi
 | `noAuthMethods` | | Auth exemptions, exact (`/pkg.Service/Method`) or per service (`/pkg.Service/*`) ([server.md](server.md#auth)) |
 | `reflection` | `false` | gRPC server reflection on both ports ([server.md](server.md#reflection)) |
 | `drainStreams`, `drainStreamsGrace` | `false`, `0s` | End open streams when the server drains, after the grace (a duration such as `5s`) ([server.md](server.md#long-lived-streams-and-the-drain)) |
+| `webSocket` (`allowedOrigins`, `allowedHeaders`) | off | Connect client and bidi streams over WebSocket; `webSocket: {}` turns it on for pages on the server's own host ([connectrpc.md](connectrpc.md#streams-from-the-browser-websocket)) |
 | `protocolErrors` | `false` | Answer rejected Connect-stream, gRPC and gRPC-Web requests in their protocol ([server.md](server.md#errors)) |
 | `disableQueryAccessToken` | `false` | Do not accept `?access_token=` as the bearer token |
 | `disableMethodOverride` | `false` | Ignore `X-HTTP-Method-Override` |

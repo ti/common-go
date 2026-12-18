@@ -82,3 +82,30 @@ const { user } = await client.getUser({ userId: "42" });
 ```
 
 CORS: the default allows every origin, allows the request headers Connect and gRPC-Web clients send (`Connect-Protocol-Version`, `Connect-Timeout-Ms`, `Grpc-Timeout`, `X-Grpc-Web`, `X-User-Agent`, the encoding headers) and exposes the response headers they read (`Grpc-Status`, `Grpc-Message`, `Grpc-Status-Details-Bin`, the encoding headers, `X-Request-Id`), so cross-origin connect-web and grpc-web clients work without extra configuration. Restrict origins with `WithCORS` or the `cors` block of the config ([configuration.md](configuration.md#grpcmuxconfig)); `AllowedHeaders` and `ExposeHeaders` add to the built-in lists. See [examples/web/connect](../../examples/web/connect) for a Vite project.
+
+## Streams from the browser (WebSocket)
+
+A browser cannot stream a request body with `fetch`, so over HTTP it can call unary and server streaming methods only. With `grpcmux.WithConnectWebSocket` (connect-go v2.2.0, Connect RFC 008) the client streaming and bidi streaming procedures of `gs.ConnectServer()`, and the ones bridged with `RegisterConnectStreams`, also accept a WebSocket upgrade on their usual path; unary and server streaming methods stay on HTTP.
+
+```go
+gs := grpcmux.NewServer(
+	grpcmux.WithConfig(&cfg.Apis),
+	grpcmux.WithConnectWebSocket(grpcmux.WebSocketConfig{
+		AllowedOrigins: []string{"https://app.example.com"},
+	}),
+)
+```
+
+```yaml
+apis:
+  webSocket:
+    allowedOrigins: ["https://app.example.com"]
+```
+
+- **Origins.** CORS does not apply to WebSocket: the browser sends the handshake without a preflight and with the user's cookies. A page on the server's own host and clients without an `Origin` header (not browsers) are always accepted; every other origin must be listed, whole and without wildcards. Behind a proxy that rewrites `Host`, list the application's origin.
+- **Authentication.** A browser cannot set headers on the handshake, so the client sends the call's request headers in the first WebSocket message. The server accepts `Authorization`, `X-Project-Id` and `X-Device-Id` there, plus `allowedHeaders`, and authenticates the call when that message has arrived: with the same AuthFunc and the same exemptions as every other call, before any interceptor or the handler runs. A call without valid credentials ends with `UNAUTHENTICATED`. Only handshakes for Connect procedures are treated this way; any other request with upgrade headers is authenticated by the HTTP middleware as usual.
+- **What the HTTP middleware sees** is the handshake: the access log line of a WebSocket call has no user fields and shows the handshake's status, IP-keyed rate-limit rules apply, subject-keyed rules do not.
+- **Interceptors and drain** are the same as for every stream on the HTTP port: validation of each message, authz, metrics, your stream interceptors, and `WithDrainStreams` ends an open WebSocket stream with `UNAVAILABLE`.
+- The handshake is HTTP/1.1; an HTTP/2-only client cannot connect. `HandleWebSocket` routes keep working next to it.
+
+Go clients can use it too, mostly for tests: `connecthttp.NewTransport(http.DefaultClient, baseURL, connecthttp.WithWebSocket())`.
