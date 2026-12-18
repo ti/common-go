@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/ti/common-go/dependencies/database"
@@ -378,28 +378,20 @@ func (m *Mock) Count(ctx context.Context, tableName string, condition database.C
 
 // sortRows sorts rows by the given sort fields
 func sortRows(rows []map[string]any, sortBy []string) {
-	sort.Slice(rows, func(i, j int) bool {
+	slices.SortFunc(rows, func(a, b map[string]any) int {
 		for _, field := range sortBy {
-			desc := false
-			if strings.HasPrefix(field, "-") {
-				desc = true
-				field = field[1:]
-			}
+			field, desc := strings.CutPrefix(field, "-")
 
 			// Normalize field key to snake_case for lookup
 			normalizedField := normalizeKey(field)
-			vi := rows[i][normalizedField]
-			vj := rows[j][normalizedField]
-
-			cmp := compareValues(vi, vj)
-			if cmp != 0 {
+			if c := compareValues(a[normalizedField], b[normalizedField]); c != 0 {
 				if desc {
-					return cmp > 0
+					return -c
 				}
-				return cmp < 0
+				return c
 			}
 		}
-		return false
+		return 0
 	})
 }
 

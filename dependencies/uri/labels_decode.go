@@ -2,7 +2,8 @@ package uri
 
 import (
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -79,10 +80,5 @@ func containsnode(nodes []*node, name string) *node {
 }
 
 func sortKeys(labels map[string]string) (sortedKeys []string) {
-	for key := range labels {
-		sortedKeys = append(sortedKeys, key)
-		continue
-	}
-	sort.Strings(sortedKeys)
-	return
+	return slices.Sorted(maps.Keys(labels))
 }

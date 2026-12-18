@@ -61,8 +61,7 @@ func TestGoContextDetachedFromRequest(t *testing.T) {
 			return nil
 		})
 		endRequest()
-		time.Sleep(time.Minute) // far beyond the request's deadline
-		synctest.Wait()
+		synctest.Sleep(time.Minute) // far beyond the request's deadline
 		if r.Running() != 1 {
 			t.Fatal("the task ended with the request")
 		}
@@ -227,8 +226,7 @@ func TestEvery(t *testing.T) {
 			return nil
 		}, WithJitter(0))
 
-		time.Sleep(60 * time.Second)
-		synctest.Wait()
+		synctest.Sleep(60 * time.Second)
 		stop()
 		synctest.Wait()
 		if r.Running() != 0 {
@@ -270,8 +268,7 @@ func TestEveryOptions(t *testing.T) {
 				timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
 				return ctx.Err()
 			}, WithImmediate(), WithTimeout(5*time.Second), WithJitter(0))
-			time.Sleep(10 * time.Second)
-			synctest.Wait()
+			synctest.Sleep(10 * time.Second)
 			if first != 0 || !timedOut {
 				t.Fatalf("first run at %s (want 0), timed out = %v (want true)", first, timedOut)
 			}
@@ -330,14 +327,12 @@ func TestEveryWithLocker(t *testing.T) {
 		b.Every("test.leader", 10*time.Second, func(context.Context) error { runsB.Add(1); return nil },
 			WithLocker(locker), WithJitter(0), WithImmediate())
 
-		time.Sleep(60 * time.Second)
-		synctest.Wait()
+		synctest.Sleep(60 * time.Second)
 		if runsA.Load() != 7 || runsB.Load() != 0 {
 			t.Fatalf("leader ran %d times (want 7), follower %d (want 0)", runsA.Load(), runsB.Load())
 		}
 		stopA() // releases the lock
-		time.Sleep(30 * time.Second)
-		synctest.Wait()
+		synctest.Sleep(30 * time.Second)
 		if runsA.Load() != 7 || runsB.Load() != 3 {
 			t.Fatalf("after the leader stopped: A=%d (want 7), B=%d (want 3)", runsA.Load(), runsB.Load())
 		}
@@ -422,8 +417,7 @@ func TestLoop(t *testing.T) {
 			mu.Unlock()
 			return ctx.Err()
 		})
-		time.Sleep(time.Minute)
-		synctest.Wait()
+		synctest.Sleep(time.Minute)
 		mu.Lock()
 		if len(starts) != 3 || starts[0] != 0 ||
 			starts[1] < 800*time.Millisecond || starts[1] > 1200*time.Millisecond || // DefaultBackoff(1)
@@ -447,8 +441,7 @@ func TestLoop(t *testing.T) {
 		var runs atomic.Int32
 		r.Loop("test.loop.done", func(context.Context) error { runs.Add(1); return nil })
 		stop := r.Loop("test.loop.stop", func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() })
-		time.Sleep(time.Hour)
-		synctest.Wait()
+		synctest.Sleep(time.Hour)
 		if runs.Load() != 1 || r.Running() != 1 {
 			t.Fatalf("a loop that returned nil ran %d times; %d loops running (want 1 and 1)", runs.Load(), r.Running())
 		}

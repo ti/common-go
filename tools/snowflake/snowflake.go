@@ -68,12 +68,8 @@ func getNodeNumber() int64 {
 	if err != nil {
 		return getHostHashNumber("")
 	}
-	index := strings.LastIndex(hostname, "-")
-	if index <= 0 {
-		return getHostHashNumber(hostname)
-	}
-	hostSuffix := hostname[index+1:]
-	if hostSuffix == "" {
+	prefix, hostSuffix, ok := strings.CutLast(hostname, "-")
+	if !ok || prefix == "" || hostSuffix == "" {
 		return getHostHashNumber(hostname)
 	}
 	number, errInt := strconv.Atoi(hostSuffix)

@@ -56,8 +56,7 @@ func TestRecoveryAfterRestart(t *testing.T) {
 			return nil, nil
 		}, HandlerOptions{})
 
-		time.Sleep(31 * time.Second) // one sweep
-		synctest.Wait()
+		synctest.Sleep(31 * time.Second) // one sweep
 
 		get := func(id string) Job {
 			job, err := q.Get(bg(), id)
@@ -175,8 +174,7 @@ func TestOwnershipLost(t *testing.T) {
 		if err := store.Update(bg(), stolen, prev); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(11 * time.Second) // next heartbeat notices
-		synctest.Wait()
+		synctest.Sleep(11 * time.Second) // next heartbeat notices
 		if !errors.Is(cause, ErrConflict) {
 			t.Fatalf("handler cancellation cause = %v, want ErrConflict", cause)
 		}
@@ -260,8 +258,7 @@ func TestFinalStateSurvivesStoreOutage(t *testing.T) {
 		job := mustSubmit(t, a, SubmitRequest{Kind: "k", Key: "once"})
 		synctest.Wait()
 		store.failUpdate.Store(true)
-		time.Sleep(5 * time.Minute) // the job ends; the store is down for many lease periods
-		synctest.Wait()
+		synctest.Sleep(5 * time.Minute) // the job ends; the store is down for many lease periods
 
 		got, err := a.Get(bg(), job.ID)
 		if err != nil || got.State != StateSucceeded || string(got.Result) != "done" {
@@ -275,8 +272,7 @@ func TestFinalStateSurvivesStoreOutage(t *testing.T) {
 		}
 
 		store.failUpdate.Store(false)
-		time.Sleep(time.Minute)
-		synctest.Wait()
+		synctest.Sleep(time.Minute)
 		stored, _ := store.Get(bg(), job.ID)
 		if stored.State != StateSucceeded || stored.Restarts != 0 {
 			t.Fatalf("stored after the outage = %+v, want succeeded and never restarted", stored)
@@ -357,8 +353,7 @@ func TestRequeuedJobGetsFullRetryBudget(t *testing.T) {
 			}
 			return []byte("ok"), nil
 		}, HandlerOptions{MaxAttempts: 3, OnRestart: RestartRequeue, Backoff: func(int) time.Duration { return time.Second }})
-		time.Sleep(time.Minute)
-		synctest.Wait()
+		synctest.Sleep(time.Minute)
 		got, err := q.Get(bg(), "used-up")
 		if err != nil || got.State != StateSucceeded || got.Attempt != 3 || got.Restarts != 1 {
 			t.Fatalf("job = %+v, %v; want succeeded on the third attempt after the restart", got, err)

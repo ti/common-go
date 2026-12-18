@@ -218,9 +218,7 @@ func newClientWithURL(ctx context.Context, uri *url.URL, pbNewXxxClient any,
 }
 
 func hint(fieldName, fieldType string, mayGrpc bool) string {
-	i := strings.LastIndex(fieldType, ".")
-	pkg := fieldType[:i]
-	fn := fieldType[i+1:]
+	pkg, fn, _ := strings.CutLast(fieldType, ".")
 	hitFn := "dependency for " + fieldName + " cannot be initialized with " + fieldType +
 		" for it does not inherit Dependency's Init method," +
 		" please consider these options, "

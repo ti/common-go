@@ -1,7 +1,6 @@
 package codecs
 
 import (
-	"log"
 	"testing"
 	"time"
 )
@@ -17,5 +16,5 @@ func TestMarshal(t *testing.T) {
 		Time: time.Now(),
 	}
 	b, _ := Marshal(data)
-	log.Println(string(b))
+	t.Log(string(b))
 }

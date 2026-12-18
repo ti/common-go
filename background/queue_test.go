@@ -408,8 +408,7 @@ func TestQueueCancel(t *testing.T) {
 		if got, err = q.Cancel(bg(), r.ID); err != nil || got.State != StateCancelled {
 			t.Fatalf("Cancel(retrying) = %+v, %v", got, err)
 		}
-		time.Sleep(2 * time.Hour)
-		synctest.Wait()
+		synctest.Sleep(2 * time.Hour)
 		if retried != 1 || q.Stats() != (Stats{}) {
 			t.Fatalf("retried %d times after cancel; stats %+v", retried, q.Stats())
 		}
@@ -484,8 +483,7 @@ func TestQueueIdempotentSubmit(t *testing.T) {
 			t.Fatal("jobs without a key must be distinct")
 		}
 		// After the retention period the job is gone and the key is free.
-		time.Sleep(12 * time.Minute)
-		synctest.Wait()
+		synctest.Sleep(12 * time.Minute)
 		if _, err := q.Get(bg(), ids[0]); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("Get after retention = %v, want ErrNotFound", err)
 		}
@@ -611,8 +609,7 @@ func TestQueueDrain(t *testing.T) {
 		if _, _, err := q.Submit(bg(), SubmitRequest{Kind: "k"}); !errors.Is(err, ErrShuttingDown) {
 			t.Fatalf("Submit while draining = %v", err)
 		}
-		time.Sleep(30 * time.Second) // the running job ends; the queued one must not start
-		synctest.Wait()
+		synctest.Sleep(30 * time.Second) // the running job ends; the queued one must not start
 		if job, _ := q.Get(bg(), running.ID); job.State != StateSucceeded {
 			t.Fatalf("running job = %+v", job)
 		}

@@ -109,8 +109,8 @@ func TestRateLimitConnectAndGRPC(t *testing.T) {
 		}
 	}
 	_, err := e.connect.ListUsers(ctx, &userv1.ListUsersRequest{})
-	var cerr *connect.Error
-	if !errors.As(err, &cerr) || cerr.Code() != connect.CodeResourceExhausted {
+	cerr, ok := errors.AsType[*connect.Error](err)
+	if !ok || cerr.Code() != connect.CodeResourceExhausted {
 		t.Fatalf("Connect third call: %v", err)
 	}
 	if reason, retry := reasonOf(cerr.Details()); reason != "RATE_LIMIT_EXCEEDED" || !retry {

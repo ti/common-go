@@ -199,8 +199,8 @@ func TestErrorReason(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := e.connect.CreateUser(ctx, newUser("Ada 2", "ada@example.com"))
-	var cerr *connect.Error
-	if !errors.As(err, &cerr) || cerr.Code() != connect.CodeAlreadyExists {
+	cerr, ok := errors.AsType[*connect.Error](err)
+	if !ok || cerr.Code() != connect.CodeAlreadyExists {
 		t.Fatalf("duplicate: %v", err)
 	}
 	var reason string

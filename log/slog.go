@@ -4,8 +4,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
-	"sort"
+	"slices"
 	"sync/atomic"
 )
 
@@ -138,12 +139,7 @@ func tagsToFields(m map[string]any) []any {
 		return nil
 	}
 	fields := make([]any, lenMap)
-	keys := make([]string, 0)
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for i, key := range keys {
+	for i, key := range slices.Sorted(maps.Keys(m)) {
 		value := m[key]
 		switch v := value.(type) {
 		case string:

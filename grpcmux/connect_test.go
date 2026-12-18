@@ -132,8 +132,8 @@ func TestConnectErrorDetails(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	_, _, err := connectClient(s, testCheckPath).call(ctx, &pbhealth.HealthCheckRequest{Service: "fail"})
-	var cerr *connect.Error
-	if !errors.As(err, &cerr) {
+	cerr, ok := errors.AsType[*connect.Error](err)
+	if !ok {
 		t.Fatalf("want *connect.Error, got %v", err)
 	}
 	if cerr.Code() != connect.CodeNotFound || cerr.Message() != "thing not found" {
@@ -396,12 +396,11 @@ func TestConnectServerRunsInterceptors(t *testing.T) {
 			t.Fatalf("interceptor: %v", err)
 		}
 		_, _, err = cli.call(ctx, &pbhealth.HealthCheckRequest{Service: "missing"})
-		var cerr *connect.Error
-		if !errors.As(err, &cerr) || cerr.Code() != connect.CodeNotFound || cerr.Message() != "no such thing" {
+		if cerr, ok := errors.AsType[*connect.Error](err); !ok || cerr.Code() != connect.CodeNotFound || cerr.Message() != "no such thing" {
 			t.Fatalf("handler error: %v", err)
 		}
 		_, _, err = cli.call(ctx, &pbhealth.HealthCheckRequest{Service: "status"})
-		if !errors.As(err, &cerr) || cerr.Code() != connect.CodeFailedPrecondition || cerr.Message() != "from a status error" {
+		if cerr, ok := errors.AsType[*connect.Error](err); !ok || cerr.Code() != connect.CodeFailedPrecondition || cerr.Message() != "from a status error" {
 			t.Fatalf("status error: %v", err)
 		}
 	}
