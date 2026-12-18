@@ -18,7 +18,7 @@ func TestMongo(t *testing.T) {
 	}
 	u, _ := url.Parse("mongodb://127.0.0.1:27017/test")
 	mgo := &Mongo{}
-	ctx, cc := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cc := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cc()
 	err := mgo.Init(ctx, u)
 	if err != nil {

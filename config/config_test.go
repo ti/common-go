@@ -1,7 +1,6 @@
 package config
 
 import (
-	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -35,7 +34,7 @@ func TestInitWithoutLogLevel(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	writeConfig(t, path, "name: a\n")
 	var cfg testConfig
-	if err := Init(context.Background(), path, &cfg); err != nil {
+	if err := Init(t.Context(), path, &cfg); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	if cfg.Name != "a" {
@@ -52,7 +51,7 @@ func TestInitRejectsUnknownLogLevel(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	writeConfig(t, path, "log:\n  level: verbose\n")
 	var cfg testConfig
-	err := Init(context.Background(), path, &cfg)
+	err := Init(t.Context(), path, &cfg)
 	if err == nil || !strings.Contains(err.Error(), "verbose") {
 		t.Fatalf("Init = %v, want an error naming the level", err)
 	}
@@ -65,7 +64,7 @@ func TestReloadLogLevel(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	writeConfig(t, path, "log:\n  level: info\n")
 	var cfg testConfig
-	if err := Init(context.Background(), path, &cfg); err != nil {
+	if err := Init(t.Context(), path, &cfg); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	if log.Level() != slog.LevelInfo {
@@ -123,7 +122,7 @@ apis:
 	var cfg struct {
 		Apis grpcmux.Config
 	}
-	if err := Init(context.Background(), path, &cfg); err != nil {
+	if err := Init(t.Context(), path, &cfg); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	a := cfg.Apis
@@ -157,7 +156,7 @@ func TestLogLevelWithPointerLogField(t *testing.T) {
 				Name string
 				Log  *logConfig
 			}
-			if err := Init(context.Background(), path, &cfg); err != nil {
+			if err := Init(t.Context(), path, &cfg); err != nil {
 				t.Fatalf("Init: %v", err)
 			}
 			// Init does not change the shape of the caller's struct: without
@@ -195,7 +194,7 @@ func TestLogFieldWithoutLevelIsIgnored(t *testing.T) {
 	var cfg struct {
 		Log struct{ File string }
 	}
-	if err := Init(context.Background(), path, &cfg); err != nil {
+	if err := Init(t.Context(), path, &cfg); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	if cfg.Log.File != "/tmp/x" || log.Level() != slog.LevelInfo {
@@ -213,7 +212,7 @@ func TestLogLevelOfNamedStringType(t *testing.T) {
 	var cfg struct {
 		Log struct{ Level level }
 	}
-	if err := Init(context.Background(), path, &cfg); err != nil {
+	if err := Init(t.Context(), path, &cfg); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	if log.Level() != slog.LevelWarn {

@@ -35,7 +35,7 @@ type env struct {
 
 func freeAddr(t *testing.T) string {
 	t.Helper()
-	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func freeAddr(t *testing.T) string {
 func waitHTTP(t *testing.T, url string) {
 	t.Helper()
 	for range 100 {
-		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
 		if resp, err := http.DefaultClient.Do(req); err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
@@ -117,7 +117,7 @@ func startWith(t *testing.T, configure func(*app.Config), opts ...grpcmux.Option
 
 func (e *env) rest(t *testing.T, method, path, body string) (int, string) {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(context.Background(), method, e.httpBase+path, strings.NewReader(body))
+	req, _ := http.NewRequestWithContext(t.Context(), method, e.httpBase+path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

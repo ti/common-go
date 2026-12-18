@@ -62,7 +62,7 @@ func TestStreamsOnHTTPPortRunInterceptors(t *testing.T) {
 		return handler(srv, ss)
 	}
 	s, svc := streamServer(t, WithGRPCStreamServerInterceptors(custom), WithMetricsAddr(freeAddr(t)))
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	for _, p := range streamProtocols[1:] { // everything on the HTTP port
@@ -130,7 +130,7 @@ func TestStreamsOnHTTPPortWithoutInterceptors(t *testing.T) {
 		return handler(srv, ss)
 	}
 	s, _ := streamServer(t, WithGRPCStreamServerInterceptors(custom), WithoutHTTPInterceptors())
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	st := streamProtocols[2].open(t, s, ctx, streamWatchPath, false, &pbhealth.HealthCheckRequest{Service: "header"})
 	if _, err := st.Recv(); err != nil {
@@ -145,7 +145,7 @@ func TestStreamsOnHTTPPortWithoutInterceptors(t *testing.T) {
 // message on the HTTP port, and every received message is validated.
 func TestBidiStreamOnHTTPPort(t *testing.T) {
 	s, _ := streamServer(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	cli := connect.NewClient(connecthttpTransport(s))
 	st, err := cli.CallClientStream(ctx, connect.Spec{Procedure: streamChatPath, StreamType: connect.StreamTypeBidi})
@@ -206,7 +206,7 @@ func dial(t *testing.T, addr string) *grpc.ClientConn {
 // Reflection is off by default and, when enabled, answers on the gRPC port
 // and through the HTTP port, for v1 and v1alpha.
 func TestReflection(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
 	off := newTestServer(t)
@@ -249,7 +249,7 @@ func TestReflection(t *testing.T) {
 // Reflection publishes the API schema, so it is authenticated like any other
 // method unless it is exempted explicitly.
 func TestReflectionAndAuth(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	s := newTestServer(t, WithReflection(), WithAuthFunc(denyAll))
 	runTestServer(t, s)

@@ -8,7 +8,6 @@
 package storetest
 
 import (
-	"context"
 	"errors"
 	"reflect"
 	"sync"
@@ -43,7 +42,7 @@ func newJob(kind string) background.Job {
 
 func create(t *testing.T, s background.Store, job background.Job) background.Job {
 	t.Helper()
-	stored, created, err := s.Create(context.Background(), job)
+	stored, created, err := s.Create(t.Context(), job)
 	if err != nil || !created {
 		t.Fatalf("Create: created=%v err=%v", created, err)
 	}
@@ -75,7 +74,7 @@ func equal(a, b background.Job) bool {
 }
 
 func testCreateGet(t *testing.T, s background.Store) {
-	ctx := context.Background()
+	ctx := t.Context()
 	job := newJob("export")
 	job.Key = "req-1"
 	job.Payload = []byte{0, 1, 2, 0xff}
@@ -108,7 +107,7 @@ func testCreateGet(t *testing.T, s background.Store) {
 }
 
 func testKey(t *testing.T, s background.Store) {
-	ctx := context.Background()
+	ctx := t.Context()
 	first := newJob("export")
 	first.Key = "req-1"
 	create(t, s, first)
@@ -160,7 +159,7 @@ func testKey(t *testing.T, s background.Store) {
 }
 
 func testUpdate(t *testing.T, s background.Store) {
-	ctx := context.Background()
+	ctx := t.Context()
 	job := create(t, s, newJob("export"))
 
 	job.State = background.StateRunning
@@ -216,7 +215,7 @@ func testUpdate(t *testing.T, s background.Store) {
 }
 
 func testListRecoverable(t *testing.T, s background.Store) {
-	ctx := context.Background()
+	ctx := t.Context()
 	stale, fresh := base.Add(-time.Hour), base.Add(time.Hour)
 	put := func(state background.State, heartbeat time.Time, age time.Duration) string {
 		job := newJob("export")
@@ -256,7 +255,7 @@ func testListRecoverable(t *testing.T, s background.Store) {
 }
 
 func testDeleteDone(t *testing.T, s background.Store) {
-	ctx := context.Background()
+	ctx := t.Context()
 	put := func(state background.State, finished time.Time, key string) string {
 		job := newJob("export")
 		job.State = state

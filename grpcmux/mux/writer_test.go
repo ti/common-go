@@ -60,7 +60,7 @@ func TestResponseControllerReachesTheConnectionThroughTheInterceptor(t *testing.
 			t.Cleanup(srv.Close)
 
 			// POST: OPTIONS and the health paths bypass the interceptor's writer.
-			req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/svc.v1.Service/Method", http.NoBody)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/svc.v1.Service/Method", http.NoBody)
 			if err != nil {
 				t.Fatal(err)
 			}

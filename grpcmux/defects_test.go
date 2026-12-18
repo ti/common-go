@@ -82,7 +82,7 @@ func post(t *testing.T, url string, header map[string]string, body string) (http
 
 func do(t *testing.T, method, url string, header map[string]string, body string) (httpResult, string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(body))
 	if err != nil {
@@ -106,7 +106,7 @@ func do(t *testing.T, method, url string, header map[string]string, body string)
 // WithNoAuthMethods exempts exactly the named method; the older prefix form
 // also exempts every method whose name merely starts the same way.
 func TestNoAuthMethodsAreExact(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	const adminPath = testCheckPath + "Admin"
 	call := func(s *Server, addr, path string) codes.Code {
@@ -178,7 +178,7 @@ func TestAuthRejectionIsLoggedWithItsStatus(t *testing.T) {
 // caller must not learn whether its request was valid.
 func TestAuthRunsBeforeValidationOnGRPC(t *testing.T) {
 	s, _ := connectServer(t, WithAuthFunc(denyAll))
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	cc := dial(t, s.opts.grpcAddr)
 	invalid := &pbhealth.HealthCheckRequest{Service: "invalid"}
@@ -235,7 +235,7 @@ func TestCORSForBrowserRPCClients(t *testing.T) {
 // status; a name that is not registered is NOT_FOUND (it used to be SERVING).
 func TestHealthUnknownService(t *testing.T) {
 	s, _ := connectServer(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	hc := pbhealth.NewHealthClient(dial(t, s.opts.grpcAddr))
 	for _, name := range []string{"", testServiceName, "grpc.health.v1.Health"} {
@@ -266,7 +266,7 @@ func TestHealthUnknownService(t *testing.T) {
 // and an end-of-stream error with the real message), while REST and Connect
 // unary clients keep the JSON body with its HTTP status.
 func TestProtocolErrors(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	on, _ := streamServer(t, WithAuthFunc(denyAll), WithProtocolErrors())
 	off, _ := streamServer(t, WithAuthFunc(denyAll))
@@ -430,7 +430,7 @@ func TestConnectServerUnaryResponseMetadata(t *testing.T) {
 		},
 	})
 	runTestServer(t, s)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	_, info, err := connectClient(s, procedure).call(ctx, &pbhealth.HealthCheckRequest{})
 	if err != nil {

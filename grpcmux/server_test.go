@@ -88,7 +88,7 @@ func TestConnReachesRegisteredServices(t *testing.T) {
 	conn := s.Conn()
 	runTestServer(t, s)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	out := &pbhealth.HealthCheckResponse{}
 	if err := conn.Invoke(ctx, testCheckPath, &pbhealth.HealthCheckRequest{}, out); err != nil {
@@ -110,7 +110,7 @@ func TestNativeGRPCValidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = cc.Close() }()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	out := &pbhealth.HealthCheckResponse{}
 	err = cc.Invoke(ctx, testCheckPath, &pbhealth.HealthCheckRequest{Service: "invalid"}, out)
@@ -142,7 +142,7 @@ func TestHealthzAndReadyz(t *testing.T) {
 
 func httpGetStatus(t *testing.T, url string) int {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -246,7 +246,7 @@ func TestSIGTERMDrainsInFlightRequests(t *testing.T) {
 // can exit non-zero. (Start returns the same way as after a signal, which
 // made a failed start look like a clean exit.)
 func TestRunReportsAFailedStart(t *testing.T) {
-	busy, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	busy, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}

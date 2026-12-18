@@ -21,7 +21,7 @@ func TestInitRequired(t *testing.T) {
 		Dep3 *dummyDep
 	}
 	var depTest1 Dep
-	ctx, cc := context.WithTimeout(context.Background(), time.Second)
+	ctx, cc := context.WithTimeout(t.Context(), time.Second)
 	cc()
 	err := Init(ctx, &depTest1, map[string]string{
 		"dep1": "dummy://localhost/test",
@@ -78,7 +78,7 @@ func TestInitRegistersClosers(t *testing.T) {
 	}
 	closeCount.Store(0)
 	var deps Deps
-	if err := Init(context.Background(), &deps, cfg); err != nil {
+	if err := Init(t.Context(), &deps, cfg); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
@@ -108,7 +108,7 @@ func TestWithNewFns(t *testing.T) {
 		S *strClient
 	}
 	var deps Deps
-	err := Init(context.Background(), &deps, map[string]string{
+	err := Init(t.Context(), &deps, map[string]string{
 		"u": "svc://example:1234/path",
 		"s": "anything goes",
 	}, WithNewFns(
@@ -127,7 +127,7 @@ func TestWithNewFns(t *testing.T) {
 func TestInitCreatorError(t *testing.T) {
 	type Deps struct{ U *urlClient }
 	var deps Deps
-	err := Init(context.Background(), &deps, map[string]string{"u": "svc://h"},
+	err := Init(t.Context(), &deps, map[string]string{"u": "svc://h"},
 		WithNewFns(func(context.Context, *url.URL) (*urlClient, error) { return nil, errors.New("dial failed") }))
 	if err == nil || !strings.Contains(err.Error(), "dial failed") || !strings.Contains(err.Error(), "U") {
 		t.Fatalf("err = %v", err)
@@ -138,7 +138,7 @@ func TestInitCreatorError(t *testing.T) {
 func TestInitUnknownTypeHint(t *testing.T) {
 	type Deps struct{ U *urlClient }
 	var deps Deps
-	err := Init(context.Background(), &deps, map[string]string{"u": "svc://h"})
+	err := Init(t.Context(), &deps, map[string]string{"u": "svc://h"})
 	if err == nil || !strings.Contains(err.Error(), "WithNewFns") {
 		t.Fatalf("err = %v", err)
 	}
@@ -146,7 +146,7 @@ func TestInitUnknownTypeHint(t *testing.T) {
 
 func TestInitRequiresPointer(t *testing.T) {
 	type Deps struct{ U *dummyDep }
-	if err := Init(context.Background(), Deps{}, nil); err == nil {
+	if err := Init(t.Context(), Deps{}, nil); err == nil {
 		t.Fatal("want an error for a non-pointer")
 	}
 }
@@ -162,7 +162,7 @@ func TestInitMulti(t *testing.T) {
 		Remote  Remote
 	}
 	var deps Deps
-	err := InitMulti(context.Background(), &deps, map[string]map[string]string{
+	err := InitMulti(t.Context(), &deps, map[string]map[string]string{
 		"Storage": {"db": "dummy://localhost/db"},
 	})
 	if err != nil {

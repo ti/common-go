@@ -43,7 +43,7 @@ func span(name string) {
 func TestInitWithoutEndpointIsANoOp(t *testing.T) {
 	clearEnv(t)
 	before := otel.GetTracerProvider()
-	shutdown, err := Init(context.Background(), WithoutGracefulShutdown())
+	shutdown, err := Init(t.Context(), WithoutGracefulShutdown())
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -53,13 +53,13 @@ func TestInitWithoutEndpointIsANoOp(t *testing.T) {
 	if Enabled() {
 		t.Error("Enabled() = true without an endpoint")
 	}
-	if err := shutdown(context.Background()); err != nil {
+	if err := shutdown(t.Context()); err != nil {
 		t.Errorf("no-op shutdown: %v", err)
 	}
 	for _, env := range [][2]string{{"OTEL_SDK_DISABLED", "true"}, {"OTEL_TRACES_EXPORTER", "none"}} {
 		t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4317")
 		t.Setenv(env[0], env[1])
-		if _, err := Init(context.Background(), WithoutGracefulShutdown()); err != nil || otel.GetTracerProvider() != before {
+		if _, err := Init(t.Context(), WithoutGracefulShutdown()); err != nil || otel.GetTracerProvider() != before {
 			t.Errorf("%s=%s: err=%v, provider installed=%v", env[0], env[1], err, otel.GetTracerProvider() != before)
 		}
 		t.Setenv(env[0], "")
@@ -71,7 +71,7 @@ func TestInitExportsAndDropsProbes(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=test")
 	exp := tracetest.NewInMemoryExporter()
-	shutdown, err := Init(context.Background(), WithSpanExporter(exp), WithServiceName("svc-under-test"),
+	shutdown, err := Init(t.Context(), WithSpanExporter(exp), WithServiceName("svc-under-test"),
 		WithoutGracefulShutdown())
 	if err != nil {
 		t.Fatalf("Init: %v", err)
@@ -82,7 +82,7 @@ func TestInitExportsAndDropsProbes(t *testing.T) {
 	} {
 		span(name)
 	}
-	if err := otel.GetTracerProvider().(*sdktrace.TracerProvider).ForceFlush(context.Background()); err != nil {
+	if err := otel.GetTracerProvider().(*sdktrace.TracerProvider).ForceFlush(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	var names []string
@@ -99,10 +99,10 @@ func TestInitExportsAndDropsProbes(t *testing.T) {
 	if got := strings.Join(names, "|"); got != "POST /note.v1.NoteService/ListNotes|note.v1.NoteService/WatchNotes" {
 		t.Errorf("exported spans = %s; probe spans must be dropped", got)
 	}
-	if err := shutdown(context.Background()); err != nil {
+	if err := shutdown(t.Context()); err != nil {
 		t.Errorf("shutdown: %v", err)
 	}
-	if err := shutdown(context.Background()); err != nil {
+	if err := shutdown(t.Context()); err != nil {
 		t.Errorf("second shutdown: %v", err)
 	}
 }
@@ -111,7 +111,7 @@ func TestInitExportsAndDropsProbes(t *testing.T) {
 func TestServiceNameFromEnv(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("OTEL_SERVICE_NAME", "from-env")
-	res := newResource(context.Background(), "fallback")
+	res := newResource(t.Context(), "fallback")
 	if v, _ := res.Set().Value("service.name"); v.AsString() != "from-env" {
 		t.Errorf("service.name = %q, want from-env", v.AsString())
 	}
@@ -168,12 +168,12 @@ func TestExportOverHTTPFromEnv(t *testing.T) {
 	if !Enabled() {
 		t.Fatal("Enabled() = false with an endpoint")
 	}
-	shutdown, err := Init(context.Background(), WithoutGracefulShutdown())
+	shutdown, err := Init(t.Context(), WithoutGracefulShutdown())
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	span("GET /something")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	if err := shutdown(ctx); err != nil { // flushes
 		t.Fatalf("shutdown: %v", err)
@@ -187,7 +187,7 @@ func TestExportOverHTTPFromEnv(t *testing.T) {
 func TestExportOverGRPCFromEnv(t *testing.T) {
 	clearEnv(t)
 	var exports atomic.Int32
-	lis, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	lis, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,12 +202,12 @@ func TestExportOverGRPCFromEnv(t *testing.T) {
 	defer collector.Stop()
 
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://"+lis.Addr().String())
-	shutdown, err := Init(context.Background(), WithoutGracefulShutdown())
+	shutdown, err := Init(t.Context(), WithoutGracefulShutdown())
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	span("GET /something")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	_ = shutdown(ctx)
 	if exports.Load() == 0 {
@@ -225,11 +225,11 @@ func TestInitRejectsUnsupportedConfiguration(t *testing.T) {
 		{"OTEL_TRACES_SAMPLER", "nonsense"},
 	} {
 		t.Setenv(env[0], env[1])
-		shutdown, err := Init(context.Background(), WithoutGracefulShutdown())
+		shutdown, err := Init(t.Context(), WithoutGracefulShutdown())
 		if err == nil {
 			t.Errorf("%s=%s: no error", env[0], env[1])
 		}
-		if shutdown == nil || shutdown(context.Background()) != nil {
+		if shutdown == nil || shutdown(t.Context()) != nil {
 			t.Errorf("%s=%s: shutdown is not a safe no-op", env[0], env[1])
 		}
 		t.Setenv(env[0], "")

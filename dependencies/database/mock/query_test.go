@@ -1,7 +1,6 @@
 package mock_test
 
 import (
-	"context"
 	"testing"
 
 	"github.com/ti/common-go/dependencies/database"
@@ -17,7 +16,7 @@ type QueryUser struct {
 }
 
 func TestPageQuery(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	db, err := database.New(ctx, "mock://local/pagetest")
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +169,7 @@ func TestPageQuery(t *testing.T) {
 }
 
 func TestStreamQuery(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	db, err := database.New(ctx, "mock://local/streamtest")
 	if err != nil {
 		t.Fatal(err)
@@ -356,7 +355,7 @@ func TestStreamQuery(t *testing.T) {
 }
 
 func TestQueryWithCamelCaseKeys(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	db, err := database.New(ctx, "mock://local/camelquerytest")
 	if err != nil {
 		t.Fatal(err)

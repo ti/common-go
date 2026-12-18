@@ -16,7 +16,7 @@ import (
 
 func newTestClient(t *testing.T, uri string, opts ...Option) *HTTP {
 	t.Helper()
-	h, err := New(context.Background(), uri, opts...)
+	h, err := New(t.Context(), uri, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestPerRequestProxyReusesConnections(t *testing.T) {
 		_, _ = w.Write([]byte("ok"))
 	})
 	h := newTestClient(t, "http://upstream.invalid")
-	ctx := WithProxy(context.Background(), proxy.URL)
+	ctx := WithProxy(t.Context(), proxy.URL)
 	for range 5 {
 		var body string
 		if err := h.Request(ctx, http.MethodGet, "/", nil, nil, &body); err != nil {
@@ -129,7 +129,7 @@ func TestRetryOnUnavailable(t *testing.T) {
 	})
 	h := newTestClient(t, srv.URL+"?try=3")
 	var body string
-	if err := h.Request(context.Background(), http.MethodGet, "/", nil, nil, &body); err != nil {
+	if err := h.Request(t.Context(), http.MethodGet, "/", nil, nil, &body); err != nil {
 		t.Fatal(err)
 	}
 	if calls.Load() != 3 || body != "ok" {
@@ -146,7 +146,7 @@ func TestNoRetryForPOSTByDefault(t *testing.T) {
 		panic(http.ErrAbortHandler) // drop the connection mid-request
 	})
 	h := newTestClient(t, srv.URL+"?try=2")
-	err := h.Request(context.Background(), http.MethodPost, "/", nil, "x", nil)
+	err := h.Request(t.Context(), http.MethodPost, "/", nil, "x", nil)
 	if err == nil {
 		t.Fatal("want an error")
 	}
@@ -156,7 +156,7 @@ func TestNoRetryForPOSTByDefault(t *testing.T) {
 
 	calls.Store(0)
 	h = newTestClient(t, srv.URL+"?try=2&retryNonIdempotent=true")
-	_ = h.Request(context.Background(), http.MethodPost, "/", nil, "x", nil)
+	_ = h.Request(t.Context(), http.MethodPost, "/", nil, "x", nil)
 	if n := calls.Load(); n != 3 {
 		t.Fatalf("POST with retryNonIdempotent attempted %d times, want 3", n)
 	}
@@ -176,7 +176,7 @@ func TestRetryPOSTWithIdempotencyKey(t *testing.T) {
 	hdr := http.Header{}
 	hdr.Set("Idempotency-Key", "k1")
 	var body string
-	if err := h.Request(context.Background(), http.MethodPost, "/", hdr, "x", &body); err != nil {
+	if err := h.Request(t.Context(), http.MethodPost, "/", hdr, "x", &body); err != nil {
 		t.Fatal(err)
 	}
 	if calls.Load() != 2 {
@@ -190,7 +190,7 @@ func TestRetryHonorsContext(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	})
 	h := newTestClient(t, srv.URL+"?try=50&backoff=1s")
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
 	start := time.Now()
 	err := h.Request(ctx, http.MethodGet, "/", nil, nil, nil)
@@ -219,7 +219,7 @@ func TestResponseDecodingIsCaseInsensitive(t *testing.T) {
 		ExpiresIn   int      `json:"expires_in"`
 		Scopes      []string `json:"scopes"`
 	}
-	if err := h.Request(context.Background(), http.MethodGet, "/", nil, nil, &out); err != nil {
+	if err := h.Request(t.Context(), http.MethodGet, "/", nil, nil, &out); err != nil {
 		t.Fatal(err)
 	}
 	if out.AccessToken != "tok" || out.ExpiresIn != 60 {
@@ -239,7 +239,7 @@ func TestRequestEncodingNilSliceIsNull(t *testing.T) {
 	body := struct {
 		IDs []string `json:"ids"`
 	}{}
-	if err := h.Request(context.Background(), http.MethodPost, "/", nil, body, nil); err != nil {
+	if err := h.Request(t.Context(), http.MethodPost, "/", nil, body, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got != `{"ids":null}` {

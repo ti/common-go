@@ -113,7 +113,7 @@ func TestConnectConformance(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
 			resp, _, err := connectClient(s, tc.path, tc.opts...).call(ctx, &pbhealth.HealthCheckRequest{Service: "x"})
 			if err != nil {
@@ -129,7 +129,7 @@ func TestConnectConformance(t *testing.T) {
 // Errors keep their code, message and details across the Connect wire format.
 func TestConnectErrorDetails(t *testing.T) {
 	s, _ := connectServer(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	_, _, err := connectClient(s, testCheckPath).call(ctx, &pbhealth.HealthCheckRequest{Service: "fail"})
 	cerr, ok := errors.AsType[*connect.Error](err)
@@ -158,7 +158,7 @@ func TestConnectErrorDetails(t *testing.T) {
 // path by default, the same as on native gRPC.
 func TestConnectRunsInterceptorsByDefault(t *testing.T) {
 	s, svc := connectServer(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	cli := connectClient(s, testCheckPath)
 
@@ -182,7 +182,7 @@ func TestConnectRunsInterceptorsByDefault(t *testing.T) {
 
 func TestConnectWithoutHTTPInterceptors(t *testing.T) {
 	s, svc := connectServer(t, WithoutHTTPInterceptors())
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	if _, _, err := connectClient(s, testCheckPath).call(ctx, &pbhealth.HealthCheckRequest{Service: "invalid"}); err != nil {
 		t.Fatalf("validator should be off: %v", err)
@@ -196,7 +196,7 @@ func TestConnectWithoutHTTPInterceptors(t *testing.T) {
 func TestConnectTimeoutHeader(t *testing.T) {
 	s, _ := connectServer(t)
 	body, _ := protojson.Marshal(&pbhealth.HealthCheckRequest{Service: "slow"})
-	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://"+s.opts.httpAddr+testCheckPath, bytes.NewReader(body))
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+s.opts.httpAddr+testCheckPath, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connect-Protocol-Version", "1")
 	req.Header.Set("Connect-Timeout-Ms", "100")
@@ -223,7 +223,7 @@ func TestConnectTimeoutHeader(t *testing.T) {
 // grpc.SetHeader / grpc.SetTrailer in a handler reach Connect clients.
 func TestConnectResponseMetadata(t *testing.T) {
 	s, _ := connectServer(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	_, info, err := connectClient(s, testCheckPath).call(ctx, &pbhealth.HealthCheckRequest{Service: "header"})
 	if err != nil {
@@ -240,7 +240,7 @@ func TestConnectResponseMetadata(t *testing.T) {
 // Incoming HTTP headers are visible to handlers as gRPC metadata.
 func TestConnectIncomingMetadata(t *testing.T) {
 	s, _ := connectServer(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	resp, _, err := connectClient(s, testCheckPath, withHeader("X-Test", "abc")).
 		call(ctx, &pbhealth.HealthCheckRequest{Service: "metadata"})
@@ -255,7 +255,7 @@ func TestConnectIncomingMetadata(t *testing.T) {
 // GET is only allowed for methods declared side-effect free.
 func TestConnectGETRequiresNoSideEffects(t *testing.T) {
 	s, _ := connectServer(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	_, _, err := connectClient(s, testMutatePath, withGET()).
 		call(ctx, &pbhealth.HealthCheckRequest{})
@@ -268,7 +268,7 @@ func TestConnectGETRequiresNoSideEffects(t *testing.T) {
 func TestConnectGzipResponse(t *testing.T) {
 	s, _ := connectServer(t)
 	body, _ := protojson.Marshal(&pbhealth.HealthCheckRequest{Service: strings.Repeat("a", 4096)})
-	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://"+s.opts.httpAddr+testCheckPath, bytes.NewReader(body))
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+s.opts.httpAddr+testCheckPath, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept-Encoding", "gzip")
 	tr := &http.Transport{DisableCompression: true} // see the raw encoding
@@ -303,7 +303,7 @@ func TestConnectGzipResponse(t *testing.T) {
 // mis-parsed as unary bodies.
 func TestConnectRejectsStreamingContentType(t *testing.T) {
 	s, _ := connectServer(t)
-	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://"+s.opts.httpAddr+testCheckPath, strings.NewReader("{}"))
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+s.opts.httpAddr+testCheckPath, strings.NewReader("{}"))
 	req.Header.Set("Content-Type", "application/connect+json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -318,7 +318,7 @@ func TestConnectRejectsStreamingContentType(t *testing.T) {
 // Requests above the body limit are rejected.
 func TestConnectBodyLimit(t *testing.T) {
 	s, _ := connectServer(t, WithMaxRequestBodyBytes(1024))
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	_, _, err := connectClient(s, testCheckPath).call(ctx, &pbhealth.HealthCheckRequest{Service: strings.Repeat("a", 4096)})
 	if connect.CodeOf(err) != connect.CodeResourceExhausted {
@@ -332,7 +332,7 @@ func TestAutoHTTPRunsValidator(t *testing.T) {
 	svc := &testService{}
 	s.RegisterService(&testServiceDesc, svc)
 	runTestServer(t, s)
-	req, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, "http://"+s.opts.httpAddr+testCheckPath, strings.NewReader(`{"service":"invalid"}`))
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+s.opts.httpAddr+testCheckPath, strings.NewReader(`{"service":"invalid"}`))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -384,7 +384,7 @@ func TestConnectServerRunsInterceptors(t *testing.T) {
 	})
 	runTestServer(t, s)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	for _, opts := range [][]clientOpt{nil, {withTransport(connecthttp.WithProtoJSON())}, {withTransport(connecthttp.WithGRPC())}} {
 		cli := connectClient(s, procedure, opts...)
@@ -425,7 +425,7 @@ func TestRateLimitCountsConnectCallsOnce(t *testing.T) {
 		},
 	}
 	s, _ := connectServer(t, WithLimiter(limiter), WithHTTPMiddleWares(routerlimit.NewHandler(limiter)))
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	for range 3 {
 		if _, _, err := connectClient(s, testCheckPath).call(ctx, &pbhealth.HealthCheckRequest{}); err != nil {

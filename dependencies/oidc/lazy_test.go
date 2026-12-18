@@ -1,7 +1,6 @@
 package oidc
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -54,7 +53,7 @@ func lazyProvider(t *testing.T, c *countingIssuer, ttl time.Duration, now func()
 		opts = append(opts, WithClock(now))
 	}
 
-	p, err := New(context.Background(), cfg, opts...)
+	p, err := New(t.Context(), cfg, opts...)
 	if err != nil {
 		t.Fatalf("New (lazy) must not touch the network: %v", err)
 	}

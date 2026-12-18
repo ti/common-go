@@ -94,7 +94,7 @@ func TestMemoryStoreTokenBucket(t *testing.T) {
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
 	m := newMemoryStore(clock.Now)
 	limit := Limit{Rate: 2, Period: time.Second, Burst: 4} // one token per 500ms, four saved up
-	ctx := context.Background()
+	ctx := t.Context()
 
 	for i := range 4 {
 		res, _ := m.Take(ctx, "k", limit, 1)
@@ -135,7 +135,7 @@ func TestMemoryStoreDropsIdleBuckets(t *testing.T) {
 	m := newMemoryStore(clock.Now)
 	limit := Limit{Rate: 1, Period: time.Second, Burst: 1}
 	for i := range 1000 {
-		_, _ = m.Take(context.Background(), "ip-"+strconv.Itoa(i), limit, 1)
+		_, _ = m.Take(t.Context(), "ip-"+strconv.Itoa(i), limit, 1)
 	}
 	if m.Len() != 1000 {
 		t.Fatalf("Len = %d, want 1000", m.Len())
@@ -143,7 +143,7 @@ func TestMemoryStoreDropsIdleBuckets(t *testing.T) {
 	clock.Advance(2 * time.Minute)
 	// Each shard sweeps when it is next used; 2000 new keys reach all 64.
 	for i := range 2000 {
-		_, _ = m.Take(context.Background(), "new-"+strconv.Itoa(i), limit, 1)
+		_, _ = m.Take(t.Context(), "new-"+strconv.Itoa(i), limit, 1)
 	}
 	if n := m.Len(); n != 2000 {
 		t.Fatalf("idle buckets were not dropped: %d buckets, want 2000", n)
@@ -160,7 +160,7 @@ func TestMemoryStoreConcurrent(t *testing.T) {
 	for range 16 {
 		wg.Go(func() {
 			for range 200 {
-				if res, _ := m.Take(context.Background(), "k", limit, 1); res.Allowed {
+				if res, _ := m.Take(t.Context(), "k", limit, 1); res.Allowed {
 					allowed.Add(1)
 				}
 			}
@@ -210,7 +210,7 @@ func TestLimiterRuleSelection(t *testing.T) {
 		{PostAuth, "/readyz", ""},
 	}
 	for _, tt := range tests {
-		d := l.Allow(context.Background(), tt.stage, tt.method, "198.51.100.9", "alice")
+		d := l.Allow(t.Context(), tt.stage, tt.method, "198.51.100.9", "alice")
 		if d.Rule != tt.rule {
 			t.Errorf("stage %d %s: rule %q, want %q", tt.stage, tt.method, d.Rule, tt.rule)
 		}
@@ -225,7 +225,7 @@ func TestLimiterKeys(t *testing.T) {
 			{Match: "/login", Rate: "1/h", Burst: 1, Key: KeyIP},
 		},
 	})
-	ctx := context.Background()
+	ctx := t.Context()
 	take := func(stage Stage, method, ip, subject string) bool {
 		return !l.Allow(ctx, stage, method, ip, subject).Limited
 	}
@@ -269,7 +269,7 @@ func TestLimiterKeys(t *testing.T) {
 
 func TestLimiterDecision(t *testing.T) {
 	l := newTestLimiter(t, Config{Default: &Rule{Rate: "1/m", Burst: 1}})
-	ctx := context.Background()
+	ctx := t.Context()
 	if d := l.Allow(ctx, PostAuth, "/x.v1.X/One", "", "alice"); d.Limited || d.Rule != "default" || d.Key != KeySubject {
 		t.Fatalf("first: %+v", d)
 	}
@@ -285,7 +285,7 @@ func TestLimiterOff(t *testing.T) {
 		if err != nil || l != nil {
 			t.Fatalf("New(%+v) = %v, %v; want nil, nil", cfg, l, err)
 		}
-		if d := l.Allow(context.Background(), PostAuth, "/x", "1.1.1.1", "a"); d.Limited {
+		if d := l.Allow(t.Context(), PostAuth, "/x", "1.1.1.1", "a"); d.Limited {
 			t.Fatal("a nil Limiter must allow")
 		}
 	}
@@ -321,7 +321,7 @@ func TestLimiterStoreFailureFallsBackToMemory(t *testing.T) {
 	store := &failingStore{}
 	l := newTestLimiter(t, Config{Default: &Rule{Rate: "1/h", Burst: 2}}, WithStore(store))
 	before := counterValue(t, "ratelimit_store_errors_total", nil)
-	ctx := context.Background()
+	ctx := t.Context()
 	var limited int
 	for range 5 {
 		if l.Allow(ctx, PostAuth, "/x", "", "alice").Limited {
@@ -342,7 +342,7 @@ func TestLimiterStoreFailureFallsBackToMemory(t *testing.T) {
 func TestLimiterMetrics(t *testing.T) {
 	l := newTestLimiter(t, Config{Rules: []Rule{{Match: "/metrics.v1.M/*", Rate: "1/h", Burst: 2, Key: KeyIP}}})
 	for range 5 {
-		l.Allow(context.Background(), PreAuth, "/metrics.v1.M/Do", "7.7.7.7", "")
+		l.Allow(t.Context(), PreAuth, "/metrics.v1.M/Do", "7.7.7.7", "")
 	}
 	labels := map[string]string{"rule": "/metrics.v1.M/*", "key": "ip"}
 	labels["result"] = "allowed"
@@ -370,7 +370,7 @@ func TestLimiterSharedStoreAcrossInstances(t *testing.T) {
 		}
 		wg.Go(func() {
 			for range 50 {
-				if !l.Allow(context.Background(), PostAuth, "/x.v1.X/Do", "", "alice").Limited {
+				if !l.Allow(t.Context(), PostAuth, "/x.v1.X/Do", "", "alice").Limited {
 					allowed.Add(1)
 				}
 			}
@@ -414,7 +414,7 @@ func BenchmarkLimiterAllow(b *testing.B) {
 			{Match: "/note.v1.NoteService/WatchNotes", Rate: "1/s"},
 		},
 	})
-	ctx := context.Background()
+	ctx := b.Context()
 	b.ReportAllocs()
 	for b.Loop() {
 		l.Allow(ctx, PostAuth, "/note.v1.NoteService/GetNote", "198.51.100.9", "alice")
@@ -481,7 +481,7 @@ func TestMemoryStoreClockStepBack(t *testing.T) {
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
 	m := newMemoryStore(clock.Now)
 	limit := Limit{Rate: 1, Period: time.Second, Burst: 2}
-	ctx := context.Background()
+	ctx := t.Context()
 	for range 2 {
 		if res, _ := m.Take(ctx, "k", limit, 1); !res.Allowed {
 			t.Fatal("burst must pass")
@@ -524,7 +524,7 @@ func TestParseLimitRejectsUnrepresentable(t *testing.T) {
 // An IPv6 client is limited by its /64 (it can rotate freely inside it);
 // ipv6Prefix changes that, IPv4 is always per address.
 func TestLimiterIPv6Prefix(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	l := newTestLimiter(t, Config{Default: &Rule{Rate: "1/h", Burst: 2, Key: KeyIP}})
 	allowed := func(l *Limiter, addr string) bool { return !l.Allow(ctx, PreAuth, "/x", addr, "").Limited }
 	if !allowed(l, "2001:db8:1:2::1") || !allowed(l, "2001:db8:1:2:ffff::9") || allowed(l, "2001:db8:1:2:abcd::1") {
@@ -592,7 +592,7 @@ func TestChangedLimitStartsAFreshBucket(t *testing.T) {
 	shared := &keyRecorder{Store: NewMemoryStore()}
 	big := newTestLimiter(t, Config{Default: &Rule{Rate: "1/h", Burst: 100}}, WithStore(shared))
 	small := newTestLimiter(t, Config{Default: &Rule{Rate: "1/h", Burst: 10}}, WithStore(shared))
-	ctx := context.Background()
+	ctx := t.Context()
 	var allowed int
 	for range 5 {
 		for range 150 {

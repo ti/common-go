@@ -1,7 +1,6 @@
 package config
 
 import (
-	"context"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -43,7 +42,7 @@ func TestInitDoesNotRaceWithTheWatcher(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "config.yaml")
 		writeConfig(t, path, raceYAML)
 		var cfg raceConfig
-		if err := Init(context.Background(), path, &cfg, dependencies.WithNewFns(database.New)); err != nil {
+		if err := Init(t.Context(), path, &cfg, dependencies.WithNewFns(database.New)); err != nil {
 			t.Fatalf("Init: %v", err)
 		}
 		if cfg.Dependencies.D == nil || cfg.Name != "a" {
@@ -59,7 +58,7 @@ func TestReloadLeavesDependenciesAlone(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	writeConfig(t, path, raceYAML)
 	cfg := raceConfig{Labels: map[string]string{"default": "kept"}}
-	if err := Init(context.Background(), path, &cfg, dependencies.WithNewFns(database.New)); err != nil {
+	if err := Init(t.Context(), path, &cfg, dependencies.WithNewFns(database.New)); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	// A value set before Init survives when the source has no such key.
@@ -83,7 +82,7 @@ func TestReloadLeavesDependenciesAlone(t *testing.T) {
 					t.Error("a dependency disappeared")
 					return
 				}
-				_, _ = cfg.Dependencies.A.Count(context.Background(), "t", database.C{})
+				_, _ = cfg.Dependencies.A.Count(t.Context(), "t", database.C{})
 				// ...and reloadable fields under RLock.
 				RLock()
 				_ = cfg.Name
@@ -122,7 +121,7 @@ func TestReloadLeavesDependenciesAlone(t *testing.T) {
 
 func TestInitRejectsNonStruct(t *testing.T) {
 	m := map[string]string{}
-	if err := Init(context.Background(), filepath.Join(t.TempDir(), "c.yaml"), &m); err == nil {
+	if err := Init(t.Context(), filepath.Join(t.TempDir(), "c.yaml"), &m); err == nil {
 		t.Fatal("Init with a pointer to a map: no error")
 	}
 }

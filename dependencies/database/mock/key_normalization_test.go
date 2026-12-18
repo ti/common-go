@@ -1,7 +1,6 @@
 package mock_test
 
 import (
-	"context"
 	"testing"
 
 	"github.com/ti/common-go/dependencies/database"
@@ -62,7 +61,7 @@ func TestCamelCaseToSnakeCase(t *testing.T) {
 }
 
 func TestInsertWithCamelCase(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	db, err := database.New(ctx, "mock://local/cameltest")
 	if err != nil {
 		t.Fatal(err)
@@ -112,7 +111,7 @@ func TestInsertWithCamelCase(t *testing.T) {
 }
 
 func TestQueryWithCamelCaseConditions(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	db, err := database.New(ctx, "mock://local/querytest")
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +162,7 @@ func TestQueryWithCamelCaseConditions(t *testing.T) {
 }
 
 func TestUpdateWithCamelCase(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	db, err := database.New(ctx, "mock://local/updatetest")
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +218,7 @@ func TestUpdateWithCamelCase(t *testing.T) {
 }
 
 func TestSortWithCamelCase(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	db, err := database.New(ctx, "mock://local/sorttest")
 	if err != nil {
 		t.Fatal(err)
@@ -278,7 +277,7 @@ func TestSortWithCamelCase(t *testing.T) {
 }
 
 func TestMixedCaseCompatibility(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	db, err := database.New(ctx, "mock://local/mixedtest")
 	if err != nil {
 		t.Fatal(err)
@@ -333,7 +332,7 @@ func TestMixedCaseCompatibility(t *testing.T) {
 }
 
 func TestPascalCaseFields(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	db, err := database.New(ctx, "mock://local/pascaltest")
 	if err != nil {
 		t.Fatal(err)

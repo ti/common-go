@@ -1,7 +1,6 @@
 package sql
 
 import (
-	"context"
 	"net/url"
 	"testing"
 )
@@ -11,7 +10,7 @@ import (
 func TestInitReadsPackageOptions(t *testing.T) {
 	u, _ := url.Parse("postgres://u:p@127.0.0.1:1/db?sslmode=disable&log=debug&compact=1&updateTime=updated_at&connect_timeout=1")
 	s := &SQL{}
-	_ = s.Init(context.Background(), u) // the ping fails: nothing listens on :1
+	_ = s.Init(t.Context(), u) // the ping fails: nothing listens on :1
 	if s.logMode != "debug" || !s.compactMode || !s.updateDifferent {
 		t.Fatalf("logMode=%q compact=%v updateDifferent=%v", s.logMode, s.compactMode, s.updateDifferent)
 	}
@@ -28,7 +27,7 @@ func TestInitReadsPackageOptions(t *testing.T) {
 
 func TestInvalidLogMode(t *testing.T) {
 	u, _ := url.Parse("postgres://u:p@127.0.0.1:1/db?log=verbose")
-	if err := (&SQL{}).Init(context.Background(), u); err == nil {
+	if err := (&SQL{}).Init(t.Context(), u); err == nil {
 		t.Fatal("want an error for log=verbose")
 	}
 }

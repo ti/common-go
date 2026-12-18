@@ -1,7 +1,6 @@
 package mock_test
 
 import (
-	"context"
 	"fmt"
 	"sync"
 	"testing"
@@ -18,7 +17,7 @@ type TestUser struct {
 }
 
 func TestMockDatabase(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// Create mock database
 	db, err := database.New(ctx, "mock://local/testdb")
@@ -257,7 +256,7 @@ func TestMockDatabase(t *testing.T) {
 }
 
 func TestReplaceOne(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	db, err := database.New(ctx, "mock://local/replaceonetest")
 	if err != nil {
 		t.Fatal(err)
@@ -318,7 +317,7 @@ func TestReplaceOne(t *testing.T) {
 }
 
 func TestReplace(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	db, err := database.New(ctx, "mock://local/replacetest")
 	if err != nil {
 		t.Fatal(err)
@@ -390,7 +389,7 @@ func TestReplace(t *testing.T) {
 }
 
 func TestConditions(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	db, err := database.New(ctx, "mock://local/condtest")
 	if err != nil {
 		t.Fatal(err)
@@ -493,7 +492,7 @@ func TestFindRowsDecodesToOneDataType(t *testing.T) {
 		ID   int64  `json:"id"`
 		Name string `json:"name"`
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	db, err := database.New(ctx, "mock://local/findrows")
 	if err != nil {
 		t.Fatal(err)
@@ -529,7 +528,7 @@ func TestFindRowsDecodesToOneDataType(t *testing.T) {
 // tables: they hold the read lock only, so several of them touching tables that
 // do not exist yet must not write to the table map. Run with -race.
 func TestConcurrentReadsOfUntouchedTables(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	m, err := database.New(ctx, "mock://local/untouchedreads")
 	if err != nil {
 		t.Fatalf("new mock: %v", err)

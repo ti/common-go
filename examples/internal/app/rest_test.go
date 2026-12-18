@@ -59,7 +59,7 @@ type restResponse struct {
 // call sends a REST request and decodes the JSON response into out.
 func (e *env) call(t *testing.T, method, path, body string, header http.Header, out any) restResponse {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(context.Background(), method, e.httpBase+path, strings.NewReader(body))
+	req, _ := http.NewRequestWithContext(t.Context(), method, e.httpBase+path, strings.NewReader(body))
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}

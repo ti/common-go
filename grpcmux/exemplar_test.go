@@ -140,7 +140,7 @@ func TestMetricsInterceptorSurvivesHostileMetadata(t *testing.T) {
 	info := &grpc.UnaryServerInfo{FullMethod: "/exemplar.v1.Test/Call"}
 	for name, md := range cases {
 		t.Run(name, func(t *testing.T) {
-			ctx := metadata.NewIncomingContext(trace.ContextWithSpanContext(context.Background(), sc), md)
+			ctx := metadata.NewIncomingContext(trace.ContextWithSpanContext(t.Context(), sc), md)
 			called := false
 			_, err := unary(ctx, nil, info, func(context.Context, any) (any, error) {
 				called = true

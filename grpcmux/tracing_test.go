@@ -33,7 +33,7 @@ func TestTraceIDsOnRequestLogLines(t *testing.T) {
 		t.Fatalf("HTTP call: %d", resp.StatusCode)
 	}
 	// gRPC port.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	if err := dial(t, s.opts.grpcAddr).Invoke(ctx, testMutatePath, &pbhealth.HealthCheckRequest{}, &pbhealth.HealthCheckResponse{}); err != nil {
 		t.Fatal(err)

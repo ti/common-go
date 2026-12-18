@@ -1,7 +1,6 @@
 package sql
 
 import (
-	"context"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -18,7 +17,7 @@ type identRow struct {
 // Every identifier a caller can pass is checked before a statement is built.
 // The handle has no connection: a call that got past the check would panic.
 func TestIdentifiersAreChecked(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, scheme := range []string{schemeMysql, schemePostgres} {
 		s := &SQL{scheme: scheme}
 		hostile := []string{
@@ -88,7 +87,7 @@ func TestIdentifiersAreChecked(t *testing.T) {
 // unchanged match (0 rows on MySQL) would insert a duplicate.
 func TestViewsDoNotInheritUpdateTime(t *testing.T) {
 	root := &SQL{scheme: schemeMysql, updateDifferent: true}
-	view, err := root.GetDatabase(context.Background(), "p1")
+	view, err := root.GetDatabase(t.Context(), "p1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +119,7 @@ func TestEmptyInCondition(t *testing.T) {
 // empty In is "false", a non-slice In is InvalidArgument (it panicked), and
 // the identifier grammar applies.
 func TestPageAndStreamConditions(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	s := &SQL{scheme: schemeMysql, project: "p"}
 	for name, cond := range map[string]database.C{
 		"In with a non-slice":  {{Key: "id", Value: "x", C: database.In}},

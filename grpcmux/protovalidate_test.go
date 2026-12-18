@@ -113,7 +113,7 @@ func TestProtovalidateRules(t *testing.T) {
 	svc := &namedService{}
 	RegisterConnectService(s, &namedServiceDesc, svc)
 	runTestServer(t, s)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 
 	cc, err := grpc.NewClient(s.opts.grpcAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))

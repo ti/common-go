@@ -41,7 +41,7 @@ func TestErrorDoesNotLeakGRPCTrailers(t *testing.T) {
 	srv := httptest.NewServer(m)
 	defer srv.Close()
 
-	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL+"/fail", nil)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/fail", nil)
 	resp, err := srv.Client().Do(req) // HTTP/1.1
 	if err != nil {
 		t.Fatalf("HTTP/1.1 client rejected the response: %v", err)

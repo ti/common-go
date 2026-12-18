@@ -1,7 +1,6 @@
 package mock_test
 
 import (
-	"context"
 	"encoding/json/v2"
 	"testing"
 
@@ -185,12 +184,12 @@ func TestCommonErrors(t *testing.T) {
 }
 
 func TestErrorGRPCStatus(t *testing.T) {
-	m, err := database.New(context.Background(), "mock://local/errors")
+	m, err := database.New(t.Context(), "mock://local/errors")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out map[string]any
-	err = m.FindOne(context.Background(), "nothing", database.C{{Key: "id", Value: 1}}, &out)
+	err = m.FindOne(t.Context(), "nothing", database.C{{Key: "id", Value: 1}}, &out)
 	if !database.IsNotFound(err) {
 		t.Fatalf("FindOne on a missing record: IsNotFound(%v) = false", err)
 	}

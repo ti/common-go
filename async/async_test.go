@@ -10,7 +10,7 @@ import (
 
 // TestAsync Test the async functions
 func TestAsync(t *testing.T) {
-	ctx, cc := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cc := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cc()
 	future := New(ctx)
 	resp := future.Async(fn, &fnRequest{"test"})
@@ -44,7 +44,7 @@ func fn(_ context.Context, in *fnRequest) (out *fnResponse, err error) {
 // fail, Await returns the error from the one that fails first (by completion
 // time), not the latest one. This is the errgroup "first error" semantic.
 func TestAwaitReturnsFirstError(t *testing.T) {
-	ctx, cc := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cc := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cc()
 	future := New(ctx)
 
@@ -73,7 +73,7 @@ func failAfter(_ context.Context, in *failRequest) (*fnResponse, error) {
 }
 
 func TestGo(t *testing.T) {
-	f := New(context.Background())
+	f := New(t.Context())
 	var n atomic.Int32
 	for range 10 {
 		f.Go(func(context.Context) error { n.Add(1); return nil })
@@ -87,7 +87,7 @@ func TestGo(t *testing.T) {
 }
 
 func TestGoCancelsSiblingsOnError(t *testing.T) {
-	f := New(context.Background())
+	f := New(t.Context())
 	boom := errors.New("boom")
 	f.Go(func(context.Context) error { return boom })
 	f.Go(func(ctx context.Context) error { <-ctx.Done(); return nil })
@@ -101,7 +101,7 @@ func TestGoCancelsSiblingsOnError(t *testing.T) {
 // inside the errgroup goroutine.
 func TestAsyncNilPointerResult(t *testing.T) {
 	type out struct{ N int }
-	f := New(context.Background())
+	f := New(t.Context())
 	got := f.Async(func(context.Context, int) (*out, error) { return nil, nil }, 1)
 	if err := f.Await(); err != nil {
 		t.Fatalf("Await: %v", err)
@@ -113,7 +113,7 @@ func TestAsyncNilPointerResult(t *testing.T) {
 
 // Limit bounds how many functions run at once.
 func TestLimit(t *testing.T) {
-	f := New(context.Background()).Limit(2)
+	f := New(t.Context()).Limit(2)
 	var running, peak atomic.Int32
 	for range 10 {
 		f.Go(func(context.Context) error {
@@ -140,7 +140,7 @@ func TestLimit(t *testing.T) {
 // Await waits for every function even after the context is canceled; the
 // functions see the cancellation through their ctx.
 func TestAwaitWaitsForAll(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	f := New(ctx)
 	var finished atomic.Bool
 	f.Go(func(ctx context.Context) error {

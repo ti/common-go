@@ -17,7 +17,7 @@ import (
 // duplicate Prometheus registration.
 func TestNewClientConnTwice(t *testing.T) {
 	for range 2 {
-		conn, err := NewClientConn(context.Background(), "dns://127.0.0.1:1")
+		conn, err := NewClientConn(t.Context(), "dns://127.0.0.1:1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -41,7 +41,7 @@ func (f *flakyService) Check(ctx context.Context, in *validatedRequest) (*pbheal
 
 func dialTest(t *testing.T, s *Server, query string) *grpc.ClientConn {
 	t.Helper()
-	conn, err := NewClientConn(context.Background(), "dns://"+s.opts.grpcAddr+query)
+	conn, err := NewClientConn(t.Context(), "dns://"+s.opts.grpcAddr+query)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestClientRetries(t *testing.T) {
 				query += "&retryPolicy=native"
 			}
 			cc := dialTest(t, s, query)
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			out := &pbhealth.HealthCheckResponse{}
 			if err := cc.Invoke(ctx, testCheckPath, &pbhealth.HealthCheckRequest{}, out); err != nil {
@@ -84,7 +84,7 @@ func TestClientWaitForReady(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 		runTestServer(t, s)
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	out := &pbhealth.HealthCheckResponse{}
 	if err := cc.Invoke(ctx, testCheckPath, &pbhealth.HealthCheckRequest{}, out); err != nil {
