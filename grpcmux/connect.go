@@ -153,7 +153,7 @@ func (h *connectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Reached only with WithoutHTTPInterceptors (otherwise the
 			// recovery interceptor handles it); keep the Connect error format.
 			log.Inject(r.Context(), map[string]any{"panic": fmt.Sprint(rec)})
-			writeConnectError(w, status.New(codes.Internal, fmt.Sprint(rec)))
+			writeConnectError(w, status.Convert(h.s.opts.panicked(rec)))
 		}
 	}()
 

@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [The value of a panic stays in the log](#the-value-of-a-panic-stays-in-the-log-unreleased) | unreleased | 2026-12-22 |
 | [Limits for request bodies](#limits-for-request-bodies-unreleased) | unreleased | 2026-12-22 |
 | [Redis database in the path, no credentials in errors](#redis-database-in-the-path-no-credentials-in-errors-unreleased) | unreleased | 2026-12-22 |
 | [Go 1.27.5, dependency refresh, Connect over WebSocket](#go-1275-dependency-refresh-connect-over-websocket-63d5933-to-f4f9f97-2026-12-17) | `63d5933` to `f4f9f97` | 2026-12-17 |
@@ -21,6 +22,12 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## The value of a panic stays in the log (unreleased)
+
+### Security
+
+- **The error a caller gets for a panic no longer says what the handler panicked with.** The message was that value (`panic <value>` for a route that is no RPC), and it can be anything the handler knew: a row, a query, a path. It is `internal error` now, on every protocol; the code stays `INTERNAL`. The value is in the log line of the call, field `panic` (`error` for a route that is no RPC), next to `stack`. **What to do:** look for the value in the log, and for tests that compare the message. `apis.panicDetails: true` or `WithPanicDetails()` brings it back, for development (P1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#6-panics)).
 
 ## Limits for request bodies (unreleased)
 

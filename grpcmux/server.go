@@ -114,6 +114,9 @@ func NewServer(opts ...Option) *Server {
 	if o.protocolErrors {
 		muxOpts = append(muxOpts, mux.WithProtocolErrors())
 	}
+	if o.panicDetails {
+		muxOpts = append(muxOpts, mux.WithPanicDetails())
+	}
 	if o.withoutQueryAccessToken {
 		muxOpts = append(muxOpts, mux.WithoutQueryAccessToken())
 	}

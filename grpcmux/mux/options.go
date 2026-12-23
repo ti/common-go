@@ -80,6 +80,7 @@ type options struct {
 	logBody           bool
 	noLog             bool
 	recovery          bool
+	panicDetails      bool // see WithPanicDetails
 	cors              CORSConfig
 	authFunc          func(context.Context) (context.Context, error)
 	noAuthPrefix      []string
@@ -281,6 +282,15 @@ func WithoutHTTPStatus() Option {
 func WithoutRecovery() Option {
 	return func(o *options) {
 		o.recovery = false
+	}
+}
+
+// WithPanicDetails puts what a handler panicked with into the message of the
+// answer. Without it that is only in the log: it can hold anything the handler
+// knew, and the caller is not told what the server broke on.
+func WithPanicDetails() Option {
+	return func(o *options) {
+		o.panicDetails = true
 	}
 }
 
