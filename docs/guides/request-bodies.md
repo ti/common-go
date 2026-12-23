@@ -72,4 +72,4 @@ grpcmux.SetBodyLimitSubject(r.Context(), "u:"+userID)
 
 1. Give every method the smallest limit that works: `maxRequestBodyBytes` for the usual ones, rules for the few large ones, `upload: true` for those that carry files.
 2. Decide how much memory requests may use. `receiving.bytes` and `uploads.bytes` count about once, `handling.bytes` as often as your messages grow when they are decoded: about once for a message that is one string, tens of times for a list of many small elements. Measure it with the largest message your clients send.
-3. `perCaller` is at least the largest body, and leaves room for others.
+3. `perCaller` is at least the largest body. Give each room at least `perCaller` plus its largest body: places are given in the order they are asked for, so a large body that waits also holds back smaller ones behind it that would fit, and with this much room one caller alone never makes the others wait. The default for `perCaller`, a quarter of the room, does so for bodies of up to three quarters of it.
