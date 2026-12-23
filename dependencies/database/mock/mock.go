@@ -142,7 +142,9 @@ func normalizeKey(key string) string {
 	return toSnakeCase(key)
 }
 
-// structToMap converts a struct to map
+// structToMap is the row that a record makes: what a server stores of it. A
+// field without a value, one that is empty and has the option omitempty, is not
+// in the row.
 func structToMap(data any) (map[string]any, error) {
 	v := reflect.ValueOf(data)
 	if v.Kind() == reflect.Pointer {
@@ -157,36 +159,69 @@ func structToMap(data any) (map[string]any, error) {
 	t := v.Type()
 
 	for i := range v.NumField() {
-		field := t.Field(i)
-		value := v.Field(i)
-
-		// Skip unexported fields
-		if !field.IsExported() {
+		name, omitEmpty, ok := columnOf(t.Field(i))
+		if !ok || omitEmpty && isEmpty(v.Field(i)) {
 			continue
 		}
-
-		// Get field name from json tag or use field name
-		fieldName := field.Name
-		if tag := field.Tag.Get("json"); tag != "" && tag != "-" {
-			if before, _, ok := strings.Cut(tag, ","); ok {
-				fieldName = before
-			} else {
-				fieldName = tag
-			}
-		} else if tag := field.Tag.Get("bson"); tag != "" && tag != "-" {
-			if before, _, ok := strings.Cut(tag, ","); ok {
-				fieldName = before
-			} else {
-				fieldName = tag
-			}
-		}
-
-		// Normalize key to snake_case for consistent storage
-		normalizedKey := normalizeKey(fieldName)
-		result[normalizedKey] = value.Interface()
+		result[name] = v.Field(i).Interface()
 	}
 
 	return result, nil
+}
+
+// columnOf is the name a field is stored under, in snake_case, and whether its
+// tag has the option omitempty. An unexported field is not stored, nor one with
+// the tag "-".
+func columnOf(field reflect.StructField) (name string, omitEmpty, ok bool) {
+	if !field.IsExported() {
+		return "", false, false
+	}
+
+	tag := field.Tag.Get("json")
+	if tag == "" {
+		tag = field.Tag.Get("bson")
+	}
+	if tag == "-" {
+		return "", false, false
+	}
+
+	name, options, _ := strings.Cut(tag, ",")
+	if name == "" {
+		name = field.Name
+	}
+
+	return normalizeKey(name), slices.Contains(strings.Split(options, ","), "omitempty"), true
+}
+
+// isEmpty reports whether omitempty leaves a field out.
+func isEmpty(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.Array, reflect.Map, reflect.Slice, reflect.String:
+		return v.Len() == 0
+	default:
+		return v.IsZero()
+	}
+}
+
+// setOf is what an update writes: the fields of a [database.D] or of a map, or
+// those of a struct that have a value.
+func setOf(doc any) (map[string]any, error) {
+	set := map[string]any{}
+
+	switch fields := doc.(type) {
+	case database.D:
+		for _, e := range fields {
+			set[normalizeKey(e.Key)] = e.Value
+		}
+	case map[string]any:
+		for key, value := range fields {
+			set[normalizeKey(key)] = value
+		}
+	default:
+		return structToMap(doc)
+	}
+
+	return set, nil
 }
 
 // mapToStruct converts a map to struct
@@ -204,30 +239,12 @@ func mapToStruct(m map[string]any, dest any) error {
 	t := v.Type()
 
 	for i := range v.NumField() {
-		field := t.Field(i)
-		if !field.IsExported() {
+		name, _, ok := columnOf(t.Field(i))
+		if !ok {
 			continue
 		}
 
-		// Get field name from json tag or use field name
-		fieldName := field.Name
-		if tag := field.Tag.Get("json"); tag != "" && tag != "-" {
-			if before, _, ok := strings.Cut(tag, ","); ok {
-				fieldName = before
-			} else {
-				fieldName = tag
-			}
-		} else if tag := field.Tag.Get("bson"); tag != "" && tag != "-" {
-			if before, _, ok := strings.Cut(tag, ","); ok {
-				fieldName = before
-			} else {
-				fieldName = tag
-			}
-		}
-
-		// Normalize key to snake_case for lookup
-		normalizedKey := normalizeKey(fieldName)
-		if value, ok := m[normalizedKey]; ok {
+		if value, ok := m[name]; ok {
 			fieldValue := v.Field(i)
 			if fieldValue.CanSet() {
 				val := reflect.ValueOf(value)
@@ -255,12 +272,9 @@ func matchCondition(row map[string]any, cond database.CE) bool {
 		return slices.ContainsFunc(alternatives, func(c database.C) bool { return matchConditions(row, c) })
 	}
 
-	// Normalize condition key to snake_case for matching
-	normalizedKey := normalizeKey(cond.Key)
-	value, ok := row[normalizedKey]
-	if !ok {
-		return false
-	}
+	// A field that the record does not have is a NULL, as in MongoDB: Eq finds it
+	// with nil, Ne with everything else, a range never.
+	value := row[normalizeKey(cond.Key)]
 
 	switch cond.C {
 	case database.Eq:

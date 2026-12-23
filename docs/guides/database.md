@@ -122,7 +122,8 @@ Conditions are combined with AND, also several on one field (`rank > 2`, `rank <
 | Slices of scalars (`[]string`) | read and written as a Go slice | PostgreSQL column type is an array (`text[]`), MySQL `json`, SQLite `text` (JSON) |
 | Structs, maps, slices of structs | stored as JSON (`jsonb`/`json`) or a sub-document | querying inside them (`a.b`, `a[*].b`) is MySQL/SQLite/MongoDB only |
 | String comparison | case-sensitive, bytewise order on PostgreSQL (with `COLLATE "C"` for ordered ids), SQLite, MongoDB and the mock | MySQL's default collation is case-insensitive: declare id, owner and version columns `COLLATE utf8mb4_bin`, or `Alice` reads `alice`'s records |
-| Empty values | `InsertOne` omits empty fields (column default / absent field); they read back as zero values | |
+| Empty values | They read back as zero values. An empty field whose tag says `omitempty` is left out: an insert does not store it, an update with a struct leaves it as it is | A field without `omitempty`: on SQL an insert and an update with a struct leave it out as well (an insert gives the default of the column), MongoDB and the mock store it empty. To set a field to empty everywhere, name it in a `database.D` |
+| An update that matches and changes nothing | no error | the count is 1 on PostgreSQL, SQLite and the mock, 0 on MySQL and MongoDB: do not take 0 for "not there" or "too late" unless the update always changes a field. `Repo` does not depend on it |
 | A field without a value (NULL, or absent) | is in no range: `Lt`, `Lte`, `Gt` and `Gte` do not find the record, so "due before now" leaves out what has no date | `Ne` and `Nin` find it on MongoDB and the mock, not on SQL. Ascending order puts it first, on PostgreSQL last |
 | `UpdateOne` when nothing matches | | SQL and the mock return `0, nil`; MongoDB returns `NotFound`. `Repo` hides the difference |
 | `ReplaceOne` | | upserts on MongoDB and the mock; use `Repo.Replace` for a replace that never inserts |
