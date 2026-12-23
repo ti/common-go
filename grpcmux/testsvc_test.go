@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -162,16 +163,24 @@ var testServiceDesc = grpc.ServiceDesc{
 	Metadata: "grpcmux/test/v1/test.proto",
 }
 
-// freeAddr returns a loopback address with a currently-free port.
+var givenAddrs sync.Map
+
+// freeAddr returns a loopback address with a currently-free port, and never
+// the same twice: the system now and then offers a port again that was free a
+// moment ago, and a server cannot have both its listeners there.
 func freeAddr(t testing.TB) string {
 	t.Helper()
-	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for {
+		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := l.Addr().String()
+		_ = l.Close()
+		if _, given := givenAddrs.LoadOrStore(addr, true); !given {
+			return addr
+		}
 	}
-	addr := l.Addr().String()
-	_ = l.Close()
-	return addr
 }
 
 // waitForTCP blocks until addr accepts TCP connections or the timeout elapses.
