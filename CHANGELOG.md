@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Connections in the PRE_STOP wait](#connections-in-the-pre_stop-wait-unreleased) | unreleased | 2026-12-23 |
 | [Replacements](#replacements-unreleased) | unreleased | 2026-12-23 |
 | [The mock writes like the servers](#the-mock-writes-like-the-servers-unreleased) | unreleased | 2026-12-23 |
 | [Alternatives in conditions](#alternatives-in-conditions-unreleased) | unreleased | 2026-12-23 |
@@ -26,6 +27,12 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Connections in the PRE_STOP wait (unreleased)
+
+### Fixed
+
+- **A rolling update no longer loses requests on connections that clients keep.** When the `PRE_STOP` wait began, the server closed every HTTP/1.1 connection that was waiting for its next request. A request on its way to one of them failed although the server went on answering for the whole wait, and a client does not repeat a POST; a proxy in front answered 502 or 503. Such a connection stays open now, and the answer to its next request ends it (S1, S2 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#10-connections-while-the-server-stops)).
 
 ## Replacements (unreleased)
 

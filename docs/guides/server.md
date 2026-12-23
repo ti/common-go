@@ -196,7 +196,7 @@ Both return after a shutdown, which starts on the first of: SIGINT/SIGTERM, canc
 Shutdown (`gs.Close`, then every other closer registered with `graceful.AddCloser`, newest first):
 
 1. health switches to NOT_SERVING (`/readyz` and gRPC health), so readiness probes take the pod out of rotation;
-2. wait `PRE_STOP` while load balancers notice; requests and streams are served as usual;
+2. wait `PRE_STOP` while load balancers notice; requests and streams are served as usual, also on connections that clients have kept. Over HTTP/1.1 an answer says `Connection: close` from now on, so a client sends its next request elsewhere; an HTTP/2 connection stays until step 4;
 3. **draining begins**: the `Draining` signal fires and, with `WithDrainStreams`, open streams are ended (below);
 4. HTTP `Shutdown` and gRPC `GracefulStop` run in parallel and wait for in-flight requests and streams;
 5. the metrics and in-memory servers stop;
@@ -236,7 +236,7 @@ What a client observes, with `PRE_STOP=10s` and `WithDrainStreams(2*time.Second)
 
 | Time after SIGTERM | Server | Unary call in flight | Open stream |
 |---|---|---|---|
-| 0s | `/readyz` 503, gRPC health NOT_SERVING | served | served; new streams still accepted |
+| 0s | `/readyz` 503, gRPC health NOT_SERVING; HTTP/1.1 answers end their connection | served | served; new streams still accepted |
 | 10s (`PRE_STOP` over) | `Draining` fires; listeners close; HTTP/2 GOAWAY | completes normally | handlers that watch `Draining` end it (OK, or whatever they return) |
 | 12s (grace over) | remaining stream contexts canceled | completes normally | ends with `UNAVAILABLE "server is draining"` |
 | when the last call is done (HTTP/2 connections are closed up to a second later) | closers run, process exits | | |

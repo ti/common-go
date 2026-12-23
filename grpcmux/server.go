@@ -174,6 +174,8 @@ type Server struct {
 	httpStream grpc.StreamServerInterceptor
 	// drain is the draining signal and the registry of open streams.
 	drain *drainer
+	// leaving is set when the server begins to close (see leave).
+	leaving atomic.Bool
 	// bodies are the limits of request bodies on the HTTP port.
 	bodies *bodyLimits
 	// managed is set by Start: the server runs under graceful and drives
@@ -479,9 +481,25 @@ func (s *Server) httpHandler() http.Handler {
 				inner.ServeHTTP(w, r.WithContext(ctx))
 			})
 		}
-		s.handler = handler
+		s.handler = s.leave(handler)
 	})
 	return s.handler
+}
+
+// leave ends an HTTP/1.x connection with its next answer once the server has
+// begun to close. A client that keeps its connection moves on this way before
+// the listeners close, and loses no request.
+//
+// An HTTP/2 connection is left as it is. Its client is told with a GOAWAY, at
+// the end of the PRE_STOP wait: a request that crosses a GOAWAY is refused.
+func (s *Server) leave(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// An answer that switches protocols needs the header for itself.
+		if s.leaving.Load() && r.ProtoMajor == 1 && r.Header.Get("Upgrade") == "" {
+			w.Header().Set("Connection", "close")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // newHTTPServer configures HTTP/1.1 plus HTTP/2 (h2c by default, h2 with TLS)
@@ -613,7 +631,8 @@ func preStopDelay() time.Duration {
 //  1. health switches to NOT_SERVING (gRPC health and /readyz), so readiness
 //     probes take the pod out of rotation;
 //  2. it waits PRE_STOP (see preStopDelay) while load balancers catch up;
-//     requests keep being served during the wait;
+//     requests keep being served during the wait, also on connections that
+//     clients have kept; over HTTP/1.x an answer ends its connection;
 //  3. draining begins: the [Draining] signal fires, so handlers that watch it
 //     end their streams, and with [WithDrainStreams] the streams still open
 //     after the grace are canceled and end with UNAVAILABLE;
@@ -628,9 +647,10 @@ func (s *Server) Close(ctx context.Context) error {
 	s.mu.Lock()
 	httpServer, metricsServer := s.HTTPServer, s.metricsServer
 	s.mu.Unlock()
-	if httpServer != nil {
-		httpServer.SetKeepAlivesEnabled(false)
-	}
+	// Not SetKeepAlivesEnabled(false), which also closes the connections that
+	// wait for their next request: one that is on its way would fail, although
+	// this server still answers, and a client does not repeat a POST.
+	s.leaving.Store(true)
 	if d := preStopDelay(); d > 0 {
 		s.Logger.Log(s.ctx, logging.LevelInfo, fmt.Sprintf("wait %s (PRE_STOP) before stopping", d))
 		select {
