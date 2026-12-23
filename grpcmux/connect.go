@@ -56,7 +56,8 @@ import (
 //
 // Requests run the same unary interceptor chain as native gRPC (see
 // WithoutHTTPInterceptors), behind the HTTP middleware (CORS, request ID,
-// auth, access log). Request bodies are limited by WithMaxRequestBodyBytes.
+// auth, access log). Request bodies are limited by WithMaxRequestBodyBytes and
+// [WithBodyLimits].
 // Streaming methods are not bridged here; add [RegisterConnectStreams] for
 // them, or register connect-go v2 generated handlers on Server.ConnectServer.
 //
@@ -142,9 +143,8 @@ type connectHandler struct {
 
 // connectRequest is a parsed unary Connect request.
 type connectRequest struct {
-	encoding    connectEncoding
-	compression string // "" or "gzip"
-	body        []byte
+	encoding connectEncoding
+	body     []byte
 }
 
 func (h *connectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -197,14 +197,17 @@ func (h *connectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return status.Errorf(codes.Internal, "request type %T is not a proto.Message", v)
 		}
-		if len(req.body) == 0 {
+		// The call may run for long: it keeps the message, not its bytes too.
+		body := req.body
+		req.body = nil
+		if len(body) == 0 {
 			return nil
 		}
 		var err error
 		if req.encoding == encodingProto {
-			err = proto.Unmarshal(req.body, msg)
+			err = proto.Unmarshal(body, msg)
 		} else {
-			err = connectUnmarshalOptions.Unmarshal(req.body, msg)
+			err = connectUnmarshalOptions.Unmarshal(body, msg)
 		}
 		if err != nil {
 			return status.Error(codes.InvalidArgument, err.Error())
@@ -269,7 +272,11 @@ func (h *connectHandler) parse(r *http.Request) (*connectRequest, *status.Status
 		return nil, status.Newf(codes.InvalidArgument, "unsupported Connect-Protocol-Version %q", v)
 	}
 	req := &connectRequest{}
-	var raw []byte
+	limit := h.s.bodies.of(h.fullMethod, h.fullMethod).Bytes
+	var (
+		gzipped bool
+		st      *status.Status
+	)
 	switch r.Method {
 	case http.MethodPost:
 		ct := strings.ToLower(r.Header.Get("Content-Type"))
@@ -288,15 +295,11 @@ func (h *connectHandler) parse(r *http.Request) (*connectRequest, *status.Status
 		switch enc := strings.ToLower(r.Header.Get("Content-Encoding")); enc {
 		case "", "identity":
 		case "gzip":
-			req.compression = "gzip"
+			gzipped = true
 		default:
 			return nil, status.Newf(codes.Unimplemented, "unsupported Content-Encoding %q (supported: gzip, identity)", enc)
 		}
-		var st *status.Status
-		raw, st = readLimited(r.Body, h.s.opts.maxRequestBodyBytes)
-		if st != nil {
-			return nil, st
-		}
+		req.body, st = receiveBody(r.Body, r.ContentLength, limit, gzipped)
 	case http.MethodGet:
 		if !h.allowGET {
 			return nil, status.New(codes.Unimplemented, "GET is only allowed for methods with idempotency_level = NO_SIDE_EFFECTS")
@@ -316,53 +319,31 @@ func (h *connectHandler) parse(r *http.Request) (*connectRequest, *status.Status
 		switch c := q.Get("compression"); c {
 		case "", "identity":
 		case "gzip":
-			req.compression = "gzip"
+			gzipped = true
 		default:
 			return nil, status.Newf(codes.Unimplemented, "unsupported compression %q", c)
 		}
-		raw = []byte(q.Get("message"))
+		message := []byte(q.Get("message"))
 		if q.Get("base64") == "1" {
 			decoded, err := decodeBase64URL(q.Get("message"))
 			if err != nil {
 				return nil, status.New(codes.InvalidArgument, "invalid base64 message: "+err.Error())
 			}
-			raw = decoded
+			message = decoded
 		}
-		if int64(len(raw)) > h.s.opts.maxRequestBodyBytes {
-			return nil, status.New(codes.ResourceExhausted, "request message too large")
-		}
+		req.body, st = receiveBody(bytes.NewReader(message), int64(len(message)), limit, gzipped)
 	default:
 		return nil, status.New(codes.Unimplemented, "method not allowed")
 	}
-	if req.compression == "gzip" && len(raw) > 0 {
-		zr, err := gzip.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return nil, status.New(codes.InvalidArgument, "invalid gzip body: "+err.Error())
-		}
-		var st *status.Status
-		raw, st = readLimited(zr, h.s.opts.maxRequestBodyBytes)
-		if st != nil {
-			return nil, st
-		}
+	if st != nil {
+		return nil, st
 	}
-	req.body = raw
 	return req, nil
 }
 
 // connectUnsupportedMediaType is a sentinel code (not a real gRPC code) for
 // the one Connect error that is reported as a bare HTTP 415.
 const connectUnsupportedMediaType = 415
-
-func readLimited(r io.Reader, limit int64) ([]byte, *status.Status) {
-	b, err := io.ReadAll(io.LimitReader(r, limit+1))
-	if err != nil {
-		return nil, status.New(codes.InvalidArgument, "failed to read request body: "+err.Error())
-	}
-	if int64(len(b)) > limit {
-		return nil, status.Newf(codes.ResourceExhausted, "request body larger than %d bytes", limit)
-	}
-	return b, nil
-}
 
 func decodeBase64URL(s string) ([]byte, error) {
 	s = strings.TrimRight(s, "=")
@@ -489,8 +470,9 @@ func RegisterConnectHandler(s *Server, pattern string, handler http.Handler) {
 // gRPC-Web protocols (connecthttp), behind the HTTP middleware (CORS, request
 // ID, auth, access log). Unary and streaming calls run the same interceptor
 // chain as native gRPC (see WithoutHTTPInterceptors), JSON follows the
-// server's snake_case/camelCase setting, and request size is limited by
-// WithMaxRequestBodyBytes. Register handlers before Start.
+// server's snake_case/camelCase setting, and each request message is limited
+// by WithMaxRequestBodyBytes and [WithBodyLimits]. Register handlers before
+// Start.
 func (s *Server) ConnectServer() *connect.Server {
 	s.connectOnce.Do(func() {
 		// Outermost: handlers return gRPC status errors (one implementation
@@ -525,7 +507,11 @@ func (s *Server) mountConnect(mux *http.ServeMux) {
 	}
 	opts := []connecthttp.Option{
 		connecthttp.WithCodecs(connectproto.NewBinaryCodec(), jsonCodec),
-		connecthttp.WithReadMaxBytes(int(s.opts.maxRequestBodyBytes)),
+		connecthttp.WithConditionalOptions(func(spec connect.Spec) []connecthttp.Option {
+			return []connecthttp.Option{
+				connecthttp.WithReadMaxBytes(int(s.bodies.of(spec.Procedure, spec.Procedure).Bytes)),
+			}
+		}),
 	}
 	target := connectMux{mux: mux, skip: s.bridgedServices}
 	if ws := s.opts.webSocket; ws != nil {

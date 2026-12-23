@@ -41,7 +41,9 @@ func (rt *restRoute) serveStream(w http.ResponseWriter, r *http.Request, params 
 		ctx:  ctx,
 		msgs: make(chan proto.Message),
 		decode: func(m any) error {
-			return rt.decode(inbound, r, body, params, m)
+			b := body
+			body = nil // the stream keeps the message, not its bytes too
+			return rt.decode(inbound, r, b, params, m)
 		},
 	}
 	stream.ctx = grpc.NewContextWithServerTransportStream(ctx, &stream.transport)

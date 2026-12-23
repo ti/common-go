@@ -186,3 +186,18 @@ func ClientIPFromContext(ctx context.Context) (string, bool) {
 	v, ok := ctx.Value(clientIPKey{}).(string)
 	return v, ok && v != ""
 }
+
+// NetworkOf returns what identifies an anonymous client: its address for
+// IPv4, and for IPv6 its network of a prefix length, inside which it can pick
+// any address. A value that is no address is returned as it is.
+func NetworkOf(clientIP string, ipv6Bits int) string {
+	addr, err := netip.ParseAddr(clientIP)
+	if err != nil || !addr.Unmap().Is6() || ipv6Bits >= 128 {
+		return clientIP
+	}
+	p, err := addr.WithZone("").Prefix(ipv6Bits)
+	if err != nil {
+		return clientIP
+	}
+	return p.String()
+}

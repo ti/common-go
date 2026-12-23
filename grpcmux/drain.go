@@ -278,5 +278,6 @@ func (s *drainConnectStream) Receive(msg any) error {
 }
 
 // responseControllerKey carries the http.ResponseController of an HTTP
-// request to the connect interceptors (set when WithDrainStreams is on).
+// request to the connect interceptors (WithDrainStreams) and to the readers of
+// counted bodies (InFlightBodies). It is set when one of the two is on.
 type responseControllerKey struct{}

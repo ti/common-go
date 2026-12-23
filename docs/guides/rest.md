@@ -28,7 +28,7 @@ What you need to generate is what gRPC needs anyway: `protoc-gen-go` and `protoc
 | HTTP middleware | CORS, request ID, access log, authentication, rate limiting: the same middleware as every route on the HTTP port |
 | Interceptors | The chain of the HTTP bridges ([server.md](server.md#interceptors)): authz policy, protovalidate / `Validate()`, `grpc_server_*` metrics, deadlines ([rate-limiting.md](rate-limiting.md#server-side-deadlines)), your unary and stream interceptors, panic recovery. `grpc.Method(ctx)` and `info.FullMethod` are the RPC's full method. `WithoutHTTPInterceptors()` turns it off here too |
 | Auth exemptions | By RPC name. `WithNoAuthMethods("/note.v1.NoteService/GetNote")` exempts the method on gRPC, Connect **and** its REST route; you do not list REST paths. A path-based exemption (`WithNoAuthPrefixes("/v1/public/")`) works as well |
-| Rate limits, deadlines | Rules match the RPC's full method, so one rule covers every protocol |
+| Rate limits, deadlines, body limits | Rules match the RPC's full method, so one rule covers every protocol ([request-bodies.md](request-bodies.md)) |
 | Access log | `action` is the full method (`/note.v1.NoteService/GetNote`), never the path with its variables, so it is the same low-cardinality value on every protocol |
 | Handler context | Incoming metadata from the request headers, the peer address, `grpc.SetHeader` / `SetTrailer` (forwarded as response headers when the key starts with `x-` or is a standard header) |
 

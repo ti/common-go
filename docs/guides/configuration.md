@@ -67,7 +67,8 @@ The file form of the most common server options, applied with `grpcmux.WithConfi
 | `useCamelCase` | `false` | JSON field names in camelCase instead of snake_case ([json-format.md](json-format.md)) |
 | `tlsCertFile`, `tlsKeyFile` | | Serve HTTPS (h2) instead of h2c on the HTTP port |
 | `cors` | allow all origins | A `mux.CORSConfig`: `disabled`, `allowedOrigins`, `allowedHeaders`, `exposeHeaders` (the last two add to the built-in lists) |
-| `maxRequestBodyBytes` | 32 MiB | Body limit on the ConnectRPC and auto-HTTP bridges |
+| `maxRequestBodyBytes` | 4 MiB | Largest request body of an RPC on the HTTP port: Connect, gRPC-Web, REST, auto-HTTP, generated gateway routes ([request-bodies.md](request-bodies.md)) |
+| `bodyLimits` | | Limits per method and for all bodies together: `noAuthBytes`, `rules[]`, `inFlight` ([request-bodies.md](request-bodies.md)) |
 | `disableHTTPInterceptors` | `false` | Do not run the gRPC interceptor chain on HTTP bridges ([server.md](server.md#interceptors)) |
 | `rest` | `false` | Serve methods annotated with `google.api.http` as REST routes ([rest.md](rest.md)) |
 | `typedErrorDetails` | `false` (`true` with `rest`) | Add `"@type"` to the `details` of JSON error bodies ([rest.md](rest.md#errors)) |

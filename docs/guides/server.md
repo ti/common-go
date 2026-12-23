@@ -110,7 +110,8 @@ Requests the HTTP middleware rejects itself (an auth failure, a recovered panic)
 | `WithTLS(cert, key)` | h2c | HTTPS on the HTTP port |
 | `WithHTTPTimeouts(readHeader, idle)` | 10s, 5m | HTTP header and idle timeouts. There is no read/write timeout on purpose: it would cut streaming RPCs; use deadlines |
 | `WithMaxConcurrentStreams(n)` | 1000 | HTTP/2 streams per connection on the HTTP port |
-| `WithMaxRequestBodyBytes(n)` | 32 MiB | Body limit on the Connect and auto-HTTP bridges |
+| `WithMaxRequestBodyBytes(n)` | 4 MiB | Largest request body of an RPC on the HTTP port, see [request-bodies.md](request-bodies.md) |
+| `WithBodyLimits(BodyLimitConfig)` | none | Body limits per method, for methods without authentication, and for the bodies of all calls together, see [request-bodies.md](request-bodies.md) |
 | `WithKeepalive(params, policy)` | `MaxConnectionAge` 1m; policy `MinTime` 10s, `PermitWithoutStream` | gRPC keepalive. Connections are recycled every minute so clients rebalance; `MaxConnectionAgeGrace` stays infinite, so in-flight streams are never cut |
 | `WithoutKeepAliveParams()` | | Use gRPC's own keepalive defaults |
 | `WithGRPCServerOption(opts...)` | | Extra `grpc.ServerOption`s (applied last) |

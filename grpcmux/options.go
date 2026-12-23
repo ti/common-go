@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/logging"
@@ -42,7 +43,7 @@ var defaultOptions = &options{
 	idleTimeout:          5 * time.Minute,
 	maxHeaderBytes:       1 << 20,
 	maxConcurrentStreams: 1000,
-	maxRequestBodyBytes:  32 << 20, // matches the largest message the HTTP bridges accept
+	maxRequestBodyBytes:  4 << 20, // gRPC's own limit of a message, so one limit on every port
 }
 
 type options struct {
@@ -90,6 +91,13 @@ type options struct {
 	maxHeaderBytes               int
 	maxConcurrentStreams         int
 	maxRequestBodyBytes          int64
+}
+
+// noAuth reports whether a full method or HTTP path is exempt from
+// authentication.
+func (o *options) noAuth(path string) bool {
+	return slices.ContainsFunc(o.noAuthPrefix, func(prefix string) bool { return strings.HasPrefix(path, prefix) }) ||
+		mux.MatchPath(o.noAuthMethods, path)
 }
 
 func evaluateOptions(opts []Option) *options {
@@ -322,9 +330,12 @@ type Config struct {
 	TLSCertFile  string      `yaml:"tlsCertFile"`
 	TLSKeyFile   string      `yaml:"tlsKeyFile"`
 	CORS         *CORSConfig `yaml:"cors"`
-	// MaxRequestBodyBytes limits request bodies on the ConnectRPC and
-	// auto-HTTP bridges (default 32 MiB).
+	// MaxRequestBodyBytes limits the request bodies of RPCs on the HTTP port
+	// (default 4 MiB); see [WithMaxRequestBodyBytes].
 	MaxRequestBodyBytes int64 `yaml:"maxRequestBodyBytes"`
+	// BodyLimits are limits per method and for the bodies of all calls
+	// together; see [WithBodyLimits].
+	BodyLimits *BodyLimitConfig `yaml:"bodyLimits"`
 	// DisableHTTPInterceptors turns off the gRPC interceptor chain on the
 	// HTTP bridges; see [WithoutHTTPInterceptors].
 	DisableHTTPInterceptors bool `yaml:"disableHTTPInterceptors"`
@@ -641,9 +652,15 @@ func WithMaxConcurrentStreams(n int) Option {
 	}
 }
 
-// WithMaxRequestBodyBytes limits request bodies accepted by the ConnectRPC
-// and auto-HTTP bridges (default 32 MiB). Larger requests fail with
-// RESOURCE_EXHAUSTED.
+// WithMaxRequestBodyBytes limits the request bodies of RPCs on the HTTP port:
+// Connect, gRPC-Web, REST ([WithREST]), auto-HTTP and generated gateway routes.
+// The default is 4 MiB, as for a message on the gRPC port. A gzip body has the
+// limit packed and unpacked, a stream has it for each message. Larger requests
+// fail with RESOURCE_EXHAUSTED; a generated gateway handler answers with
+// INVALID_ARGUMENT, and has no limit for a client stream.
+//
+// Give single methods that need more a rule in [WithBodyLimits] rather than
+// raising the limit of all.
 func WithMaxRequestBodyBytes(n int64) Option {
 	return func(o *options) {
 		if n > 0 {

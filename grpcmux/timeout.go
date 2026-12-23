@@ -59,13 +59,8 @@ func WithTimeouts(cfg TimeoutConfig) Option {
 
 type methodTimeouts struct {
 	deflt time.Duration
-	rules []timeoutRule
+	rules methodRules[time.Duration]
 	cache sync.Map // full method -> time.Duration
-}
-
-type timeoutRule struct {
-	exact, tree string
-	d           time.Duration
 }
 
 func parseTimeout(v string) (time.Duration, error) {
@@ -94,18 +89,9 @@ func newMethodTimeouts(cfg *TimeoutConfig) (*methodTimeouts, error) {
 		if err != nil {
 			return nil, fmt.Errorf("timeouts.rules[%d]: %w", i, err)
 		}
-		rule := timeoutRule{d: d}
-		switch tree, ok := strings.CutSuffix(r.Match, "*"); {
-		case r.Match == "":
-			return nil, fmt.Errorf("timeouts.rules[%d] has no match", i)
-		case ok && !strings.HasSuffix(tree, "/"):
-			return nil, fmt.Errorf("timeouts.rules[%d]: match %q: \"*\" must follow a \"/\"", i, r.Match)
-		case ok:
-			rule.tree = tree
-		default:
-			rule.exact = r.Match
+		if err := t.rules.add(r.Match, d); err != nil {
+			return nil, fmt.Errorf("timeouts.rules[%d]: %w", i, err)
 		}
-		t.rules = append(t.rules, rule)
 	}
 	if t.deflt == 0 && len(t.rules) == 0 {
 		return nil, nil //nolint:nilnil // nothing to enforce
@@ -119,20 +105,9 @@ func (t *methodTimeouts) forMethod(fullMethod string) time.Duration {
 	if d, ok := t.cache.Load(fullMethod); ok {
 		return d.(time.Duration)
 	}
-	d, best := t.deflt, -1
-	for _, r := range t.rules {
-		score := -1
-		switch {
-		case r.exact != "":
-			if r.exact == fullMethod {
-				score = 2*len(r.exact) + 1
-			}
-		case len(fullMethod) > len(r.tree) && strings.HasPrefix(fullMethod, r.tree):
-			score = 2 * len(r.tree)
-		}
-		if score > best {
-			d, best = r.d, score
-		}
+	d, ok := t.rules.find(fullMethod)
+	if !ok {
+		d = t.deflt
 	}
 	t.cache.Store(fullMethod, d)
 	return d
