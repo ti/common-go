@@ -24,7 +24,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 ## Limits for request bodies (unreleased)
 
-No exported identifier is removed or changed, only added, and an existing consumer builds unchanged. The rows are B1 to B5 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#5-request-bodies); the guide is [docs/guides/request-bodies.md](docs/guides/request-bodies.md).
+No exported identifier is removed or changed, only added, and an existing consumer builds unchanged. The rows are B1 to B6 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#5-request-bodies); the guide is [docs/guides/request-bodies.md](docs/guides/request-bodies.md).
 
 ### Changed
 
@@ -33,6 +33,7 @@ No exported identifier is removed or changed, only added, and an existing consum
 - Auto-HTTP routes (`WithAutoHTTP`) refuse a body above the limit with `RESOURCE_EXHAUSTED`. They used to cut it at the limit and report the rest as malformed JSON, `INVALID_ARGUMENT`. Nothing to do, unless a client looks for that error (B3).
 - A gzip body is unpacked while it arrives, and a call does not keep the bytes of its request beside the decoded message. An error that a middleware's body reader returns with a status of its own keeps it; it was `INVALID_ARGUMENT` (B4).
 - A form that is posted to a route for `GET`, which grpc-gateway reads itself and takes for the query parameters, has the limit of a request body too. Nothing to do, unless clients send forms above 4 MiB this way (B5).
+- **A route of generated gateway code (`RegisterXxxHandlerServer` and the like) has the limit of its method too; it had none.** A message above it fails with HTTP `400`, the answer of generated handlers to a body they cannot read. **What to do:** if clients send larger messages to such a route, give its method or its URL path a rule, or raise `apis.maxRequestBodyBytes`. Client streams and handlers written by hand are as before (B6).
 
 ### Added
 

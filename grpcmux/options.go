@@ -653,10 +653,11 @@ func WithMaxConcurrentStreams(n int) Option {
 }
 
 // WithMaxRequestBodyBytes limits the request bodies of RPCs on the HTTP port:
-// Connect, gRPC-Web, REST ([WithREST]) and auto-HTTP. The default is 4 MiB, as
-// for a message on the gRPC port. A gzip body has the limit packed and
-// unpacked, a stream has it for each message. Larger requests fail with
-// RESOURCE_EXHAUSTED.
+// Connect, gRPC-Web, REST ([WithREST]), auto-HTTP and generated gateway routes.
+// The default is 4 MiB, as for a message on the gRPC port. A gzip body has the
+// limit packed and unpacked, a stream has it for each message. Larger requests
+// fail with RESOURCE_EXHAUSTED; a generated gateway handler answers with
+// INVALID_ARGUMENT, and has no limit for a client stream.
 //
 // Give single methods that need more a rule in [WithBodyLimits] rather than
 // raising the limit of all.

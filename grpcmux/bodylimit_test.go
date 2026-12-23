@@ -3,6 +3,7 @@ package grpcmux
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/base64"
@@ -18,6 +19,8 @@ import (
 	"time"
 
 	"connectrpc.com/connect/v2"
+	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
+	"github.com/grpc-ecosystem/grpc-gateway/v2/utilities"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	pbhealth "google.golang.org/grpc/health/grpc_health_v1"
@@ -65,6 +68,7 @@ func bodyServer(t *testing.T, opts ...Option) *Server {
 // sent is a request of the tests, and answer what came back.
 type sent struct {
 	path, contentType string
+	method            string // POST unless it is set
 	header            map[string]string
 	body              io.Reader
 }
@@ -89,7 +93,7 @@ func send(t testing.TB, client *http.Client, s *Server, in sent) answer {
 func trySend(ctx context.Context, client *http.Client, s *Server, in sent) (got answer) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+s.opts.httpAddr+in.path, in.body)
+	req, err := http.NewRequestWithContext(ctx, cmp.Or(in.method, http.MethodPost), "http://"+s.opts.httpAddr+in.path, in.body)
 	if err != nil {
 		return answer{err: err}
 	}
@@ -141,8 +145,14 @@ const restActPath = "/rt/v1/things/a:act"
 
 // headersOnly sends the head of a request whose body never comes, and returns
 // the status line the server answers with, or "" when it waits for the body.
-// It announces more than net/http reads and drops on its own before an answer.
 func headersOnly(t *testing.T, s *Server, path string) string {
+	t.Helper()
+	return unfinished(t, s, http.MethodPost, path, nil)
+}
+
+// unfinished is headersOnly for a body of which the start comes. The head
+// announces more than net/http reads and drops on its own before an answer.
+func unfinished(t *testing.T, s *Server, method, path string, start []byte) string {
 	t.Helper()
 	const length = 1 << 20
 	conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", s.opts.httpAddr)
@@ -150,8 +160,8 @@ func headersOnly(t *testing.T, s *Server, path string) string {
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close() }()
-	head := fmt.Sprintf("POST %s HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", path, length)
-	if _, err := io.WriteString(conn, head); err != nil {
+	head := fmt.Sprintf("%s %s HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", method, path, length)
+	if _, err := conn.Write(append([]byte(head), start...)); err != nil {
 		t.Fatal(err)
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
@@ -365,6 +375,135 @@ func TestBodyLimitForEverything(t *testing.T) {
 			got := send(t, http.DefaultClient, s, sent{path: tt.path, contentType: "application/json", body: bytes.NewReader(jsonOf(size))})
 			wantAnswer(t, fmt.Sprintf("%s, %d bytes", tt.path, size), got, want)
 		}
+	}
+}
+
+// generatedRoute puts a handler on the gateway mux that does with a request what
+// the code of protoc-gen-grpc-gateway does: it annotates the context, then it
+// decodes the body, message for message when the method takes a stream. A PATCH
+// with a field mask reads the whole body before that. The answer is the number
+// of messages.
+func generatedRoute(t *testing.T, s *Server, httpMethod, path, fullMethod string) {
+	t.Helper()
+	gw := s.ServeMux()
+	err := gw.HandlePath(httpMethod, path, func(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+		inbound, outbound := runtime.MarshalerForRequest(gw, r)
+		ctx, err := runtime.AnnotateIncomingContext(r.Context(), gw, r, fullMethod, runtime.WithHTTPPathPattern(path))
+		if err != nil {
+			runtime.HTTPError(r.Context(), gw, outbound, w, r, err)
+			return
+		}
+		var body io.Reader = r.Body
+		if httpMethod == http.MethodPatch {
+			newReader, err := utilities.IOReaderFactory(r.Body)
+			if err != nil {
+				runtime.HTTPError(ctx, gw, outbound, w, r, status.Errorf(codes.InvalidArgument, "%v", err))
+				return
+			}
+			body = newReader()
+		}
+		messages := 0
+		for dec := inbound.NewDecoder(body); ; messages++ {
+			err := dec.Decode(&pbhealth.HealthCheckRequest{})
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				runtime.HTTPError(ctx, gw, outbound, w, r, status.Errorf(codes.InvalidArgument, "%v", err))
+				return
+			}
+		}
+		_, _ = fmt.Fprintf(w, "%d messages", messages)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A handler of generated gateway code has the limit of its method, whichever
+// way it reads the body. One that is written by hand has none, as before.
+func TestGeneratedRouteLimit(t *testing.T) {
+	const limit, open, ruled = 2000, 1000, 5000
+	const act, plain, upload = "/" + restTestService + "/Act", "/" + restTestService + "/Plain", "/" + restTestService + "/Upload"
+	serve := func(opts ...Option) *Server {
+		s := newTestServer(t, append([]Option{
+			WithNoAuthPrefixes("/gen/open"), WithAuthFunc(func(ctx context.Context) (context.Context, error) { return ctx, nil }),
+		}, opts...)...)
+		generatedRoute(t, s, http.MethodPost, "/gen/things", plain)
+		generatedRoute(t, s, http.MethodPatch, "/gen/things", plain)
+		generatedRoute(t, s, http.MethodPost, "/gen/things:act", act)
+		generatedRoute(t, s, http.MethodPost, "/gen/files/{name}", plain)
+		generatedRoute(t, s, http.MethodPost, "/gen/open", plain)
+		generatedRoute(t, s, http.MethodPost, "/gen/upload", upload)
+		whole := func(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+			b, err := io.ReadAll(r.Body)
+			_, _ = fmt.Fprintf(w, "%d bytes, %v", len(b), err)
+		}
+		s.HandleFunc(http.MethodPost, "/hand", whole)
+		if err := s.ServeMux().HandlePath(http.MethodPost, "/hand/gateway", whole); err != nil {
+			t.Fatal(err)
+		}
+		runTestServer(t, s)
+		return s
+	}
+	rules := BodyLimitConfig{NoAuthBytes: open, Rules: []BodyLimitRule{{Match: act, Bytes: ruled}, {Match: "/gen/files/*", Bytes: ruled}}}
+	room := BodyRoom{Bytes: ruled, PerCaller: ruled}
+	counted := rules
+	counted.InFlight = &InFlightBodies{FreeBytes: open, Receiving: room, Handling: &room}
+	call := func(s *Server, method, path string, body io.Reader) answer {
+		t.Helper()
+		return send(t, http.DefaultClient, s, sent{method: method, path: path, contentType: "application/json", body: body})
+	}
+
+	usual := serve()
+	raised := serve(WithConfig(&Config{MaxRequestBodyBytes: 8 << 20}))
+	for name, tt := range map[string]struct {
+		s    *Server
+		size int
+		want int
+	}{
+		"at the default limit": {usual, 4 << 20, 200},
+		"beyond it":            {usual, 4<<20 + 1, 400},
+		"raised for all":       {raised, 4<<20 + 1, 200},
+		"beyond what is":       {raised, 8<<20 + 1, 400},
+	} {
+		wantAnswer(t, name, call(tt.s, http.MethodPost, "/gen/things", bytes.NewReader(jsonOf(tt.size))), tt.want)
+	}
+
+	for name, cfg := range map[string]BodyLimitConfig{"not counted": rules, "counted": counted} {
+		t.Run(name, func(t *testing.T) {
+			s := serve(WithMaxRequestBodyBytes(limit), WithBodyLimits(cfg))
+			for _, tt := range []struct {
+				name, method, path string
+				limit              int
+			}{
+				{"the limit of all", http.MethodPost, "/gen/things", limit},
+				{"read whole for a field mask", http.MethodPatch, "/gen/things", limit},
+				{"a rule for the method", http.MethodPost, "/gen/things:act", ruled},
+				{"a rule for the path", http.MethodPost, "/gen/files/a", ruled},
+				{"exempt from authentication", http.MethodPost, "/gen/open", open},
+			} {
+				for size, want := range map[int]int{tt.limit: 200, tt.limit + 1: 400} {
+					wantAnswer(t, fmt.Sprintf("%s, %d bytes", tt.name, size), call(s, tt.method, tt.path, bytes.NewReader(jsonOf(size))), want)
+				}
+				// The answer comes when the limit is passed, not when the whole
+				// body is there.
+				start := jsonOf(2 * tt.limit)[:tt.limit+1]
+				if got := unfinished(t, s, tt.method, tt.path, start); got != "HTTP/1.1 400 Bad Request" {
+					t.Errorf("%s, %d bytes of a longer body: %q, want 400", tt.name, len(start), got)
+				}
+			}
+
+			five := bytes.Repeat(append(jsonOf(limit), '\n'), 5)
+			if got := call(s, http.MethodPost, "/gen/upload", bytes.NewReader(five)); got.status != 200 || got.body != "5 messages" {
+				t.Errorf("a client stream: %d %s, want its 5 messages", got.status, got.body)
+			}
+			for _, path := range []string{"/hand", "/hand/gateway"} {
+				if got := call(s, http.MethodPost, path, bytes.NewReader(jsonOf(5*ruled))); got.body != "25000 bytes, <nil>" {
+					t.Errorf("%s: %d %s, want the whole body", path, got.status, got.body)
+				}
+			}
+		})
 	}
 }
 

@@ -3,18 +3,23 @@ package grpcmux
 import (
 	"compress/flate"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"connectrpc.com/connect/v2"
+	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	pbhealth "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/protoadapt"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/ti/common-go/log"
 )
@@ -50,10 +55,11 @@ type BodyLimitConfig struct {
 // BodyLimitRule is the limit of the methods that match.
 type BodyLimitRule struct {
 	// Match is a full method ("/pkg.Service/Method") or a whole service
-	// ("/pkg.Service/*"). For a route that is no RPC of this server (Handle,
-	// HandleFunc, generated gateway code) it is the URL path; such a route
-	// has no limit unless a rule names it, and then it is one for the whole
-	// body. "/*" is everything the server serves.
+	// ("/pkg.Service/*"). For a route that is no RPC (Handle, HandleFunc) it
+	// is the URL path; such a route has no limit unless a rule names it, and
+	// then it is one for the whole body. A route of generated gateway code
+	// has the limit of its method, or the one of a rule that names its path.
+	// "/*" is everything the server serves.
 	Match string `yaml:"match"`
 	// Bytes is the largest body; 0 means [WithMaxRequestBodyBytes].
 	Bytes int64 `yaml:"bytes"`
@@ -167,6 +173,25 @@ func (l *bodyLimits) of(fullMethod, path string) BodyLimitRule {
 		return BodyLimitRule{Bytes: l.noAuth}
 	}
 	return BodyLimitRule{Bytes: l.max}
+}
+
+// limitGenerated gives the request of a generated gateway handler the limit of
+// its method. It is an annotator of the gateway mux: such a handler has it
+// called before it reads the body, one that is written by hand does not, unless
+// it calls runtime.AnnotateContext too. When a rule names the URL path,
+// limitBodies has set that limit already. A client stream has none: it is any
+// number of messages in one body.
+func (s *Server) limitGenerated(ctx context.Context, r *http.Request) metadata.MD {
+	fullMethod, _ := runtime.RPCMethod(ctx)
+	if _, named := s.bodies.rules.find(r.URL.Path); named || s.isRPC(r) || r.Body == nil {
+		return nil
+	}
+	service, method, _ := strings.Cut(strings.TrimPrefix(fullMethod, "/"), "/")
+	if md, ok := methodDescriptor(service, method).(protoreflect.MethodDescriptor); ok && md.IsStreamingClient() {
+		return nil
+	}
+	r.Body = http.MaxBytesReader(nil, r.Body, s.bodies.of(fullMethod, r.URL.Path).Bytes)
+	return nil
 }
 
 // receiveBody reads the body of a call with one message. declared is the

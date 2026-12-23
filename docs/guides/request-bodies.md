@@ -1,6 +1,6 @@
 # Request bodies
 
-An RPC server reads a request message as a whole before the handler runs, so the size it accepts is memory that its callers can use. Three settings bound it on the HTTP port (Connect, gRPC-Web, REST, auto-HTTP):
+An RPC server reads a request message as a whole before the handler runs, so the size it accepts is memory that its callers can use. Three settings bound it on the HTTP port (Connect, gRPC-Web, REST, auto-HTTP, generated gateway routes):
 
 ```yaml
 apis:
@@ -21,17 +21,18 @@ Authentication comes first: a call the server rejects is answered without its bo
 
 ## One body
 
-The limit of a method is that of the most specific rule that matches it, else `noAuthBytes` when it is set and the method is exempt from authentication (`WithNoAuthMethods`, `WithNoAuthPrefixes`), else `maxRequestBodyBytes`. `match` is a full method (`/pkg.Service/Method`) or a service (`/pkg.Service/*`), as for [rate limits and deadlines](rate-limiting.md); a REST route has the limit of its method. `/*` is everything the server serves, routes that are no RPC included. As a rule it also wins over `noAuthBytes`, so name the exempt methods beside it.
+The limit of a method is that of the most specific rule that matches it, else `noAuthBytes` when it is set and the method is exempt from authentication (`WithNoAuthMethods`, `WithNoAuthPrefixes`), else `maxRequestBodyBytes`. `match` is a full method (`/pkg.Service/Method`) or a service (`/pkg.Service/*`), as for [rate limits and deadlines](rate-limiting.md); a REST route has the limit of its method. So has a route of generated gateway code (`RegisterXxxHandlerServer` and the like), unless a rule names its URL path. `/*` is everything the server serves, routes that are no RPC included. As a rule it also wins over `noAuthBytes`, so name the exempt methods beside it.
 
 | Request | What the limit is for |
 |---|---|
 | Unary call, REST, auto-HTTP | The body. A gzip body has the limit packed and unpacked; it is unpacked while it arrives |
 | Stream; every call over gRPC-Web or gRPC on the HTTP port; Connect over WebSocket | Each message, packed and unpacked. A stream as a whole has no limit |
-| A route that is no RPC (`gs.Handle`, `gs.HandleFunc`, generated gateway routes) | The body as a whole, whatever its content type, when a rule names its URL path; without a rule there is no limit |
+| A route of generated gateway code | The body, as for a unary call. A larger one fails with HTTP `400`, which is what a generated handler answers when it cannot read a body. A client stream has no limit unless a rule names its URL path, and then it is one for the stream as a whole |
+| A route that is no RPC (`gs.Handle`, `gs.HandleFunc`, `HandlePath` of the gateway mux) | The body as a whole, whatever its content type, when a rule names its URL path; without a rule there is no limit |
 | A form posted to a route for `GET` | The form. grpc-gateway takes it for the query parameters, for clients whose URL would be too long, and reads it itself; a larger one fails with HTTP `400`. A handler that takes forms is a route as above |
 | The gRPC port | Not affected: gRPC has its own limit, 4 MiB for a message. Change it with `WithGRPCServerOption(grpc.MaxRecvMsgSize(n))` |
 
-A larger request fails with `RESOURCE_EXHAUSTED` (HTTP `429`), and at once when it says its length. That is also the code of a rate limit, which passes with time, and this does not: a client tells them apart by the `google.rpc.ErrorInfo` detail, here with reason `REQUEST_BODY_TOO_LARGE`, domain `bodylimit` and metadata `limit` (bytes). connect-go handlers send it when `inFlight` is on, and the code with a message of their own otherwise. In a route that is no RPC, reading the body fails with `*http.MaxBytesError`.
+Except where the table says otherwise, a larger request fails with `RESOURCE_EXHAUSTED` (HTTP `429`), and at once when it says its length. That is also the code of a rate limit, which passes with time, and this does not: a client tells them apart by the `google.rpc.ErrorInfo` detail, here with reason `REQUEST_BODY_TOO_LARGE`, domain `bodylimit` and metadata `limit` (bytes). connect-go handlers send it when `inFlight` is on, and the code with a message of their own otherwise. In a route that is no RPC, reading the body fails with `*http.MaxBytesError`.
 
 ## All bodies together
 
@@ -64,7 +65,7 @@ grpcmux.SetBodyLimitSubject(r.Context(), "u:"+userID)
 
 **What the client sees.** `UNAVAILABLE` (HTTP `503`), which clients may retry, with a `google.rpc.RetryInfo` and a `google.rpc.ErrorInfo` with reason `REQUEST_BODY_NO_ROOM`, domain `bodylimit`; unary calls and REST have a `Retry-After` header too. A body that does not arrive in time fails with `DEADLINE_EXCEEDED`. The access log names the place that was full in `body_limit_room`.
 
-**Not counted** are the messages on the gRPC port and over WebSocket, routes that are no RPC and that no rule names, and what `net/http` holds of a connection before the body is read (for HTTP/2 at most 1 MiB for each connection). Bodies up to `freeBytes` are bounded by the number of concurrent calls only. Answers are not counted either: a method that returns lists bounds them with its page size.
+**Not counted** are the messages on the gRPC port and over WebSocket, routes that are no RPC or of generated gateway code unless a rule names their URL path, and what `net/http` holds of a connection before the body is read (for HTTP/2 at most 1 MiB for each connection). Bodies up to `freeBytes` are bounded by the number of concurrent calls only. Answers are not counted either: a method that returns lists bounds them with its page size.
 
 **Calls without authentication** take no place from the others as long as `noAuthBytes` is at most `freeBytes`, which it is with `inFlight` unless you set it. A method that is exempt because it authenticates by itself and takes more than that needs a rule.
 
