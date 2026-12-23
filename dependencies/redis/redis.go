@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ti/common-go/dependencies/uri"
@@ -26,6 +27,7 @@ type Redis struct {
 	locker      rueidislock.Locker
 	rateLimiter *rateLimiter
 	cmdable     rueidiscompat.Cmdable
+	closing     sync.Once
 }
 
 // New redis instance
@@ -136,12 +138,15 @@ func selectDB(u *url.URL) (int, error) {
 	return db, nil
 }
 
-// Close redis
+// Close closes the client and its locker. A call that comes later fails with
+// rueidis.ErrClosing, and a second Close does nothing.
 func (r *Redis) Close(_ context.Context) error {
-	r.rateLimiter.cleanup.Stop()
-	close(r.rateLimiter.done)
-	r.locker.Close()
-	r.client.Close()
+	r.closing.Do(func() {
+		r.rateLimiter.cleanup.Stop()
+		close(r.rateLimiter.done)
+		r.locker.Close()
+		r.client.Close()
+	})
 	return nil
 }
 

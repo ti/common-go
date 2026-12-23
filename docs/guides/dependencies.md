@@ -38,7 +38,7 @@ Fields are **required** unless tagged `required:"false"`; a missing URI for a re
 
 Fields are initialized **concurrently** (with `async.Future`); the first error is returned.
 
-Every dependency whose type has `Close(ctx) error`, and every gRPC connection created this way, is registered with `graceful.AddCloser`, so it is closed when the process shuts down, after the servers have drained ([server.md](server.md#graceful-shutdown)).
+Every dependency whose type has `Close(ctx) error`, and every gRPC connection created this way, is registered with `graceful.AddCloser`, so it is closed when the process shuts down, after the servers have drained ([server.md](server.md#graceful-shutdown)). You may close a database or a `*redis.Redis` yourself before that: a second `Close` does nothing.
 
 ## Groups: `InitMulti`
 

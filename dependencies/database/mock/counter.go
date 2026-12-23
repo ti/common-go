@@ -11,6 +11,9 @@ import (
 func (m *Mock) IncrCounter(ctx context.Context, counterTable, key string, start, count int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.counters == nil {
+		return errClosed
+	}
 
 	counterKey := fmt.Sprintf("%s:%s", counterTable, key)
 
@@ -27,6 +30,9 @@ func (m *Mock) IncrCounter(ctx context.Context, counterTable, key string, start,
 func (m *Mock) DecrCounter(ctx context.Context, counterTable, key string, count int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.counters == nil {
+		return errClosed
+	}
 
 	counterKey := fmt.Sprintf("%s:%s", counterTable, key)
 
@@ -41,6 +47,9 @@ func (m *Mock) DecrCounter(ctx context.Context, counterTable, key string, count 
 func (m *Mock) GetCounter(ctx context.Context, counterTable, key string) (int64, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if m.counters == nil {
+		return 0, errClosed
+	}
 
 	counterKey := fmt.Sprintf("%s:%s", counterTable, key)
 

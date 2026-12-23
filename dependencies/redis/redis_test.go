@@ -2,11 +2,14 @@ package redis
 
 import (
 	"crypto/rand"
+	"errors"
 	"net/url"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/redis/rueidis"
 )
 
 func TestSelectDB(t *testing.T) {
@@ -67,5 +70,26 @@ func TestNewOnAServer(t *testing.T) {
 		if got := open(suffix).Cmdable().Exists(t.Context(), key).Val(); got != want {
 			t.Errorf("%q: %d keys, want %d", suffix, got, want)
 		}
+	}
+}
+
+// A client is often closed twice: by whoever made it and at the shutdown. The
+// second time does nothing, and what comes later is told that it is closed.
+func TestCloseAgain(t *testing.T) {
+	server := os.Getenv("TEST_REDIS_URI")
+	if server == "" {
+		t.Skip("TEST_REDIS_URI is not set")
+	}
+	r, err := New(t.Context(), server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := r.Close(t.Context()); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}
+	if _, err := r.Get(t.Context(), "common-go:test"); !errors.Is(err, rueidis.ErrClosing) {
+		t.Errorf("Get after Close: %v, want %v", err, rueidis.ErrClosing)
 	}
 }

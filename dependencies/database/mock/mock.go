@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/ti/common-go/dependencies/database"
@@ -73,7 +75,11 @@ func (m *Mock) GetDatabase(ctx context.Context, project string) (database.Databa
 	return m, nil
 }
 
-// Close closes the database connection
+// errClosed is the answer of a database that is closed.
+var errClosed = status.Error(codes.Unavailable, "mock database is closed")
+
+// Close removes the data. As on a server, a call that comes later fails, and a
+// second Close does nothing.
 func (m *Mock) Close(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -86,24 +92,30 @@ func (m *Mock) Close(ctx context.Context) error {
 }
 
 // getOrCreateTable gets or creates a table
-func (m *Mock) getOrCreateTable(tableName string) *table {
+func (m *Mock) getOrCreateTable(tableName string) (*table, error) {
+	if m.tables == nil {
+		return nil, errClosed
+	}
 	if m.tables[tableName] == nil {
 		m.tables[tableName] = &table{
 			data: make([]map[string]any, 0),
 		}
 	}
-	return m.tables[tableName]
+	return m.tables[tableName], nil
 }
 
 // readTable returns the table for a read path, which holds only the read lock
 // and therefore must not insert into m.tables. A table nobody has written to
 // yet reads as empty: the returned value is private to the caller and is never
 // stored.
-func (m *Mock) readTable(tableName string) *table {
-	if t := m.tables[tableName]; t != nil {
-		return t
+func (m *Mock) readTable(tableName string) (*table, error) {
+	if m.tables == nil {
+		return nil, errClosed
 	}
-	return &table{data: make([]map[string]any, 0)}
+	if t := m.tables[tableName]; t != nil {
+		return t, nil
+	}
+	return &table{data: make([]map[string]any, 0)}, nil
 }
 
 // toSnakeCase converts camelCase or PascalCase to snake_case
