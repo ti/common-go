@@ -1,9 +1,12 @@
 package redis
 
 import (
+	"crypto/rand"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSelectDB(t *testing.T) {
@@ -35,6 +38,34 @@ func TestNewKeepsThePasswordOutOfItsError(t *testing.T) {
 		_, err := New(t.Context(), raw)
 		if err == nil || strings.Contains(err.Error(), "s3cret") {
 			t.Errorf("New: %v", err)
+		}
+	}
+}
+
+// Every documented parameter is accepted by a server, and the client is on the
+// database it names. TEST_REDIS_URI is a server, without a path or a query; the
+// databases 1 and 2 of it are used.
+func TestNewOnAServer(t *testing.T) {
+	server := os.Getenv("TEST_REDIS_URI")
+	if server == "" {
+		t.Skip("TEST_REDIS_URI is not set")
+	}
+	key := "common-go:test:" + rand.Text()
+	open := func(suffix string) *Redis {
+		r, err := New(t.Context(), server+suffix)
+		if err != nil {
+			t.Fatalf("New with %q: %v", suffix, err)
+		}
+		t.Cleanup(func() { _ = r.Close(t.Context()) })
+		return r
+	}
+	first := open("?db=1&client=common-go-test&shuffle=true&cache=true&keyprefix=common-go-test")
+	if err := first.Cmdable().Set(t.Context(), key, "1", time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	for suffix, want := range map[string]int64{"?db=1": 1, "/1": 1, "/1?db=1": 1, "?db=2": 0, "/2": 0, "": 0} {
+		if got := open(suffix).Cmdable().Exists(t.Context(), key).Val(); got != want {
+			t.Errorf("%q: %d keys, want %d", suffix, got, want)
 		}
 	}
 }

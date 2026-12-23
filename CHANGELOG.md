@@ -29,7 +29,8 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 ### Fixed
 
-- **`redis://host:6379/3` uses database 3.** The path was ignored and the client silently used database 0, and so did `?db=x`. `?db=N` works as before; a value that is no number, or a path and a `?db=` that differ, is now an error at startup. **What to do:** look for a path in your Redis URIs. A deployment with `/3` has its keys in database 0 and starts with an empty database 3: remove the path to stay, or accept the empty one.
+- **`?db=`, `client=`, `cache=`, `shuffle=` and `master=` of a Redis URI work.** They were documented, but the options of the locker are read from the same query, which refused them (`unmarshal to redis locker error field not found`), so the client did not start.
+- **`redis://host:6379/3` uses database 3.** The path was ignored and the client silently used database 0. A value that is no number, or a path and a `?db=` that differ, is now an error at startup. **What to do:** look for a path in your Redis URIs. A deployment with `/3` has its keys in database 0 and starts with an empty database 3: remove the path to stay, or accept the empty one.
 
 ## Go 1.27.5, dependency refresh, Connect over WebSocket (`63d5933` to `f4f9f97`, 2026-12-17)
 

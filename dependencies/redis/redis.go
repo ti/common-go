@@ -88,7 +88,7 @@ func (r *Redis) Init(ctx context.Context, u *url.URL) error {
 	}
 	r.client = client
 	var lockerOpts rueidislock.LockerOption
-	err = uri.Unmarshal(u, &lockerOpts)
+	err = uri.Unmarshal(lockerURI(u), &lockerOpts)
 	if err != nil {
 		return fmt.Errorf("unmarshal to redis locker error %w", err)
 	}
@@ -100,6 +100,21 @@ func (r *Redis) Init(ctx context.Context, u *url.URL) error {
 	r.rateLimiter = newRateLimiter(r.client, time.Minute, 10*time.Second)
 	r.cmdable = rueidiscompat.NewAdapter(r.client)
 	return nil
+}
+
+// clientKeys are the query parameters of the client. The locker has no field
+// for them, and a parameter without a field is an error.
+var clientKeys = []string{"client", "shuffle", "master", "cache", "db"}
+
+// lockerURI is u with only the parameters that are the locker's.
+func lockerURI(u *url.URL) *url.URL {
+	query := u.Query()
+	for _, key := range clientKeys {
+		query.Del(key)
+	}
+	locker := *u
+	locker.RawQuery = query.Encode()
+	return &locker
 }
 
 // selectDB is the number of the database: ?db=N or, as most clients write it,
