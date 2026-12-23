@@ -47,11 +47,15 @@ func (m *Mock) FindAfter(_ context.Context, tableName string, condition database
 	return sliceToArray(matches, arrayPtr)
 }
 
-// comesAfter reports whether row sorts strictly after the cursor position.
+// comesAfter reports whether row sorts strictly after the cursor position. A
+// NULL is after no position: the position is a range of the order field.
 func comesAfter(row map[string]any, orderBy []string, after []any) bool {
 	for i, field := range orderBy {
 		desc := strings.HasPrefix(field, "-")
-		cmp := compareValues(row[normalizeKey(strings.TrimPrefix(field, "-"))], after[i])
+		cmp, ok := compareOrdered(row[normalizeKey(strings.TrimPrefix(field, "-"))], after[i])
+		if !ok {
+			return false
+		}
 		if cmp == 0 {
 			continue
 		}

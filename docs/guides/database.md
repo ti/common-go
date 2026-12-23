@@ -113,6 +113,7 @@ Conditions are combined with AND. What is the same on every backend, and what is
 | Structs, maps, slices of structs | stored as JSON (`jsonb`/`json`) or a sub-document | querying inside them (`a.b`, `a[*].b`) is MySQL/SQLite/MongoDB only |
 | String comparison | case-sensitive, bytewise order on PostgreSQL (with `COLLATE "C"` for ordered ids), SQLite, MongoDB and the mock | MySQL's default collation is case-insensitive: declare id, owner and version columns `COLLATE utf8mb4_bin`, or `Alice` reads `alice`'s records |
 | Empty values | `InsertOne` omits empty fields (column default / absent field); they read back as zero values | |
+| A field without a value (NULL, or absent) | is in no range: `Lt`, `Lte`, `Gt` and `Gte` do not find the record, so "due before now" leaves out what has no date | `Ne` and `Nin` find it on MongoDB and the mock, not on SQL. Ascending order puts it first, on PostgreSQL last |
 | `UpdateOne` when nothing matches | | SQL and the mock return `0, nil`; MongoDB returns `NotFound`. `Repo` hides the difference |
 | `ReplaceOne` | | upserts on MongoDB and the mock; use `Repo.Replace` for a replace that never inserts |
 | `Update`/`Delete` with an empty condition | | SQL refuses it (`InvalidArgument`); MongoDB and the mock affect every record |

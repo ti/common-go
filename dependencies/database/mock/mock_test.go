@@ -2,8 +2,12 @@ package mock_test
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/ti/common-go/dependencies/database"
 	_ "github.com/ti/common-go/dependencies/database/mock"
@@ -547,4 +551,54 @@ func TestConcurrentReadsOfUntouchedTables(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+// A NULL sorts before every value, as in MongoDB, MySQL and SQLite, and is
+// equal to another NULL alone, whatever pointer it was stored as.
+func TestNull(t *testing.T) {
+	type task struct {
+		ID   string                 `json:"id"`
+		Due  *timestamppb.Timestamp `json:"due"`
+		Rank *int64                 `json:"rank"`
+	}
+	ctx := t.Context()
+	db, err := database.New(ctx, "mock://local/null")
+	if err != nil {
+		t.Fatal(err)
+	}
+	due := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	for id, rank := range map[string]*int64{"a": new(int64(2)), "b": nil, "c": new(int64(1)), "d": nil} {
+		if err := db.InsertOne(ctx, "tasks", &task{ID: id, Rank: rank}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.InsertOne(ctx, "tasks", &task{ID: "e", Due: timestamppb.New(due), Rank: new(int64(3))}); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := func(cond database.C, sortBy ...string) string {
+		t.Helper()
+		var rows []*task
+		if err := db.Find(ctx, "tasks", cond, sortBy, 0, &rows); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		for _, r := range rows {
+			out.WriteString(r.ID)
+		}
+		return out.String()
+	}
+	for what, got := range map[string][2]string{
+		"by rank":            {ids(nil, "rank", "id"), "bdcae"},
+		"by rank, backwards": {ids(nil, "-rank", "id"), "eacbd"},
+		"rank is NULL":       {ids(database.C{{Key: "rank", Value: nil}}, "id"), "bd"},
+		"rank is not NULL":   {ids(database.C{{Key: "rank", Value: nil, C: database.Ne}}, "id"), "ace"},
+		"rank up to 2":       {ids(database.C{{Key: "rank", Value: 2, C: database.Lte}}, "id"), "ac"},
+		"due then":           {ids(database.C{{Key: "due", Value: due.In(time.FixedZone("", 3600))}}, "id"), "e"},
+		"due from then on":   {ids(database.C{{Key: "due", Value: timestamppb.New(due), C: database.Gte}}, "id"), "e"},
+	} {
+		if got[0] != got[1] {
+			t.Errorf("%s: %q, want %q", what, got[0], got[1])
+		}
+	}
 }

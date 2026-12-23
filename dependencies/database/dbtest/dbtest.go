@@ -21,6 +21,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/ti/common-go/dependencies/database"
 )
@@ -49,6 +50,8 @@ type Item struct {
 	Rank       int64     `json:"rank"`
 	Etag       string    `json:"etag"`
 	CreateTime time.Time `json:"create_time"`
+	// DueTime has no value (NULL, an absent field) unless a test sets it.
+	DueTime *timestamppb.Timestamp `json:"due_time"`
 }
 
 // Options describe what the engine under test can do.
@@ -93,6 +96,7 @@ func Run(t *testing.T, db database.Database, opts Options) {
 		{"HealthCheck", s.testHealth},
 		{"CreateGet", s.testCreateGet},
 		{"Conditions", s.testConditions},
+		{"NoValue", s.testNoValue},
 		{"Scope", s.testScope},
 		{"CompareAndSwap", s.testCompareAndSwap},
 		{"ConcurrentWriters", s.testConcurrentWriters},
@@ -267,6 +271,41 @@ func (s *suite) testConditions(t *testing.T) {
 	}
 	var one Item
 	wantCode(t, s.db.FindOne(ctx, Table, database.C{{Key: "id", Value: "nope"}}, &one), codes.NotFound, "FindOne missing")
+}
+
+// testNoValue: a record without a value in a field is in no range of it, in
+// whichever direction. "What is due" must not find what has no date. The field
+// is a Timestamp, which is a time to the engine and compares with a time.Time.
+func (s *suite) testNoValue(t *testing.T) {
+	ctx := t.Context()
+	alice := s.items.Scope("alice")
+	noon := s.base.Truncate(time.Second) // SQL stores a Timestamp to the second
+	for i, due := range []*timestamppb.Timestamp{nil, timestamppb.New(noon), timestamppb.New(noon.Add(time.Hour))} {
+		item := s.item(i, "alice")
+		item.DueTime = due
+		if err := alice.Create(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		c    database.Condition
+		want []string
+	}{
+		{"Eq", database.Eq, []string{"i001"}},
+		{"Lt", database.Lt, nil},
+		{"Lte", database.Lte, []string{"i001"}},
+		{"Gt", database.Gt, []string{"i002"}},
+		{"Gte", database.Gte, []string{"i001", "i002"}},
+	} {
+		rows, err := alice.ListAfter(ctx, database.C{{Key: "due_time", Value: noon, C: tc.c}}, []string{"id"}, nil, 0)
+		if err != nil || !slices.Equal(itemIDs(rows), tc.want) {
+			t.Errorf("due_time %s noon = %v, %v; want %v", tc.name, itemIDs(rows), err, tc.want)
+		}
+	}
+	if n, err := s.db.Delete(ctx, Table, database.C{{Key: "due_time", Value: noon, C: database.Lte}}); err != nil || n != 1 {
+		t.Errorf("Delete of what was due at noon removed %d, %v; want 1", n, err)
+	}
 }
 
 func (s *suite) testScope(t *testing.T) {

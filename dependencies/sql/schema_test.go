@@ -143,6 +143,7 @@ func TestCreateTableSQLOptions(t *testing.T) {
 		"    `rank` bigint,\n" +
 		"    `etag` varchar(255) COLLATE utf8mb4_bin,\n" +
 		"    `create_time` datetime(6),\n" +
+		"    `due_time` datetime(6),\n" +
 		"    PRIMARY KEY (`id`),\n" +
 		"    KEY `dbtest_items_list_idx` (`owner`, `create_time` DESC, `id` DESC)\n" +
 		")"
