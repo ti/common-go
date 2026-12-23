@@ -6,7 +6,7 @@ An RPC server reads a request message as a whole before the handler runs, so the
 apis:
   maxRequestBodyBytes: 4194304        # one body of any method; this is the default
   bodyLimits:
-    noAuthBytes: 16384                # of a method exempt from authentication
+    noAuthBytes: 16384                # of a method exempt from authentication; with inFlight at most freeBytes unless set
     rules:                            # of single methods
       - {match: /file.v1.FileService/Upload, bytes: 16777216, upload: true}
     inFlight:                         # of all calls together; off unless it is set
@@ -21,7 +21,7 @@ Authentication comes first: a call the server rejects is answered without its bo
 
 ## One body
 
-The limit of a method is that of the most specific rule that matches it, else `noAuthBytes` when the method is exempt from authentication (`WithNoAuthMethods`, `WithNoAuthPrefixes`), else `maxRequestBodyBytes`. `match` is a full method (`/pkg.Service/Method`) or a service (`/pkg.Service/*`), as for [rate limits and deadlines](rate-limiting.md); a REST route has the limit of its method. `/*` is everything the server serves, routes that are no RPC included. As a rule it also wins over `noAuthBytes`, so name the exempt methods beside it.
+The limit of a method is that of the most specific rule that matches it, else `noAuthBytes` when it is set and the method is exempt from authentication (`WithNoAuthMethods`, `WithNoAuthPrefixes`), else `maxRequestBodyBytes`. `match` is a full method (`/pkg.Service/Method`) or a service (`/pkg.Service/*`), as for [rate limits and deadlines](rate-limiting.md); a REST route has the limit of its method. `/*` is everything the server serves, routes that are no RPC included. As a rule it also wins over `noAuthBytes`, so name the exempt methods beside it.
 
 | Request | What the limit is for |
 |---|---|
@@ -41,8 +41,8 @@ A limit for one body does not say how many there are at once. With `inFlight` a 
 |---|---|---|
 | `freeBytes` | 32 KiB | A body up to this size takes no place. Most calls are that small, and never wait for the large ones |
 | `receiving` | required | The place of bodies on their way in |
-| `handling` | not set | The place of bodies that have arrived, until their calls end. Not set: they stay in `receiving` |
-| `uploads` | not set | The place of the methods with `upload: true` in their rule, from the first byte to the end of the call. Not set: that place is in `receiving` |
+| `handling` | not set | The place of bodies that have arrived, until their answers begin. Not set: they stay in `receiving` |
+| `uploads` | not set | The place of the methods with `upload: true` in their rule, from the first byte until the answer begins. Not set: that place is in `receiving` |
 | `wait` | `5s` | How long a call waits for a place; `0` not at all |
 | `receiveTimeout` | `1m` | How long a body that has a place may take to arrive; `0` or `none` any time. It ends with the body, so it does not limit a call or its response |
 
@@ -52,7 +52,9 @@ Each place has `bytes`, what all callers take together, and `perCaller`, what on
 
 **Size of a place.** It is the length the request gives. A body that gives none, or is packed, takes the limit of its method, and so does a packed message of a stream unless it is too small for that. A place is taken as a whole: calls that each hold a part and wait for the rest would wait for each other. Give methods the limit they need rather than a generous one.
 
-**Streams.** Each message takes a place for itself. A client or bidirectional stream gives it back when it asks for the next message; a call with one request message keeps it to the end. A server stream can stay open for hours: give such a method a limit of at most `freeBytes`, or a few of them keep the others out.
+**The end of a place** is the first byte of the answer, not the end of the call: the handler is done with the request by then, and how long a client takes to read must not matter to the others. A route that writes first and goes on with the body it has read is counted until it writes.
+
+**Streams.** Each message takes a place for itself. A client or bidirectional stream gives it back when it asks for the next message. A server stream may need its one request message to the end, and keeps the place until then. It can stay open for hours: give such a method a limit of at most `freeBytes`, or a few of them keep the others out.
 
 **The caller** is the subject of the rate limiter (`WithRateLimitSubject`; by default the user ID, else the client ID, of the `mux.AuthInfo`), and without one the client IP, an IPv6 client by its /64. A route that is exempt from the server's authentication because it has its own names the caller before it reads the body:
 
@@ -62,7 +64,9 @@ grpcmux.SetBodyLimitSubject(r.Context(), "u:"+userID)
 
 **What the client sees.** `UNAVAILABLE` (HTTP `503`), which clients may retry, with a `google.rpc.RetryInfo` and a `google.rpc.ErrorInfo` with reason `REQUEST_BODY_NO_ROOM`, domain `bodylimit`; unary calls and REST have a `Retry-After` header too. A body that does not arrive in time fails with `DEADLINE_EXCEEDED`. The access log names the place that was full in `body_limit_room`.
 
-**Not counted** are the messages on the gRPC port and over WebSocket, routes that are no RPC and that no rule names, and what `net/http` holds of a connection before the body is read (for HTTP/2 at most 1 MiB for each connection). Bodies up to `freeBytes` are bounded by the number of concurrent calls only; keep `noAuthBytes` at or below it, and calls without authentication never take a place from the others.
+**Not counted** are the messages on the gRPC port and over WebSocket, routes that are no RPC and that no rule names, and what `net/http` holds of a connection before the body is read (for HTTP/2 at most 1 MiB for each connection). Bodies up to `freeBytes` are bounded by the number of concurrent calls only. Answers are not counted either: a method that returns lists bounds them with its page size.
+
+**Calls without authentication** take no place from the others as long as `noAuthBytes` is at most `freeBytes`, which it is with `inFlight` unless you set it. A method that is exempt because it authenticates by itself and takes more than that needs a rule.
 
 ### Choosing the numbers
 

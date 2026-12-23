@@ -180,10 +180,10 @@ type Server struct {
 	releaseDrain atomic.Pointer[func()]
 	// restRouter matches the REST routes of WithREST; nil without any.
 	restRouter *runtime.ServeMux
-	// connectProcs are the Connect procedures of the HTTP port, and
-	// requestStreams those of them that take more than one request message.
+	// connectProcs are the Connect procedures of the HTTP port, and streams
+	// says of each which side sends more than one message.
 	connectProcs     map[string]bool
-	requestStreams   map[string]bool
+	streams          map[string]connect.StreamType
 	connectProcsOnce sync.Once
 	// autoHTTPMethods are the methods served by WithAutoHTTP.
 	autoHTTPMethods map[string]bool

@@ -35,7 +35,9 @@ const (
 type BodyLimitConfig struct {
 	// NoAuthBytes is the largest body of a method that is exempt from
 	// authentication ([WithNoAuthMethods], [WithNoAuthPrefixes]) and so open
-	// to everybody. 0 means the limit of the other methods.
+	// to everybody. 0 means the limit of the other methods, but at most
+	// InFlight.FreeBytes when InFlight is set: calls without authentication
+	// then take no place from the others.
 	NoAuthBytes int64 `yaml:"noAuthBytes"`
 	// Rules set the limit of single methods; the most specific match wins,
 	// whatever the order.
@@ -124,6 +126,9 @@ func newBodyLimits(o *options) (*bodyLimits, error) {
 		return l, nil
 	}
 	l.flight = flight
+	if l.noAuth == 0 {
+		l.noAuth = min(l.max, flight.free)
+	}
 	rules := []BodyLimitRule{{Bytes: l.max}, {Bytes: l.noAuth}}
 	for _, r := range l.rules {
 		rules = append(rules, r.value)

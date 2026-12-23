@@ -256,11 +256,11 @@ func (s *Server) isConnectProcedure(r *http.Request) bool {
 		if s.connectProcs == nil {
 			s.connectProcs = map[string]bool{}
 		}
-		s.requestStreams = map[string]bool{}
+		s.streams = map[string]connect.StreamType{}
 		if s.connectServer != nil {
 			for spec := range s.connectServer.Specs() {
 				s.connectProcs[spec.Procedure] = true
-				s.requestStreams[spec.Procedure] = spec.StreamType&connect.StreamTypeClient != 0
+				s.streams[spec.Procedure] = spec.StreamType
 			}
 		}
 	})

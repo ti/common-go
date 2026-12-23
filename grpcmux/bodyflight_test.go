@@ -13,6 +13,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -548,6 +549,105 @@ func TestMessagesOfStreamsAreCounted(t *testing.T) {
 		t.Errorf("a message that says it is too large: %v, want RESOURCE_EXHAUSTED", got.err)
 	}
 	_ = pw.Close()
+}
+
+// slowReader is the answer to a client that takes its time to read it: the
+// first byte waits until the test opens it.
+type slowReader struct {
+	http.ResponseWriter
+	begun chan<- struct{}
+	open  <-chan struct{}
+	once  sync.Once
+}
+
+func (w *slowReader) Write(p []byte) (int, error) {
+	w.once.Do(func() {
+		w.begun <- struct{}{}
+		<-w.open
+	})
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *slowReader) Flush() { _ = http.NewResponseController(w.ResponseWriter).Flush() }
+
+func (w *slowReader) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// How long a client takes to read its answer does not matter to the others:
+// the place of its request has ended by then. A method that answers with a
+// stream may need its request to the end, and keeps the place.
+func TestPlaceEndsWhenTheAnswerBegins(t *testing.T) {
+	begun, open := make(chan struct{}), make(chan struct{})
+	one := BodyRoom{Bytes: large, PerCaller: large}
+	s, _ := flightServer(t, InFlightBodies{Receiving: one, Handling: &one, Uploads: &one},
+		WithAutoHTTP(),
+		WithPreHTTPMiddleWares(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				next.ServeHTTP(&slowReader{ResponseWriter: w, begun: begun, open: open}, r)
+			})
+		}))
+	flight := s.bodies.flight
+	for name, path := range map[string]string{
+		"connect": testCheckPath, "upload": testMutatePath, "rest": restActPath,
+		"auto-HTTP": "/" + restTestService + "/Act", "a route": "/plain/x",
+	} {
+		done := make(chan answer, 1)
+		go func() { done <- trySend(t.Context(), http.DefaultClient, s, call(path, "a", jsonOf(large))) }()
+		<-begun
+		if !flight.receiving.isEmpty() || !flight.handling.isEmpty() || !flight.uploads.isEmpty() {
+			t.Errorf("%s: the place is kept while the client reads the answer", name)
+		}
+		open <- struct{}{}
+		wantAnswer(t, name, <-done, 200)
+	}
+
+	watching, stop := context.WithCancel(t.Context())
+	defer stop()
+	var body bytes.Buffer
+	writeEnvelope(&body, 0, jsonOf(large))
+	watch := make(chan error, 1)
+	go func() {
+		_, err := streamCall(watching, s, streamWatchPath, "application/connect+json", &body)
+		watch <- err
+	}()
+	<-begun
+	if flight.handling.isEmpty() {
+		t.Error("a server stream lost its place with its first answer")
+	}
+	open <- struct{}{}
+	stop()
+	if err := <-watch; !errors.Is(err, context.Canceled) {
+		t.Errorf("the server stream: %v, want it canceled", err)
+	}
+	r, _ := s.resolveREST(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/rt/v1/things/a:watch", nil))
+	if !s.answersWithStream(r) {
+		t.Error("a server stream over REST would lose its place with its first answer")
+	}
+}
+
+// Before the answer there may be others, which are none.
+func TestAnswerWriter(t *testing.T) {
+	left := 0
+	rec := httptest.NewRecorder()
+	c := &bodyCall{}
+	w := &answerWriter{ResponseWriter: rec, call: c}
+	for _, step := range []struct {
+		name string
+		do   func()
+		want int
+	}{
+		{"early hints", func() { w.WriteHeader(http.StatusEarlyHints) }, 0},
+		{"the status", func() { w.WriteHeader(http.StatusAccepted) }, 1},
+		{"a byte", func() { _, _ = w.Write([]byte("a")) }, 1},
+		{"a flush", w.Flush, 1},
+	} {
+		left, c.handling = 0, []func(){func() { left++ }}
+		if step.do(); left != step.want {
+			t.Errorf("%s: the place was left %d times, want %d", step.name, left, step.want)
+		}
+	}
+	if !rec.Flushed || rec.Body.String() != "a" {
+		t.Errorf("flushed %v, body %q", rec.Flushed, rec.Body)
+	}
 }
 
 func chunksOf(b []byte, n int) func(yield func([]byte) bool) {

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"golang.org/x/sync/semaphore"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -60,6 +61,9 @@ const (
 // exempt from the server's authentication and has its own names the caller
 // with [SetBodyLimitSubject].
 //
+// The place ends when the answer begins, so it does not matter to the others how
+// long a client takes to read it.
+//
 // Each message of a stream takes a place for itself, and a client stream gives
 // it back when it asks for the next message. A server stream keeps the place of
 // its one message until it ends: give a method that stays open a limit of at
@@ -75,13 +79,13 @@ type InFlightBodies struct {
 	FreeBytes int64 `yaml:"freeBytes"`
 	// Receiving is for bodies on their way in.
 	Receiving BodyRoom `yaml:"receiving"`
-	// Handling is for bodies that have arrived, until their calls end. It is
-	// apart so that slow senders do not hold it, and usually smaller: a
+	// Handling is for bodies that have arrived, until their answers begin. It
+	// is apart so that slow senders do not hold it, and usually smaller: a
 	// message with many small fields takes a multiple of its bytes once it is
 	// decoded. Unset, a body keeps its place in Receiving.
 	Handling *BodyRoom `yaml:"handling"`
 	// Uploads is for the bodies of methods a rule marks as uploads, from
-	// their first byte to the end of the call. Unset, they use Receiving.
+	// their first byte until the answer begins. Unset, they use Receiving.
 	Uploads *BodyRoom `yaml:"uploads"`
 	// Wait is how long a call waits for a place, as a Go duration; empty
 	// means 5s, "0" not at all.
@@ -579,6 +583,9 @@ func (s *Server) limitBodies(next http.Handler) http.Handler {
 		if rpc && !s.isEnveloped(r) {
 			call.header = w.Header()
 		}
+		if !s.answersWithStream(r) {
+			w = &answerWriter{ResponseWriter: w, call: call}
+		}
 		if err := s.countBody(call, r); err != nil {
 			s.writeRPCError(w, r, bodyStatus(err))
 			return
@@ -586,6 +593,39 @@ func (s *Server) limitBodies(next http.Handler) http.Handler {
 		serve(r)
 	})
 }
+
+// answerWriter writes the answer of a call that has one. What of the request
+// has arrived by then gives its place back: the handler is done with it, and
+// the client decides how long it takes to read the answer.
+type answerWriter struct {
+	http.ResponseWriter
+	call *bodyCall
+}
+
+// WriteHeader implements http.ResponseWriter. A status below 200 is no answer
+// yet.
+func (w *answerWriter) WriteHeader(status int) {
+	if status >= http.StatusOK {
+		w.call.handled()
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+// Write implements http.ResponseWriter.
+func (w *answerWriter) Write(p []byte) (int, error) {
+	w.call.handled()
+	return w.ResponseWriter.Write(p)
+}
+
+// Flush implements http.Flusher, which handlers look for in the writer they
+// get.
+func (w *answerWriter) Flush() {
+	w.call.handled()
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+// Unwrap is for the http.ResponseController of a handler.
+func (w *answerWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // formBody is a form on its way to the gateway mux. That mux takes a form
 // posted to a route for GET for its query parameters, and reads it itself,
@@ -637,7 +677,7 @@ func (s *Server) countBody(call *bodyCall, r *http.Request) error {
 		return nil
 	}
 	if s.isEnveloped(r) {
-		r.Body = &envelopedBody{ReadCloser: r.Body, call: call, single: !s.requestStreams[r.URL.Path]}
+		r.Body = &envelopedBody{ReadCloser: r.Body, call: call, single: s.streams[r.URL.Path]&connect.StreamTypeClient == 0}
 		return nil
 	}
 	// Connect handlers unpack the body. It is done here for them, so that
@@ -665,6 +705,15 @@ func (s *Server) countBody(call *bodyCall, r *http.Request) error {
 // every other handler it is one body, whatever the request calls it.
 func (s *Server) isEnveloped(r *http.Request) bool {
 	return enveloped(r) && s.isConnectProcedure(r)
+}
+
+// answersWithStream reports whether a request is for a method that answers with
+// any number of messages, and may need its request until the last of them.
+func (s *Server) answersWithStream(r *http.Request) bool {
+	if m := restMatchFrom(r.Context()); m != nil && m.route != nil {
+		return m.route.stream != nil
+	}
+	return s.isConnectProcedure(r) && s.streams[r.URL.Path]&connect.StreamTypeServer != 0
 }
 
 // enveloped reports whether a request says that its body is a number of

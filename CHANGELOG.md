@@ -36,8 +36,8 @@ No exported identifier is removed or changed, only added, and an existing consum
 
 ### Added
 
-- **Limits per method**: `grpcmux.WithBodyLimits(grpcmux.BodyLimitConfig{...})` / `apis.bodyLimits`. `rules` set the limit of a method or service, or of the URL path of a route that is no RPC; `noAuthBytes` is the limit of methods exempt from authentication.
-- **A bound for the bodies of all calls together**: `apis.bodyLimits.inFlight` (`grpcmux.InFlightBodies`), off by default. A body above `freeBytes` takes a place of its size before it is read, one caller has a part of them, and who finds none within `wait` gets `UNAVAILABLE` with `RetryInfo` and `Retry-After`. `SetBodyLimitSubject` names the caller in a route with its own authentication.
+- **Limits per method**: `grpcmux.WithBodyLimits(grpcmux.BodyLimitConfig{...})` / `apis.bodyLimits`. `rules` set the limit of a method or service, or of the URL path of a route that is no RPC; `noAuthBytes` is the limit of methods exempt from authentication (with `inFlight` it is `freeBytes` unless set).
+- **A bound for the bodies of all calls together**: `apis.bodyLimits.inFlight` (`grpcmux.InFlightBodies`), off by default. A body above `freeBytes` takes a place of its size from before it is read until the answer begins, one caller has a part of them, and who finds none within `wait` gets `UNAVAILABLE` with `RetryInfo` and `Retry-After`. `SetBodyLimitSubject` names the caller in a route with its own authentication.
 - `tools/ip`: `NetworkOf`, how the rate limiter identifies an IPv6 client.
 
 ## Redis database in the path, no credentials in errors (unreleased)

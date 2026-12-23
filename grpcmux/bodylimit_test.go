@@ -423,6 +423,37 @@ func TestFormLimit(t *testing.T) {
 	}
 }
 
+// Where bodies are counted, a method open to everybody takes no place, unless
+// it is said that it may.
+func TestOpenMethodsTakeNoPlace(t *testing.T) {
+	room := func(free int64) *InFlightBodies {
+		return &InFlightBodies{FreeBytes: free, Receiving: BodyRoom{Bytes: 4000}}
+	}
+	for name, tt := range map[string]struct {
+		cfg  BodyLimitConfig
+		want int64
+	}{
+		"not counted":             {BodyLimitConfig{}, 1000},
+		"not counted, but said":   {BodyLimitConfig{NoAuthBytes: 800}, 800},
+		"counted":                 {BodyLimitConfig{InFlight: room(500)}, 500},
+		"counted, and said":       {BodyLimitConfig{NoAuthBytes: 800, InFlight: room(500)}, 800},
+		"nothing is large enough": {BodyLimitConfig{InFlight: room(5000)}, 1000},
+	} {
+		l, err := newBodyLimits(evaluateOptions([]Option{
+			WithMaxRequestBodyBytes(1000), WithNoAuthMethods("/a.B/Open"), WithBodyLimits(tt.cfg),
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := l.of("/a.B/Open", "/v1/open").Bytes; got != tt.want {
+			t.Errorf("%s: a method open to everybody takes %d bytes, want %d", name, got, tt.want)
+		}
+		if got := l.of("/a.B/Get", "/v1/get").Bytes; got != 1000 {
+			t.Errorf("%s: the others take %d bytes", name, got)
+		}
+	}
+}
+
 func TestBodyLimitConfigErrors(t *testing.T) {
 	for want, cfg := range map[string]BodyLimitConfig{
 		"noAuthBytes: -1 is negative":                        {NoAuthBytes: -1},
