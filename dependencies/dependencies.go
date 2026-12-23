@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/ti/common-go/async"
+	depuri "github.com/ti/common-go/dependencies/uri"
 	"github.com/ti/common-go/graceful"
 	"github.com/ti/common-go/grpcmux"
 )
@@ -162,7 +163,7 @@ func initItem(ctx context.Context, depElem reflect.Value, f *reflect.StructField
 	if f.Type.Kind() == reflect.Pointer {
 		dependency, err := initPtrDependency(ctx, f.Name, f.Type, uriStr, o)
 		if err != nil {
-			return fmt.Errorf("init ptr dependency %s by uri %s error for %w", f.Name, uriStr, err)
+			return fmt.Errorf("init ptr dependency %s by uri %s error for %w", f.Name, depuri.Redact(uriStr), depuri.RedactError(err, uriStr))
 		}
 		depElem.Field(i).Set(dependency)
 		return nil
@@ -178,23 +179,23 @@ func initItem(ctx context.Context, depElem reflect.Value, f *reflect.StructField
 	case reflect.Interface:
 		uri, err = url.Parse(uriStr)
 		if err != nil {
-			return fmt.Errorf("dependency %s parse uri %s error for %w", f.Name, uriStr, err)
+			return fmt.Errorf("dependency %s parse uri %s error for %w", f.Name, depuri.Redact(uriStr), depuri.RedactError(err, uriStr))
 		}
 		client, err = newClientWithURL(ctx, uri, v.fn, o.grpcDialOptions...)
 		if err != nil {
-			err = fmt.Errorf(" can not create grpc client %s with %s for %w ", f.Name, uri, err)
+			err = fmt.Errorf(" can not create grpc client %s with %s for %w ", f.Name, depuri.Redact(uriStr), err)
 		}
 	case reflect.String:
 		client, err = callNew(ctx, v.fn, reflect.ValueOf(uriStr))
 	default:
 		uri, err = url.Parse(uriStr)
 		if err != nil {
-			return fmt.Errorf("dependency %s parse uri %s error for %w", f.Name, uriStr, err)
+			return fmt.Errorf("dependency %s parse uri %s error for %w", f.Name, depuri.Redact(uriStr), depuri.RedactError(err, uriStr))
 		}
 		client, err = callNew(ctx, v.fn, reflect.ValueOf(uri))
 	}
 	if err != nil {
-		return fmt.Errorf("init creator dependency %s by uri %s error for %w", f.Name, uri.String(), err)
+		return fmt.Errorf("init creator dependency %s by uri %s error for %w", f.Name, depuri.Redact(uriStr), depuri.RedactError(err, uriStr))
 	}
 	depElem.Field(i).Set(reflect.ValueOf(client))
 	return nil
@@ -242,7 +243,7 @@ func initPtrDependency(ctx context.Context, filedName string,
 	if ok {
 		uri, err = url.Parse(uriStr)
 		if err != nil {
-			err = fmt.Errorf("dependency %s parse uri %s error for %w", filedName, uriStr, err)
+			err = fmt.Errorf("dependency %s parse uri %s error for %w", filedName, depuri.Redact(uriStr), depuri.RedactError(err, uriStr))
 			return
 		}
 		if err = dependency.Init(ctx, uri); err != nil {
@@ -270,7 +271,7 @@ func initPtrDependency(ctx context.Context, filedName string,
 	} else {
 		uri, err = url.Parse(uriStr)
 		if err != nil {
-			err = fmt.Errorf("dependency %s parse uri %s error for %w", filedName, uriStr, err)
+			err = fmt.Errorf("dependency %s parse uri %s error for %w", filedName, depuri.Redact(uriStr), depuri.RedactError(err, uriStr))
 			return
 		}
 		client, err = callNew(ctx, v.fn, reflect.ValueOf(uri))

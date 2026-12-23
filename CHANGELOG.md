@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Redis database in the path, no credentials in errors](#redis-database-in-the-path-no-credentials-in-errors-unreleased) | unreleased | 2026-12-22 |
 | [Go 1.27.5, dependency refresh, Connect over WebSocket](#go-1275-dependency-refresh-connect-over-websocket-63d5933-to-f4f9f97-2026-12-17) | `63d5933` to `f4f9f97` | 2026-12-17 |
 | [SQLite, tables from structs, counters](#sqlite-tables-from-structs-counters-8191ea0-2026-11-25) | `8191ea0` | 2026-11-25 |
 | [Client IP](#client-ip-5ef0166-2026-11-19) | `5ef0166` | 2026-11-19 |
@@ -19,6 +20,16 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Redis database in the path, no credentials in errors (unreleased)
+
+### Security
+
+- **An error about a dependency no longer contains its password.** `dependencies.Init`, `redis.New` and `mongo.New` printed the whole URI, and the parser quotes a URI that it refuses. The password and query parameters such as `password` and `token` now read `xxxxx`; of a URI that cannot be parsed only the scheme is left. `uri.Redact` and `uri.RedactError` do it for other callers. `errors.Is` and `errors.AsType` still see the original error, except for one of the parser, which becomes `uri.ErrInvalid`.
+
+### Fixed
+
+- **`redis://host:6379/3` uses database 3.** The path was ignored and the client silently used database 0, and so did `?db=x`. `?db=N` works as before; a value that is no number, or a path and a `?db=` that differ, is now an error at startup. **What to do:** look for a path in your Redis URIs. A deployment with `/3` has its keys in database 0 and starts with an empty database 3: remove the path to stay, or accept the empty one.
 
 ## Go 1.27.5, dependency refresh, Connect over WebSocket (`63d5933` to `f4f9f97`, 2026-12-17)
 

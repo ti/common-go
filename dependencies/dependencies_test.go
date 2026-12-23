@@ -3,6 +3,7 @@ package dependencies
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -175,3 +176,23 @@ func TestInitMulti(t *testing.T) {
 		t.Fatal("Remote.API should be skipped (no config)")
 	}
 }
+
+// A message about a dependency reaches logs that more people read than the
+// configuration: it names the URI without its credentials.
+func TestInitErrorsHideCredentials(t *testing.T) {
+	type deps struct {
+		Dependency
+		Cache *failing
+	}
+	for _, raw := range []string{"redis://:s3cret-word@h:1", "redis://:s3cret-word/x@h:1"} {
+		var d deps
+		err := Init(t.Context(), &d, map[string]string{"cache": raw})
+		if err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("Init: %v", err)
+		}
+	}
+}
+
+type failing struct{}
+
+func (*failing) Init(_ context.Context, u *url.URL) error { return fmt.Errorf("can not dial %s", u) }

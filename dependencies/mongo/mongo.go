@@ -2,6 +2,8 @@
 package mongo
 
 import (
+	depuri "github.com/ti/common-go/dependencies/uri"
+
 	"context"
 	"errors"
 	"net/url"
@@ -37,7 +39,7 @@ func New(ctx context.Context, uri string) (*Mongo, error) {
 	m := &Mongo{}
 	u, err := url.Parse(uri)
 	if err != nil {
-		return nil, err
+		return nil, depuri.RedactError(err, uri)
 	}
 	return m, m.Init(ctx, u)
 }
@@ -60,7 +62,7 @@ func (m *Mongo) Init(ctx context.Context, u *url.URL) error {
 		})
 	mongoClient, err := mongo.Connect(opts)
 	if err != nil {
-		return errors.New("can not dial mongo " + uri + " - " + err.Error())
+		return errors.New("can not dial mongo " + depuri.Redact(uri) + " - " + err.Error())
 	}
 	if u.Path == "" {
 		err = errors.New("default database not set in mongo uri")
@@ -70,7 +72,7 @@ func (m *Mongo) Init(ctx context.Context, u *url.URL) error {
 		defaultDatabase := u.Path[1:]
 		err = mongoClient.Database(defaultDatabase).RunCommand(ctx, bson.M{"ping": 1}).Err()
 		if err != nil {
-			return errors.New("can not ping mongo " + uri + " - " + err.Error())
+			return errors.New("can not ping mongo " + depuri.Redact(uri) + " - " + err.Error())
 		}
 		if defaultDatabase == "" {
 			err = errors.New("mongo default database not set in uri")

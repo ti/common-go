@@ -71,7 +71,7 @@ Group names are matched case-insensitively; groups without configuration are ski
 | same | `sqlite` | `sqlite:///var/lib/app/app.db`, `sqlite:data/app.db`, `sqlite::memory:` | blank-import `dependencies/sql/sqlite` (pure Go driver); an embedded database in one file |
 | same, or `*mongo.Mongo` | `mongodb` | `mongodb://user:pass@host:27017/db?authSource=admin` | blank-import `dependencies/mongo`; the path (database) is required |
 | same | `mock` | `mock://local/db` | in-memory; blank-import `dependencies/database/mock` |
-| `*redis.Redis` | `redis`, `rediss` (TLS) | `redis://user:pass@h1:6379,h2:6379?db=0&client=app` | `master=` (Sentinel), `cache=true` (client-side cache), `shuffle=true` |
+| `*redis.Redis` | `redis`, `rediss` (TLS) | `redis://user:pass@h1:6379,h2:6379?db=0&client=app` | the database is `?db=N` or the path `/N` (0 without either; two different ones are an error), `master=` (Sentinel), `cache=true` (client-side cache), `shuffle=true` |
 | `*broker.Broker` | `kafka` | `kafka://user:pass@b1:9092,b2:9092/default-topic?v=2.8.0&tls=true` | blank-import `dependencies/broker/kafka`; Kafka protocol version defaults to 2.0.0 |
 | `*mqlru.Lru` | `cache` or a broker scheme | `cache://memory?ttl=5m&capacity=10000` | in-process TTL cache; with a broker URI (`kafka://...?ttl=5m`) invalidations are shared across instances; `touch=false`, `mq=false` |
 | `*dephttp.HTTP` | `http`, `https`, custom resolvers | `http://host:8080/base?timeout=3s&try=2` | see [http-client.md](http-client.md) |
