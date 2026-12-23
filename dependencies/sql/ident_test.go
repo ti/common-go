@@ -59,6 +59,10 @@ func TestIdentifiersAreChecked(t *testing.T) {
 				_, checks["StreamQuery select"] = StreamQuery[identRow](ctx, s, "t", &database.StreamQueryRequest{Select: []string{"-" + bad}})
 			}
 			_, checks["PageQuery table"] = PageQuery[identRow](ctx, s, bad, &database.PageQueryRequest{})
+			nested := database.C{database.AnyOf(good, database.C{database.AnyOf(good, cond)})}
+			checks["Find alternative"] = s.Find(ctx, "t", nested, nil, 0, &rows)
+			_, checks["Delete alternative"] = s.Delete(ctx, "t", nested)
+			_, checks["PageQuery alternative"] = PageQuery[identRow](ctx, s, "t", &database.PageQueryRequest{Filters: nested})
 			_, checks["StreamQuery filter"] = StreamQuery[identRow](ctx, s, "t", &database.StreamQueryRequest{Filters: cond})
 			_, checks["StreamQuery table"] = StreamQuery[identRow](ctx, s, bad, &database.StreamQueryRequest{})
 			for what, err := range checks {

@@ -78,7 +78,7 @@ type Database interface {
 
 Optional capabilities are separate interfaces, implemented by all four backends and reached through package functions: `database.FindAfter` (keyset query), `database.EnsureIndexes`, `database.HealthCheck`, `database.Transact`. The typed layer for entities is `database.Collection[T]` / `database.Repo[T]`, see [Repositories](#repositories).
 
-Documents are Go structs; field names come from `json` tags. Conditions are `database.C`, a list of `database.CE{Key, Value, C}` where `C` is `database.Eq` (default), `Ne`, `Lt`, `Lte`, `Gt`, `Gte`, `In` or `Nin`. `sortBy` entries are field names, with a `-` prefix for descending. Partial updates use `database.D{{Key: "name", Value: "Ada"}}`.
+Documents are Go structs; field names come from `json` tags. Conditions are `database.C`, a list of `database.CE{Key, Value, C}` where `C` is `database.Eq` (default), `Ne`, `Lt`, `Lte`, `Gt`, `Gte`, `In`, `Nin` or `Contains`. All of them must hold; `database.AnyOf` makes one of alternatives. `sortBy` entries are field names, with a `-` prefix for descending. Partial updates use `database.D{{Key: "name", Value: "Ada"}}`.
 
 ```go
 var u User
@@ -87,6 +87,15 @@ if status.Code(err) == codes.NotFound { ... }
 
 var adults []User
 err = db.Find(ctx, "users", database.C{{Key: "age", Value: 18, C: database.Gte}}, []string{"-created_at"}, 100, &adults)
+
+// status = 'open' AND (assignee = me OR (team IN (...) AND shared = true))
+mine := database.C{
+	{Key: "status", Value: "open"},
+	database.AnyOf(
+		database.C{{Key: "assignee", Value: me}},
+		database.C{{Key: "team", Value: teams, C: database.In}, {Key: "shared", Value: true}},
+	),
+}
 
 _, err = db.UpdateOne(ctx, "users", database.C{{Key: "user_id", Value: id}}, database.D{{Key: "name", Value: "Ada"}})
 ```
@@ -101,8 +110,9 @@ Errors are gRPC status errors (for example `NotFound` when `FindOne` matches not
 | `Lt`, `Lte`, `Gt`, `Gte` | range | all backends; MongoDB used to treat these as equality, see [upgrades](../upgrades/2026-Q4.md) |
 | `In`, `Nin` | value in / not in a slice | |
 | `Contains` | the array field holds the value | `text[]`/`bigint[]` on PostgreSQL, a JSON column on MySQL 8.0.17+, JSON text on SQLite, an array in MongoDB |
+| `AnyOf(C{...}, C{...})` | at least one of the alternatives holds, each a list of conditions that hold together | it never comes to mean "every record": an alternative without a condition is left out, and without an alternative nothing matches. Alternatives can contain `AnyOf` |
 
-Conditions are combined with AND. What is the same on every backend, and what is not:
+Conditions are combined with AND, also several on one field (`rank > 2`, `rank <= 5`). What is the same on every backend, and what is not:
 
 | Topic | Portable | Engine-specific |
 |---|---|---|
@@ -117,7 +127,7 @@ Conditions are combined with AND. What is the same on every backend, and what is
 | `UpdateOne` when nothing matches | | SQL and the mock return `0, nil`; MongoDB returns `NotFound`. `Repo` hides the difference |
 | `ReplaceOne` | | upserts on MongoDB and the mock; use `Repo.Replace` for a replace that never inserts |
 | `Update`/`Delete` with an empty condition | | SQL refuses it (`InvalidArgument`); MongoDB and the mock affect every record |
-| OR, regex/LIKE, `$inc`, upsert | not in the interface | use the engine handle (`*sql.SQL`, `*mongo.Mongo`) behind your store interface |
+| regex/LIKE, `$inc`, upsert | not in the interface | use the engine handle (`*sql.SQL`, `*mongo.Mongo`) behind your store interface |
 | Field names from a request | `Repo` accepts only declared fields | On the raw interface SQL checks every identifier against a strict grammar (`InvalidArgument` otherwise); MongoDB passes keys through, including operators such as `$or` and `$where`, so never hand it a request-supplied key unchecked |
 
 ## Errors

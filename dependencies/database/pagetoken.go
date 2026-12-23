@@ -71,13 +71,26 @@ func queryDigest(table string, scope any, filter C, orderBy []string) []byte {
 		_, _ = h.Write([]byte{':'})
 		_, _ = h.Write([]byte(s))
 	}
+	var writeFilter func(C)
+	writeFilter = func(filter C) {
+		for _, ce := range filter {
+			write(ce.Key)
+			write(strconv.Itoa(int(ce.C)))
+			alternatives, ok := ce.Alternatives()
+			if !ok {
+				write(digestValue(ce.Value))
+				continue
+			}
+			for _, alternative := range alternatives {
+				write("or")
+				writeFilter(alternative)
+			}
+			write("end")
+		}
+	}
 	write(table)
 	write(digestValue(scope))
-	for _, ce := range filter {
-		write(ce.Key)
-		write(strconv.Itoa(int(ce.C)))
-		write(digestValue(ce.Value))
-	}
+	writeFilter(filter)
 	write("order")
 	for _, o := range orderBy {
 		write(o)

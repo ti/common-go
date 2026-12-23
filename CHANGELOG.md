@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Alternatives in conditions](#alternatives-in-conditions-unreleased) | unreleased | 2026-12-23 |
 | [The mock compares like the servers](#the-mock-compares-like-the-servers-unreleased) | unreleased | 2026-12-23 |
 | [The value of a panic stays in the log](#the-value-of-a-panic-stays-in-the-log-unreleased) | unreleased | 2026-12-22 |
 | [Limits for request bodies](#limits-for-request-bodies-unreleased) | unreleased | 2026-12-22 |
@@ -23,6 +24,16 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Alternatives in conditions (unreleased)
+
+### Added
+
+- **`database.AnyOf(C{...}, C{...})`: at least one of the alternatives holds.** It is an element of a condition list like any other, on every backend and in every method, and in the filter of a `Repo`, where the fields of an alternative are checked and a page token belongs to it. Until now a service that needed OR left the interface: a statement of its own on SQL, a key `$or` on MongoDB, which neither the mock nor another engine knows. An alternative without a condition is left out and `AnyOf()` matches nothing, so a filter made of parts never becomes "every record". The guide is [docs/guides/database.md](docs/guides/database.md#conditions-and-portability); what to replace is C1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#8-conditions). A backend outside this module reads it with `CE.Alternatives`; `dbtest` has the test `AnyOf`.
+
+### Fixed
+
+- **Several conditions on one field are one condition for MongoDB** (`{rank: {$gt: 2, $lte: 5}}`, or `$and` where they cannot be joined). They were sent as a document that names the field twice, and what a server makes of that is not defined. The same holds for the position of `mongo.StreamQuery` beside a filter on the same field. `dbtest` tests it on every backend. Nothing to do (C2).
 
 ## The mock compares like the servers (unreleased)
 

@@ -96,6 +96,7 @@ func Run(t *testing.T, db database.Database, opts Options) {
 		{"HealthCheck", s.testHealth},
 		{"CreateGet", s.testCreateGet},
 		{"Conditions", s.testConditions},
+		{"AnyOf", s.testAnyOf},
 		{"NoValue", s.testNoValue},
 		{"Scope", s.testScope},
 		{"CompareAndSwap", s.testCompareAndSwap},
@@ -255,6 +256,17 @@ func (s *suite) testConditions(t *testing.T) {
 	check("sort desc, limit", ids(database.C{{Key: "owner", Value: "alice"}}, []string{"-create_time", "-id"}, 3),
 		"i006", "i005", "i004")
 
+	// Conditions that name one field more than once hold together.
+	check("range", ids(database.C{{Key: "rank", Value: int64(2), C: database.Gt}, {Key: "rank", Value: int64(5), C: database.Lte}}, asc, 0),
+		"i003", "i004", "i005")
+	check("range without some", ids(database.C{{Key: "rank", Value: int64(2), C: database.Gte},
+		{Key: "rank", Value: int64(3), C: database.Ne}, {Key: "rank", Value: int64(5), C: database.Ne}}, asc, 0), "i002", "i004", "i006")
+	check("In and In", ids(database.C{{Key: "id", Value: []string{"i001", "i002"}, C: database.In},
+		{Key: "id", Value: []string{"i002", "i003"}, C: database.In}}, asc, 0), "i002")
+	check("Eq and Eq", ids(database.C{{Key: "id", Value: "i001"}, {Key: "id", Value: "i002"}}, asc, 0))
+	check("Contains and Contains", ids(database.C{{Key: "labels", Value: "all", C: database.Contains},
+		{Key: "labels", Value: "mod2", C: database.Contains}}, asc, 0), "i002", "i005")
+
 	// Both slice shapes are accepted by every backend.
 	var values []Item
 	if err := s.db.Find(ctx, Table, database.C{{Key: "owner", Value: "alice"}}, asc, 2, &values); err != nil || len(values) != 2 {
@@ -271,6 +283,84 @@ func (s *suite) testConditions(t *testing.T) {
 	}
 	var one Item
 	wantCode(t, s.db.FindOne(ctx, Table, database.C{{Key: "id", Value: "nope"}}, &one), codes.NotFound, "FindOne missing")
+}
+
+// testAnyOf: at least one of the alternatives holds, beside what else is asked.
+func (s *suite) testAnyOf(t *testing.T) {
+	ctx := t.Context()
+	alice := s.items.Scope("alice")
+	s.seed(t, "alice", 6)
+	if err := s.items.Scope("bob").Create(ctx, s.item(9, "bob")); err != nil {
+		t.Fatal(err)
+	}
+	rank := func(c database.Condition, n int64) database.CE { return database.CE{Key: "rank", Value: n, C: c} }
+	first := database.C{rank(database.Lte, 1)}
+	last := database.C{rank(database.Gte, 5), {Key: "labels", Value: "mod0", C: database.Contains}} // 6; 9 of bob
+	for _, tc := range []struct {
+		name string
+		cond database.C
+		want []string
+	}{
+		{"one or the other", database.C{database.AnyOf(first, last)}, []string{"i001", "i006", "i009"}},
+		{"both at once", database.C{database.AnyOf(first, first)}, []string{"i001"}},
+		{"one alternative", database.C{database.AnyOf(last)}, []string{"i006", "i009"}},
+		{"beside a condition before and after it", database.C{{Key: "owner", Value: "alice"}, database.AnyOf(first, last), rank(database.Ne, 1)},
+			[]string{"i006"}},
+		{"beside one on the same field", database.C{rank(database.Lt, 9), database.AnyOf(first, last)}, []string{"i001", "i006"}},
+		{"twice", database.C{database.AnyOf(first, last), database.AnyOf(last, database.C{{Key: "id", Value: "i002"}})}, []string{"i006", "i009"}},
+		{"one in another", database.C{database.AnyOf(first, database.C{rank(database.Gt, 2),
+			database.AnyOf(database.C{{Key: "id", Value: "i002"}}, database.C{{Key: "id", Value: "i003"}})})}, []string{"i001", "i003"}},
+		// It never becomes "every record".
+		{"no alternative", database.C{database.AnyOf()}, nil},
+		{"alternatives without a condition", database.C{database.AnyOf(nil, database.C{})}, nil},
+		{"one of them without a condition", database.C{database.AnyOf(first, nil)}, []string{"i001"}},
+	} {
+		var rows []*Item
+		if err := s.db.Find(ctx, Table, tc.cond, []string{"id"}, 0, &rows); err != nil || !slices.Equal(itemIDs(rows), tc.want) {
+			t.Errorf("%s: %v, %v; want %v", tc.name, itemIDs(rows), err, tc.want)
+		}
+		if n, err := s.db.Count(ctx, Table, tc.cond); err != nil || n != int64(len(tc.want)) {
+			t.Errorf("%s: Count = %d, %v; want %d", tc.name, n, err, len(tc.want))
+		}
+	}
+
+	// In a list the scope stays outside, the position too, and a field in an
+	// alternative is checked like any other.
+	req := database.ListRequest{Filter: database.C{database.AnyOf(first, last, database.C{{Key: "id", Value: "i003"}})},
+		OrderBy: []string{"id"}, PageSize: 2}
+	page, err := alice.List(ctx, req)
+	if err != nil || !slices.Equal(itemIDs(page.Items), []string{"i001", "i003"}) || page.NextPageToken == "" {
+		t.Fatalf("first page = %+v, %v", page, err)
+	}
+	req.PageToken = page.NextPageToken
+	if page, err = alice.List(ctx, req); err != nil || !slices.Equal(itemIDs(page.Items), []string{"i006"}) || page.NextPageToken != "" {
+		t.Fatalf("second page = %+v, %v", page, err)
+	}
+	for _, other := range []database.CE{
+		database.AnyOf(first, last), database.AnyOf(first, last, database.C{{Key: "id", Value: "i004"}}),
+		database.AnyOf(append(slices.Clone(first), last...), database.C{{Key: "id", Value: "i003"}}),
+	} {
+		req.Filter = database.C{other}
+		if _, err := alice.List(ctx, req); !database.IsInvalidPageToken(err) {
+			t.Errorf("the token with other alternatives: %v, want it refused", err)
+		}
+	}
+	_, err = alice.Count(ctx, database.C{database.AnyOf(first, database.C{{Key: "$where", Value: "1"}})})
+	wantCode(t, err, codes.InvalidArgument, "an alternative on an undeclared field")
+
+	// Writes choose their records with it as well.
+	if n, err := s.db.Update(ctx, Table, database.C{database.AnyOf(first, last)}, database.D{{Key: "title", Value: "chosen"}}); err != nil || n != 3 {
+		t.Errorf("Update of the alternatives changed %d, %v; want 3", n, err)
+	}
+	if n, err := s.db.Delete(ctx, Table, database.C{{Key: "title", Value: "chosen"}, database.AnyOf(first, database.C{{Key: "owner", Value: "bob"}})}); err != nil || n != 2 {
+		t.Errorf("Delete of the alternatives removed %d, %v; want 2", n, err)
+	}
+	if n, err := s.db.Delete(ctx, Table, database.C{database.AnyOf()}); err != nil || n != 0 {
+		t.Errorf("Delete without an alternative removed %d, %v; want 0", n, err)
+	}
+	if n, err := s.items.Unscoped().Count(ctx, nil); err != nil || n != 5 {
+		t.Errorf("records left = %d, %v; want 5", n, err)
+	}
 }
 
 // testNoValue: a record without a value in a field is in no range of it, in

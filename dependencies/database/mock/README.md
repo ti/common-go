@@ -7,7 +7,7 @@ Mock Database is an in-memory database implementation for testing and developmen
 - Complete implementation of database.Database interface
 - In-memory storage, no external dependencies required
 - Supports all CRUD operations
-- Supports conditional queries (Eq, Ne, Gt, Gte, Lt, Lte, In, Nin)
+- Supports conditional queries (Eq, Ne, Gt, Gte, Lt, Lte, In, Nin, Contains) and alternatives (AnyOf)
 - Supports sorting and limits
 - Supports counter operations
 - Supports transactions (simulated)

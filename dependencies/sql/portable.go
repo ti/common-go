@@ -106,6 +106,15 @@ func buildWhere(scheme, project string, conds database.C, compact bool) (string,
 		args = append(args, project)
 	}
 	for _, c := range conds {
+		if alternatives, ok := c.Alternatives(); ok {
+			q, a, err := anyOfSQL(scheme, alternatives, compact)
+			if err != nil {
+				return "", nil, err
+			}
+			parts = append(parts, q)
+			args = append(args, a...)
+			continue
+		}
 		if c.C == database.Contains {
 			parts = append(parts, containsSQL(scheme, compact, c.Key))
 			args = append(args, c.Value)
@@ -132,6 +141,27 @@ func buildWhere(scheme, project string, conds database.C, compact bool) (string,
 		args = append(args, a...)
 	}
 	return strings.Join(parts, queryJoinAnd), args, nil
+}
+
+// anyOfSQL is the predicate "at least one of the alternatives holds", in
+// parentheses of its own.
+func anyOfSQL(scheme string, alternatives []database.C, compact bool) (string, []any, error) {
+	if len(alternatives) == 0 {
+		return "1 = 0", nil, nil
+	}
+	var (
+		parts = make([]string, len(alternatives))
+		args  []any
+	)
+	for i, alternative := range alternatives {
+		q, a, err := buildWhere(scheme, "", alternative, compact)
+		if err != nil {
+			return "", nil, err
+		}
+		parts[i] = "(" + q + ")"
+		args = append(args, a...)
+	}
+	return "(" + strings.Join(parts, " OR ") + ")", args, nil
 }
 
 // containsSQL is the predicate "the array column holds the bound value".
