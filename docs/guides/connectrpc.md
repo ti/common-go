@@ -19,7 +19,7 @@ This registers the service on the gRPC server and mounts every **unary** method 
 | Protocol version | `Connect-Protocol-Version` other than `1` is rejected |
 | Errors | JSON `{"code":"not_found","message":"...","details":[{"type":"google.rpc.ErrorInfo","value":"<base64>"}]}` with the matching HTTP status; codes registered with `mux.RegisterErrorCodes` keep their names and statuses |
 | Metadata | Request headers arrive as incoming gRPC metadata; `grpc.SetHeader` values are response headers and `grpc.SetTrailer` values are `Trailer-` prefixed headers |
-| Limits | Request bodies above `WithMaxRequestBodyBytes` (default 32 MiB) fail with `resource_exhausted` |
+| Limits | Request bodies above `WithMaxRequestBodyBytes` (default 4 MiB, packed and unpacked) or the method's rule in `WithBodyLimits` fail with `resource_exhausted` ([request-bodies.md](request-bodies.md)) |
 | JSON names | snake_case by default, camelCase with `useCamelCase` ([json-format.md](json-format.md)); input accepts both |
 | Interceptors | The gRPC unary chain runs (validation, authz, metrics, custom interceptors, recovery; rate limiting comes from the routerlimit HTTP middleware); see [server.md](server.md#interceptors) |
 
@@ -58,7 +58,7 @@ userv1connect.RegisterUserServiceHandler(gs.ConnectServer(), handler) // Connect
 - unary calls **and streams** run the grpcmux interceptor chain (authz, validation of every received message, metrics, custom unary/stream interceptors, recovery); `grpc.SetHeader` and `grpc.SetTrailer` work in handlers;
 - gRPC status errors returned by handlers become `*connect.Error` with the same code, message and details. connect-go v2 only sends messages of `*connect.Error` to clients, so without this a handler shared with the gRPC server would answer `unknown` with no message.
 
-JSON follows the server's snake_case/camelCase setting, and request size is limited by `WithMaxRequestBodyBytes`. Register handlers before `Start`.
+JSON follows the server's snake_case/camelCase setting, and each request message is limited by `WithMaxRequestBodyBytes` and `WithBodyLimits` ([request-bodies.md](request-bodies.md)). Register handlers before `Start`.
 
 Authentication happens in the HTTP middleware, before connect-go sees the request. By default a rejected request gets an HTTP 401/403 with the JSON error body, also when the client opened a stream; Connect, gRPC and gRPC-Web clients derive the code from the HTTP status. With `WithProtocolErrors()` (or `protocolErrors: true`) a rejected Connect stream, gRPC or gRPC-Web call is answered in its protocol (HTTP 200 and an end-of-stream error with the real code and message), which is what the Connect and gRPC specifications expect; unary Connect and REST requests keep the JSON body. See [server.md](server.md#errors).
 

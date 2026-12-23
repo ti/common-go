@@ -4,9 +4,9 @@ import (
 	"context"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -229,10 +229,8 @@ var rpcErrorWriter = connecthttp.NewErrorWriter()
 //   - everything else (REST and plain HTTP routes): the JSON error body of
 //     mux.WriteHTTPErrorResponse with the code's HTTP status.
 func (s *Server) writeRPCError(w http.ResponseWriter, r *http.Request, st *status.Status) int {
-	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	switch {
-	case r.Method == http.MethodPost &&
-		(strings.HasPrefix(ct, "application/grpc") || strings.HasPrefix(ct, "application/connect+")):
+	case r.Method == http.MethodPost && enveloped(r):
 		log.Inject(r.Context(), map[string]any{"code": int(st.Code()), "error": st.Message()})
 		_ = rpcErrorWriter.Write(w, r, statusToConnect(st.Err()))
 		return http.StatusOK
@@ -258,9 +256,11 @@ func (s *Server) isConnectProcedure(r *http.Request) bool {
 		if s.connectProcs == nil {
 			s.connectProcs = map[string]bool{}
 		}
+		s.requestStreams = map[string]bool{}
 		if s.connectServer != nil {
 			for spec := range s.connectServer.Specs() {
 				s.connectProcs[spec.Procedure] = true
+				s.requestStreams[spec.Procedure] = spec.StreamType&connect.StreamTypeClient != 0
 			}
 		}
 	})

@@ -13,7 +13,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -248,15 +247,7 @@ func New(cfg Config, opts ...Option) (*Limiter, error) {
 // ipKey is the bucket identity of a client address: the address itself for
 // IPv4, its network of the configured prefix length for IPv6.
 func (l *Limiter) ipKey(clientIP string) string {
-	addr, err := netip.ParseAddr(clientIP)
-	if err != nil || !addr.Unmap().Is6() || l.v6bits >= 128 {
-		return clientIP
-	}
-	p, err := addr.WithZone("").Prefix(l.v6bits)
-	if err != nil {
-		return clientIP
-	}
-	return p.String()
+	return ip.NetworkOf(clientIP, l.v6bits)
 }
 
 func compile(r Rule, name string) (*rule, error) {

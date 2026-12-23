@@ -307,13 +307,21 @@ func (s *Server) resolveREST(r *http.Request) (*http.Request, string) {
 	// path that one of them owns is not a REST call, even when a REST
 	// template also matches it: it must not inherit the RPC's auth exemption
 	// or rate-limit rule.
-	if s.httpServerMux != nil {
-		if _, pattern := s.httpServerMux.Handler(r); pattern != "" && pattern != "/" {
-			m.route, m.params = nil, nil
-			return r, ""
-		}
+	if s.hasOwnHandler(r) {
+		m.route, m.params = nil, nil
+		return r, ""
 	}
 	return r, m.route.fullMethod
+}
+
+// hasOwnHandler reports whether a handler registered with Handle, or a Connect
+// procedure, serves a request, ahead of the REST routes and the gateway mux.
+func (s *Server) hasOwnHandler(r *http.Request) bool {
+	if s.httpServerMux == nil {
+		return false
+	}
+	_, pattern := s.httpServerMux.Handler(r)
+	return pattern != "" && pattern != "/"
 }
 
 // discardResponse is the writer the router matches against; routing writes
@@ -359,7 +367,8 @@ func (rt *restRoute) prepare(r *http.Request) (context.Context, []byte, error) {
 	if rt.bodyField == nil && !rt.bodyAll {
 		return ctx, nil, nil
 	}
-	body, st := readLimited(r.Body, rt.s.opts.maxRequestBodyBytes)
+	limit := rt.s.bodies.of(rt.fullMethod, r.URL.Path).Bytes
+	body, st := receiveBody(r.Body, r.ContentLength, limit, false)
 	if st != nil {
 		return ctx, nil, st.Err()
 	}
@@ -374,7 +383,11 @@ func (rt *restRoute) serveUnary(w http.ResponseWriter, r *http.Request, params m
 		runtime.HTTPError(ctx, gw, outbound, w, r, err)
 		return
 	}
-	dec := func(v any) error { return rt.decode(inbound, r, body, params, v) }
+	dec := func(v any) error {
+		b := body
+		body = nil // the call keeps the message, not its bytes too
+		return rt.decode(inbound, r, b, params, v)
+	}
 	resp, stream, err := rt.s.invokeUnary(ctx, r, rt.impl, rt.fullMethod, *rt.unary, dec)
 	header, trailer := stream.metadata()
 	ctx = runtime.NewServerMetadataContext(ctx, runtime.ServerMetadata{HeaderMD: header, TrailerMD: trailer})

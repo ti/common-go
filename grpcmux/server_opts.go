@@ -3,7 +3,6 @@ package grpcmux
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/metadata"
@@ -27,7 +26,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	muxlogging "github.com/ti/common-go/grpcmux/logging"
-	"github.com/ti/common-go/grpcmux/mux"
 	"github.com/ti/common-go/log"
 	"github.com/ti/common-go/tools/ratelimit"
 	"github.com/ti/common-go/tools/routerlimit"
@@ -86,7 +84,7 @@ func buildInterceptors(o *options) interceptorChains {
 	// Authentication and authorization come first: a caller that is not
 	// allowed to make the call must not learn whether its request was valid.
 	if o.authFunction != nil {
-		grpcOnly(authInterceptors(o.authFunction, o.noAuthPrefix, o.noAuthMethods))
+		grpcOnly(authInterceptors(o.authFunction, o.noAuth))
 	}
 	if o.authzPolicy != "" {
 		muxlogging.RegisterAuditLogger(o.logger)
@@ -192,20 +190,11 @@ func metricsInterceptors(tracing bool, logMeta []string) (grpc.UnaryServerInterc
 		srvMetrics.StreamServerInterceptor(grpcprom.WithExemplarFromContext(samplerFromContext))
 }
 
-func authInterceptors(grpcAuthFunction auth.AuthFunc, noAuthPrefix, noAuthMethods []string) (grpc.UnaryServerInterceptor,
+func authInterceptors(grpcAuthFunction auth.AuthFunc, noAuth func(fullMethod string) bool) (grpc.UnaryServerInterceptor,
 	grpc.StreamServerInterceptor,
 ) {
-	allButHealthZ := func(ctx context.Context, callMeta interceptors.CallMeta) bool {
-		if callMeta.Service == healthpb.Health_ServiceDesc.ServiceName {
-			return false
-		}
-		fullMethod := callMeta.FullMethod()
-		for _, v := range noAuthPrefix {
-			if strings.HasPrefix(fullMethod, v) {
-				return false
-			}
-		}
-		return !mux.MatchPath(noAuthMethods, fullMethod)
+	allButHealthZ := func(_ context.Context, callMeta interceptors.CallMeta) bool {
+		return callMeta.Service != healthpb.Health_ServiceDesc.ServiceName && !noAuth(callMeta.FullMethod())
 	}
 	return selector.UnaryServerInterceptor(auth.UnaryServerInterceptor(grpcAuthFunction),
 			selector.MatchFunc(allButHealthZ)),

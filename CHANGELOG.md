@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Limits for request bodies](#limits-for-request-bodies-unreleased) | unreleased | 2026-12-22 |
 | [Redis database in the path, no credentials in errors](#redis-database-in-the-path-no-credentials-in-errors-unreleased) | unreleased | 2026-12-22 |
 | [Go 1.27.5, dependency refresh, Connect over WebSocket](#go-1275-dependency-refresh-connect-over-websocket-63d5933-to-f4f9f97-2026-12-17) | `63d5933` to `f4f9f97` | 2026-12-17 |
 | [SQLite, tables from structs, counters](#sqlite-tables-from-structs-counters-8191ea0-2026-11-25) | `8191ea0` | 2026-11-25 |
@@ -20,6 +21,24 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Limits for request bodies (unreleased)
+
+No exported identifier is removed or changed, only added, and an existing consumer builds unchanged. The rows are B1 to B5 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#5-request-bodies); the guide is [docs/guides/request-bodies.md](docs/guides/request-bodies.md).
+
+### Changed
+
+- **A request body on the HTTP port may have 4 MiB; it was 32 MiB** (Connect, gRPC-Web, REST and auto-HTTP; for a stream, each message). That is what gRPC takes on its own port, so a method now has one limit on every port. A larger one fails with `RESOURCE_EXHAUSTED`. **What to do:** look for methods that take files or long lists in one message, and remember that `bytes` are a third longer in JSON. Give those a rule in `apis.bodyLimits.rules` with the size they need; `apis.maxRequestBodyBytes: 33554432` (or `WithMaxRequestBodyBytes(32 << 20)`) brings the old limit back for all methods. A service that sets the limit already is not affected (B1).
+- A request that says it is larger than its limit is refused before it is read. The error carries a `google.rpc.ErrorInfo` with reason `REQUEST_BODY_TOO_LARGE`, so a client can tell it from a rate limit, which has the same code. Nothing to do (B2).
+- Auto-HTTP routes (`WithAutoHTTP`) refuse a body above the limit with `RESOURCE_EXHAUSTED`. They used to cut it at the limit and report the rest as malformed JSON, `INVALID_ARGUMENT`. Nothing to do, unless a client looks for that error (B3).
+- A gzip body is unpacked while it arrives, and a call does not keep the bytes of its request beside the decoded message. An error that a middleware's body reader returns with a status of its own keeps it; it was `INVALID_ARGUMENT` (B4).
+- A form that is posted to a route for `GET`, which grpc-gateway reads itself and takes for the query parameters, has the limit of a request body too. Nothing to do, unless clients send forms above 4 MiB this way (B5).
+
+### Added
+
+- **Limits per method**: `grpcmux.WithBodyLimits(grpcmux.BodyLimitConfig{...})` / `apis.bodyLimits`. `rules` set the limit of a method or service, or of the URL path of a route that is no RPC; `noAuthBytes` is the limit of methods exempt from authentication.
+- **A bound for the bodies of all calls together**: `apis.bodyLimits.inFlight` (`grpcmux.InFlightBodies`), off by default. A body above `freeBytes` takes a place of its size before it is read, one caller has a part of them, and who finds none within `wait` gets `UNAVAILABLE` with `RetryInfo` and `Retry-After`. `SetBodyLimitSubject` names the caller in a route with its own authentication.
+- `tools/ip`: `NetworkOf`, how the rate limiter identifies an IPv6 client.
 
 ## Redis database in the path, no credentials in errors (unreleased)
 

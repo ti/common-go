@@ -7,6 +7,7 @@
 package grpcmux
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -71,6 +72,7 @@ func NewServer(opts ...Option) *Server {
 		grpcServer: grpc.NewServer(serverOpts...),
 		health:     newHealthServer(o.healthCheckers),
 		drain:      o.drain,
+		bodies:     o.bodyLimits(),
 		ctx:        log.NewContextWithLogger(context.Background(), log.Default(false)),
 	}
 	if !o.withoutHTTPInterceptors {
@@ -96,17 +98,19 @@ func NewServer(opts ...Option) *Server {
 		// REST is a new surface, so it starts with the typed form.
 		muxOpts = append(muxOpts, mux.WithTypedErrorDetails())
 	}
+	var middleWares []func(http.Handler) http.Handler
 	if o.rateLimiter() != nil {
 		// Client-IP rules before authentication, subject rules after it and
 		// before the application's own middleware.
-		muxOpts = append(muxOpts,
-			mux.WithPreAuth(func(w http.ResponseWriter, r *http.Request) int {
-				return s.limitHTTP(w, r, ratelimit.PreAuth)
-			}),
-			mux.WithMiddleWares(append([]func(http.Handler) http.Handler{s.rateLimitMiddleware}, o.httpMiddleWares...)...))
-	} else {
-		muxOpts = append(muxOpts, mux.WithMiddleWares(o.httpMiddleWares...))
+		muxOpts = append(muxOpts, mux.WithPreAuth(func(w http.ResponseWriter, r *http.Request) int {
+			return s.limitHTTP(w, r, ratelimit.PreAuth)
+		}))
+		middleWares = append(middleWares, s.rateLimitMiddleware)
 	}
+	// A call over its rate limit takes no place, and the application's own
+	// middleware may read the body.
+	middleWares = append(middleWares, s.limitBodies)
+	muxOpts = append(muxOpts, mux.WithMiddleWares(append(middleWares, o.httpMiddleWares...)...))
 	if o.protocolErrors {
 		muxOpts = append(muxOpts, mux.WithProtocolErrors())
 	}
@@ -132,6 +136,7 @@ func NewServer(opts ...Option) *Server {
 		muxOpts = append(muxOpts, mux.WithCORS(*o.cors))
 	}
 	s.mux = mux.NewServeMux(muxOpts...)
+	runtime.WithMiddlewares(handOverForm)(s.mux.ServeMux()) // before it has a route
 	if o.reflection {
 		s.registerReflection()
 	}
@@ -165,6 +170,8 @@ type Server struct {
 	httpStream grpc.StreamServerInterceptor
 	// drain is the draining signal and the registry of open streams.
 	drain *drainer
+	// bodies are the limits of request bodies on the HTTP port.
+	bodies *bodyLimits
 	// managed is set by Start: the server runs under graceful and drives
 	// the process-wide drain signal.
 	managed atomic.Bool
@@ -173,9 +180,13 @@ type Server struct {
 	releaseDrain atomic.Pointer[func()]
 	// restRouter matches the REST routes of WithREST; nil without any.
 	restRouter *runtime.ServeMux
-	// connectProcs are the Connect unary procedures of the HTTP port.
+	// connectProcs are the Connect procedures of the HTTP port, and
+	// requestStreams those of them that take more than one request message.
 	connectProcs     map[string]bool
+	requestStreams   map[string]bool
 	connectProcsOnce sync.Once
+	// autoHTTPMethods are the methods served by WithAutoHTTP.
+	autoHTTPMethods map[string]bool
 	// bridgedServices are the "/pkg.Service/" prefixes whose streams were
 	// registered with RegisterConnectStreams.
 	bridgedServices map[string]bool
@@ -242,8 +253,12 @@ func (s *Server) RegisterService(desc *grpc.ServiceDesc, serviceImpl any) {
 	if !s.opts.autoHTTP {
 		return
 	}
+	if s.autoHTTPMethods == nil {
+		s.autoHTTPMethods = map[string]bool{}
+	}
 	for _, m := range desc.Methods {
 		fullMethod := "/" + desc.ServiceName + "/" + m.MethodName
+		s.autoHTTPMethods[fullMethod] = true
 		s.Logger.Log(s.ctx, logging.LevelDebug, "handled", "path", fullMethod)
 		s.mux.Handle(http.MethodPost, fullMethod, s.newAutoHTTPHandler(serviceImpl, fullMethod, m))
 	}
@@ -265,9 +280,12 @@ func (s *Server) newAutoHTTPHandler(server any, fullMethod string, m grpc.Method
 		defer cancel()
 		serverMux := s.ServeMux()
 		inbound, outbound := runtime.MarshalerForRequest(serverMux, req)
-		body := io.LimitReader(req.Body, s.opts.maxRequestBodyBytes)
 		dec := func(v any) error {
-			if err := inbound.NewDecoder(body).Decode(v); err != nil && !errors.Is(err, io.EOF) {
+			body, st := receiveBody(req.Body, req.ContentLength, s.bodies.of(fullMethod, fullMethod).Bytes, false)
+			if st != nil {
+				return st.Err()
+			}
+			if err := inbound.NewDecoder(bytes.NewReader(body)).Decode(v); err != nil && !errors.Is(err, io.EOF) {
 				return invalidArgument(err)
 			}
 			return nil
@@ -446,10 +464,11 @@ func (s *Server) httpHandler() http.Handler {
 				}),
 			)
 		}
-		if s.opts.drainStreams {
+		if s.opts.drainStreams || s.bodies.flight != nil {
 			// Outside every wrapper, so the controller reaches the connection:
 			// the drain uses it to wake a stream handler that is blocked
-			// reading the request (see drainConnectInterceptor).
+			// reading the request (see drainConnectInterceptor), and a body
+			// that is counted has a time to arrive (see bodyCall.arrive).
 			inner := handler
 			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				ctx := context.WithValue(r.Context(), responseControllerKey{}, http.NewResponseController(w))

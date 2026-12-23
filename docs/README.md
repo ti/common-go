@@ -11,6 +11,7 @@
 | [ConnectRPC](guides/connectrpc.md) | `RegisterConnectService`, `RegisterConnectStreams`, connect-go handlers, browser clients |
 | [REST](guides/rest.md) | `WithREST`: REST routes from `google.api.http` annotations, mapping rules, errors, streaming, OpenAPI generation |
 | [Rate limiting and deadlines](guides/rate-limiting.md) | `rateLimit` rules, subject and IP keys, trusted proxies, Redis-backed buckets, responses per protocol, `timeouts` |
+| [Request bodies](guides/request-bodies.md) | `maxRequestBodyBytes`, `bodyLimits`: limits per method, for methods without authentication, and for the bodies of all calls together |
 | [JSON format](guides/json-format.md) | snake_case vs camelCase, what the setting covers |
 | [Databases](guides/database.md) | `database.Database`, drivers, connection strings, paging |
 | [HTTP client](guides/http-client.md) | `dependencies/http`: requests, retries, pooling, proxies |
