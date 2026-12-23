@@ -2,6 +2,7 @@
 package redis
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -28,10 +29,10 @@ type Redis struct {
 }
 
 // New redis instance
-func New(ctx context.Context, uri string) (*Redis, error) {
-	u, err := url.Parse(uri)
+func New(ctx context.Context, rawURI string) (*Redis, error) {
+	u, err := url.Parse(rawURI)
 	if err != nil {
-		return nil, err
+		return nil, uri.RedactError(err, rawURI)
 	}
 	cli := &Redis{}
 	err = cli.Init(ctx, u)
@@ -65,7 +66,11 @@ func (r *Redis) Init(ctx context.Context, u *url.URL) error {
 			ClientName: opts.ClientName,
 		}
 	}
-	opts.SelectDB, _ = strconv.Atoi(query.Get("db"))
+	db, err := selectDB(u)
+	if err != nil {
+		return err
+	}
+	opts.SelectDB = db
 	if u.Scheme == "rediss" {
 		hostname := u.Hostname()
 		opts.TLSConfig = &tls.Config{
@@ -79,22 +84,56 @@ func (r *Redis) Init(ctx context.Context, u *url.URL) error {
 	}
 	err = client.Do(ctx, client.B().Ping().Build()).Error()
 	if err != nil {
-		return errors.New("redis can not dial " + u.String() + " - " + err.Error())
+		return errors.New("redis can not dial " + uri.Redact(u.String()) + " - " + err.Error())
 	}
 	r.client = client
 	var lockerOpts rueidislock.LockerOption
-	err = uri.Unmarshal(u, &lockerOpts)
+	err = uri.Unmarshal(lockerURI(u), &lockerOpts)
 	if err != nil {
 		return fmt.Errorf("unmarshal to redis locker error %w", err)
 	}
 	lockerOpts.ClientOption = opts
 	r.locker, err = rueidislock.NewLocker(lockerOpts)
 	if err != nil {
-		return errors.New("redis locker error " + u.String() + " - " + err.Error())
+		return errors.New("redis locker error " + uri.Redact(u.String()) + " - " + err.Error())
 	}
 	r.rateLimiter = newRateLimiter(r.client, time.Minute, 10*time.Second)
 	r.cmdable = rueidiscompat.NewAdapter(r.client)
 	return nil
+}
+
+// clientKeys are the query parameters of the client. The locker has no field
+// for them, and a parameter without a field is an error.
+var clientKeys = []string{"client", "shuffle", "master", "cache", "db"}
+
+// lockerURI is u with only the parameters that are the locker's.
+func lockerURI(u *url.URL) *url.URL {
+	query := u.Query()
+	for _, key := range clientKeys {
+		query.Del(key)
+	}
+	locker := *u
+	locker.RawQuery = query.Encode()
+	return &locker
+}
+
+// selectDB is the number of the database: ?db=N or, as most clients write it,
+// the path /N. What is no number, or two different ones, is an error: database 0
+// instead would mix the keys of whoever uses it with those of the caller.
+func selectDB(u *url.URL) (int, error) {
+	query, path := u.Query().Get("db"), strings.Trim(u.Path, "/")
+	if query != "" && path != "" && query != path {
+		return 0, fmt.Errorf("redis: database %q in the path and %q in ?db=", path, query)
+	}
+	value := cmp.Or(query, path)
+	if value == "" {
+		return 0, nil
+	}
+	db, err := strconv.Atoi(value)
+	if err != nil || db < 0 {
+		return 0, fmt.Errorf("redis: database %q is not a number from 0", value)
+	}
+	return db, nil
 }
 
 // Close redis
