@@ -3,7 +3,6 @@ package kafka
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -39,10 +38,8 @@ type publication struct {
 type kafkaOpts struct {
 	defaultQueue string
 	addr         []string
-	version      sarama.KafkaVersion
-	username     string
-	password     string
-	tls          bool
+	// config is that of the URL. A client gets a copy (clientConfig).
+	config *sarama.Config
 }
 
 var logActions = []any{"action", "kafka"}
@@ -56,21 +53,9 @@ func init() {
 
 // Init for init
 func (k *kafkaBroker) Init(ctx context.Context, u *url.URL) error {
-	var cAddrs []string
-	if u.Host != "" {
-		cAddrs = strings.Split(u.Host, ",")
-	}
-	var err error
-	query := u.Query()
-	version := query.Get("v")
-	var v sarama.KafkaVersion
-	if version != "" {
-		v, err = sarama.ParseKafkaVersion(version)
-		if err != nil {
-			return fmt.Errorf(" parse kafka version %s error for %w ", version, err)
-		}
-	} else {
-		v = sarama.V2_0_0_0
+	addrs, config, err := Config(u)
+	if err != nil {
+		return err
 	}
 
 	var defaultQueue string
@@ -78,16 +63,7 @@ func (k *kafkaBroker) Init(ctx context.Context, u *url.URL) error {
 		defaultQueue = u.Path[1:]
 	}
 	k.subscribers = &sync.Map{}
-	k.opts = kafkaOpts{
-		version:      v,
-		defaultQueue: defaultQueue,
-		addr:         cAddrs,
-		tls:          query.Get("tls") == "true",
-	}
-	if u.User != nil {
-		k.opts.username = u.User.Username()
-		k.opts.password, _ = u.User.Password()
-	}
+	k.opts = kafkaOpts{defaultQueue: defaultQueue, addr: addrs, config: config}
 	return k.connect(ctx)
 }
 
@@ -128,6 +104,14 @@ func (k *kafkaBroker) Close(_ context.Context) error {
 	return nil
 }
 
+// clientConfig is the configuration of the URL for one more client, which may change it. Each client has metrics of its
+// own: sarama takes those of a client away when it is closed.
+func (k *kafkaBroker) clientConfig() *sarama.Config {
+	config := *k.opts.config
+	config.MetricRegistry = sarama.NewConfig().MetricRegistry
+	return &config
+}
+
 func (k *kafkaBroker) connect(_ context.Context) error {
 	if k.connected {
 		return nil
@@ -138,21 +122,7 @@ func (k *kafkaBroker) connect(_ context.Context) error {
 		return nil
 	}
 	k.scMutex.Unlock()
-	pconfig := sarama.NewConfig()
-	pconfig.Version = k.opts.version
-	if k.opts.password != "" {
-		pconfig.Net.SASL.User = k.opts.username
-		pconfig.Net.SASL.Password = k.opts.password
-		pconfig.Net.SASL.Handshake = true
-		pconfig.Net.SASL.Enable = true
-	}
-	if k.opts.tls {
-		pconfig.Net.TLS.Enable = true
-		pconfig.Net.TLS.Config = &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			ClientAuth: 0,
-		}
-	}
+	pconfig := k.clientConfig()
 	pconfig.Producer.Return.Successes = true
 	pconfig.Producer.Return.Errors = true
 
@@ -253,24 +223,9 @@ func (k *kafkaBroker) Publish(_ context.Context, topic string, msg *broker.Messa
 }
 
 func (k *kafkaBroker) getSaramaClusterClient() (sarama.Client, error) {
-	clusterConfig := sarama.NewConfig()
-	clusterConfig.Version = k.opts.version
+	clusterConfig := k.clientConfig()
 	clusterConfig.Consumer.Return.Errors = true
 	clusterConfig.Consumer.Offsets.Initial = sarama.OffsetNewest
-	if k.opts.password != "" {
-		clusterConfig.Net.SASL.User = k.opts.username
-		clusterConfig.Net.SASL.Password = k.opts.password
-		clusterConfig.Net.SASL.Handshake = true
-		clusterConfig.Net.SASL.Enable = true
-	}
-
-	if k.opts.tls {
-		clusterConfig.Net.TLS.Enable = true
-		clusterConfig.Net.TLS.Config = &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			ClientAuth: 0,
-		}
-	}
 	cs, err := sarama.NewClient(k.opts.addr, clusterConfig)
 	if err != nil {
 		return nil, err
