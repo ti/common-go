@@ -357,17 +357,17 @@ func TestReplace(t *testing.T) {
 		}
 	})
 
-	t.Run("Replace bulk with upsert for new doc", func(t *testing.T) {
+	t.Run("Replace bulk inserts nothing", func(t *testing.T) {
 		users := []*TestUser{
 			{ID: 2, Name: "Bob v2", Email: "bob2@example.com", Age: 31},
-			{ID: 3, Name: "Charlie", Email: "charlie@example.com", Age: 35}, // new
+			{ID: 3, Name: "Charlie", Email: "charlie@example.com", Age: 35}, // not there
 		}
 		count, err := db.Replace(ctx, "users", []string{"id"}, users)
 		if err != nil {
 			t.Fatal("Replace bulk failed:", err)
 		}
-		if count != 2 {
-			t.Errorf("Expected count 2, got %d", count)
+		if count != 1 {
+			t.Errorf("Expected count 1, got %d", count)
 		}
 
 		// Bob should be updated
@@ -377,17 +377,9 @@ func TestReplace(t *testing.T) {
 			t.Errorf("Expected 'Bob v2', got '%s'", bob.Name)
 		}
 
-		// Charlie should be inserted
-		var charlie TestUser
-		err = db.FindOne(ctx, "users", database.C{{Key: "id", Value: int64(3)}}, &charlie)
-		if err != nil {
-			t.Fatal("Charlie not found after Replace upsert:", err)
-		}
-
-		// Total should now be 3
 		total, _ := db.Count(ctx, "users", database.C{})
-		if total != 3 {
-			t.Errorf("Expected 3 documents after bulk replace, got %d", total)
+		if total != 2 {
+			t.Errorf("Expected 2 documents after bulk replace, got %d", total)
 		}
 	})
 }

@@ -9,6 +9,9 @@ import (
 	"slices"
 	"strings"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/ti/common-go/dependencies/database"
 )
 
@@ -104,10 +107,9 @@ func (m *Mock) update(tableName string, condition database.C, doc any, limit int
 	return count, nil
 }
 
-// Replace replaces documents by index keys (upsert semantics: replace if found, insert if not).
-// indexKeys specifies which fields to use as the match condition.
-// If indexKeys is empty, "_id" / "id" is used as default.
-func (m *Mock) Replace(ctx context.Context, tableName string, indexKeys []string, docs any) (count int, err error) {
+// Replace writes each document over the record with the same values in the index
+// keys ("id" when there are none). One that is not there is not inserted.
+func (m *Mock) Replace(_ context.Context, tableName string, indexKeys []string, docs any) (count int, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -117,58 +119,48 @@ func (m *Mock) Replace(ctx context.Context, tableName string, indexKeys []string
 
 	table := m.getOrCreateTable(tableName)
 
-	v := reflect.ValueOf(docs)
-	if v.Kind() == reflect.Pointer {
-		v = v.Elem()
-	}
-
-	var items []any
-	if v.Kind() == reflect.Slice {
-		if v.Len() == 0 {
-			return 0, fmt.Errorf("no insert data found")
+	replace := func(doc any) error {
+		newRow, err := structToMap(doc)
+		if err != nil {
+			return err
 		}
-		items = make([]any, v.Len())
-		for i := range v.Len() {
-			items[i] = v.Index(i).Interface()
-		}
-	} else {
-		items = []any{docs}
-	}
-
-	for _, item := range items {
-		newRow, convErr := structToMap(item)
-		if convErr != nil {
-			return count, convErr
-		}
-
-		// Build condition from index keys
-		cond := make(database.C, 0, len(indexKeys))
-		for _, key := range indexKeys {
-			normalizedKey := normalizeKey(key)
-			if val, ok := newRow[normalizedKey]; ok {
-				cond = append(cond, database.CE{Key: normalizedKey, Value: val})
+		cond := make(database.C, len(indexKeys))
+		for i, key := range indexKeys {
+			value, ok := newRow[normalizeKey(key)]
+			if !ok {
+				return status.Errorf(codes.InvalidArgument, "replace %s: the record has no %s", tableName, key)
 			}
+			cond[i] = database.CE{Key: key, Value: value}
 		}
-
-		// Find and replace, or insert if not found
-		replaced := false
-		for i := range table.data {
-			if matchConditions(table.data[i], cond) {
-				if err := m.checkUnique(tableName, table, newRow, i); err != nil {
-					return count, err
-				}
-				table.data[i] = newRow
-				replaced = true
-				break
-			}
+		i := slices.IndexFunc(table.data, func(row map[string]any) bool { return matchConditions(row, cond) })
+		if i < 0 {
+			return nil
 		}
-		if !replaced {
-			if err := m.checkUnique(tableName, table, newRow, -1); err != nil {
-				return count, err
-			}
-			table.data = append(table.data, newRow)
+		if err := m.checkUnique(tableName, table, newRow, i); err != nil {
+			return err
 		}
+		table.data[i] = newRow
 		count++
+		return nil
+	}
+
+	v := reflect.Indirect(reflect.ValueOf(docs))
+	if v.Kind() != reflect.Slice {
+		err = replace(docs)
+		return count, err
+	}
+	if v.Len() == 0 {
+		return 0, fmt.Errorf("no insert data found")
+	}
+
+	failed := &database.BulkError{}
+	for i := range v.Len() {
+		if err := replace(v.Index(i).Interface()); err != nil {
+			failed.Elements = append(failed.Elements, &database.BulkElement{Index: i, Message: err.Error()})
+		}
+	}
+	if len(failed.Elements) > 0 {
+		return count, failed
 	}
 
 	return count, nil

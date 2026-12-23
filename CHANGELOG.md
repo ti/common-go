@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Replacements](#replacements-unreleased) | unreleased | 2026-12-23 |
 | [The mock writes like the servers](#the-mock-writes-like-the-servers-unreleased) | unreleased | 2026-12-23 |
 | [Alternatives in conditions](#alternatives-in-conditions-unreleased) | unreleased | 2026-12-23 |
 | [The mock compares like the servers](#the-mock-compares-like-the-servers-unreleased) | unreleased | 2026-12-23 |
@@ -25,6 +26,20 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Replacements (unreleased)
+
+### Fixed
+
+- **`Replace` on MongoDB replaces.** With one record it matched nothing and reported success, with a slice it panicked, and a failed write was reported as success. The record keeps its `project` now, and an index key that the record does not have is `InvalidArgument`.
+- **A record with an empty list can be replaced on PostgreSQL.** A nil slice for an array column was sent as `null`, which PostgreSQL refuses (`malformed array literal`), so `Repo.Replace`, `ReplaceOne` and `Replace` failed for every record without labels, tags or the like. It is an empty array now. An empty slice of structs in a `jsonb` column stays a list; it became an object, which could not be read back.
+- **The text of a `BulkError` of SQL**: `Error()` panicked, because only MongoDB sets `Err`. It says how many records failed and why the first did.
+
+### Changed
+
+- **`Replace` inserts nothing on the mock either**, as on SQL and MongoDB, and its count is that of an update on every backend: the records that were there. SQL counted every record it was given (R1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#9-replacements)).
+
+`dbtest` tests replacements on every backend (`Replace`).
 
 ## The mock writes like the servers (unreleased)
 
