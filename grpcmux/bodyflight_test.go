@@ -284,6 +284,75 @@ func TestBodyReceiveTimeout(t *testing.T) {
 	}
 }
 
+// The time to arrive is for a message, not for the stream: one that says
+// nothing for longer, in either direction, goes on after it.
+func TestReceiveTimeoutOfStreams(t *testing.T) {
+	one := BodyRoom{Bytes: large, PerCaller: large}
+	const timeout = 200 * time.Millisecond
+	s, g := flightServer(t, InFlightBodies{Receiving: one, Handling: &one, ReceiveTimeout: timeout.String()})
+
+	for name, client := range map[string]*http.Client{"HTTP/1.1": http.DefaultClient, "HTTP/2": h2cClient} {
+		ctx, stop := context.WithCancel(t.Context())
+		var body bytes.Buffer
+		writeEnvelope(&body, 0, holding(large))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+s.opts.httpAddr+streamWatchPath, &body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/connect+json")
+		first := make(chan error, 1)
+		go func() {
+			resp, err := client.Do(req)
+			if err != nil {
+				first <- err
+				return
+			}
+			defer func() { _ = resp.Body.Close() }()
+			var head [envelopeSize]byte
+			_, err = io.ReadFull(resp.Body, head[:])
+			if err == nil && head[0]&2 != 0 {
+				message, _ := io.ReadAll(resp.Body)
+				err = fmt.Errorf("the stream ended: %s", message)
+			}
+			first <- err
+		}()
+		<-g.entered
+		time.Sleep(3 * timeout)
+		select {
+		case g.open <- struct{}{}:
+			if err := <-first; err != nil {
+				t.Errorf("%s: a server stream that answers late: %v", name, err)
+			}
+		case err := <-first:
+			t.Errorf("%s: a server stream that answers late was cut: %v", name, err)
+		}
+		stop()
+	}
+
+	pr, pw := io.Pipe()
+	type result struct {
+		messages int
+		err      error
+	}
+	done := make(chan result, 1)
+	go func() {
+		n, err := streamCall(t.Context(), s, streamChatPath, "application/connect+json", pr)
+		done <- result{n, err}
+	}()
+	var body bytes.Buffer
+	writeEnvelope(&body, 0, jsonOf(large))
+	for range 3 {
+		if _, err := pw.Write(body.Bytes()); err != nil {
+			t.Fatalf("a client stream that pauses was cut: %v", err)
+		}
+		time.Sleep(2 * timeout)
+	}
+	_ = pw.Close()
+	if got := <-done; got.messages != 3 || got.err != nil {
+		t.Errorf("a client stream that pauses: %+v, want 3 messages", got)
+	}
+}
+
 // A packed body counts what it unpacks to.
 func TestPackedBodiesCountUnpacked(t *testing.T) {
 	one := BodyRoom{Bytes: large, PerCaller: large}

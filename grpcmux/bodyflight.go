@@ -303,8 +303,8 @@ func (c *bodyCall) arrive(size int64) error {
 // run.
 func (c *bodyCall) arrived(size int64) error {
 	if c.flight.receiveTimeout > 0 {
-		// The deadline is for the body. On HTTP/1.1 net/http reads on to
-		// notice when the client goes away, and would take it for that.
+		// The deadline is for this message. The next one of a stream may take
+		// as long to come as it likes.
 		_ = c.conn.SetReadDeadline(time.Time{})
 	}
 	var leave func()

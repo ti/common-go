@@ -140,6 +140,7 @@ func NewServer(opts ...Option) *Server {
 	}
 	s.mux = mux.NewServeMux(muxOpts...)
 	runtime.WithMiddlewares(handOverForm)(s.mux.ServeMux()) // before it has a route
+	runtime.WithMetadata(s.limitGenerated)(s.mux.ServeMux())
 	if o.reflection {
 		s.registerReflection()
 	}
