@@ -60,7 +60,7 @@ func (rt *restRoute) serveStream(w http.ResponseWriter, r *http.Request, params 
 					panic(rec)
 				}
 				log.Inject(ctx, map[string]any{"panic": fmt.Sprint(rec)})
-				done <- status.Errorf(codes.Internal, "%v", rec)
+				done <- s.opts.panicked(rec)
 			}
 		}()
 		info := &grpc.StreamServerInfo{FullMethod: rt.fullMethod, IsServerStream: true}

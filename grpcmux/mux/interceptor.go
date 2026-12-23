@@ -86,7 +86,7 @@ func defaultInterceptor(opts *options) func(http.Handler) http.Handler {
 			defer func() {
 				if opts.recovery {
 					if rec := recover(); rec != nil {
-						err := recoverRequest(logger, rec, logMethod)
+						err := opts.recoverRequest(logger, rec, logMethod)
 						opts.writeError(w, r, err)
 						return
 					}
@@ -398,14 +398,17 @@ func injectAuthInfo(ctx context.Context, logger log.Logger) context.Context {
 	return md.ToIncoming(ctx)
 }
 
-func recoverRequest(l log.Logger, rec any, method string) error {
+func (o *options) recoverRequest(l log.Logger, rec any, method string) error {
 	stack := stacktrace.Callers(4)
 	l.With(map[string]any{
 		"stack": stack,
 		"code":  int(codes.Internal),
 		"error": rec,
 	}).Info(method)
-	return status.Errorf(codes.Internal, "panic %s", rec)
+	if o.panicDetails {
+		return status.Errorf(codes.Internal, "panic %s", rec)
+	}
+	return status.Error(codes.Internal, "internal error")
 }
 
 func logRequest(l log.Logger, statusCode int, msg string) {

@@ -141,13 +141,21 @@ func buildInterceptors(o *options) interceptorChains {
 			if panicsTotal != nil {
 				panicsTotal.Inc()
 			}
-			log.Inject(ctx, map[string]any{"stack": stacktrace.Callers(5)})
-			return status.Errorf(codes.Internal, "%s", p)
+			log.Inject(ctx, map[string]any{"stack": stacktrace.Callers(5), "panic": fmt.Sprint(p)})
+			return o.panicked(p)
 		}
 		both(recovery.UnaryServerInterceptor(recovery.WithRecoveryHandlerContext(handler)),
 			recovery.StreamServerInterceptor(recovery.WithRecoveryHandlerContext(handler)))
 	}
 	return c
+}
+
+// panicked is the answer to a call whose handler panicked with p.
+func (o *options) panicked(p any) error {
+	if o.panicDetails {
+		return status.Error(codes.Internal, fmt.Sprint(p))
+	}
+	return status.Error(codes.Internal, "internal error")
 }
 
 // Prometheus collectors are process-wide: create and register them once, so

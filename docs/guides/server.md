@@ -64,7 +64,7 @@ Native gRPC requests run this unary/stream chain (outermost first):
 6. rate limiting (`WithRateLimit`: rules keyed by client IP run before step 1, rules keyed by subject here; see [rate-limiting.md](rate-limiting.md). The older `WithLimiter` runs here too), then server-side deadlines for unary calls (`WithTimeouts`);
 7. the drain hook (see [Graceful shutdown](#graceful-shutdown));
 8. your interceptors (`WithGRPCUnaryServerInterceptor`, `WithGRPCStreamServerInterceptors`);
-9. panic recovery (unless `PANIC_RECOVERY=false`).
+9. panic recovery (unless `PANIC_RECOVERY=false`): the caller gets `INTERNAL` with the message `internal error`. What the handler panicked with, and the stack, are fields of the log line (`panic`, `stack`): the value can be anything the handler knew. `WithPanicDetails()` / `panicDetails: true` puts it into the message too, for development.
 
 **The HTTP bridges run the same chain**: `RegisterConnectService`, `WithAutoHTTP` routes, `RegisterConnectStreams` and connect-go v2 handlers on `gs.ConnectServer()` all apply steps 2, 3, 4, 8 and 9, for unary calls **and for streams**: a stream called over Connect, gRPC-Web or gRPC on the HTTP port has every received message validated, is counted in the `grpc_server_*` metrics and passes your stream interceptors, which see a `grpc.ServerStream` with the incoming metadata, the peer and a working `SetHeader`/`SendHeader`/`SetTrailer`. What connect-go cannot offer is the gRPC transport itself: an interceptor that needs transport internals (the TLS `AuthInfo` of the gRPC port, `grpc.SetSendCompressor`) finds none. Auth, access logging and rate limiting are left to HTTP middleware there: the HTTP middleware already authenticates and logs every request, and HTTP traffic is rate-limited by `routerlimit.NewHandler(limiter)` in `WithHTTPMiddleWares` (pass the same `Limiter` as `WithLimiter`). Running the interceptor as well would count each Connect call twice under the same key. `WithRateLimit` needs none of that wiring: it installs its own middleware on the HTTP port and its own interceptors on the gRPC port. Opt out with `WithoutHTTPInterceptors()` (or `disableHTTPInterceptors: true`).
 
@@ -117,6 +117,7 @@ Requests the HTTP middleware rejects itself (an auth failure, a recovered panic)
 | `WithGRPCServerOption(opts...)` | | Extra `grpc.ServerOption`s (applied last) |
 | `WithAuthFunc`, `WithNoAuthMethods`, `WithNoAuthPrefixes` | | Auth and exemptions, see above |
 | `WithProtocolErrors()` | off | Middleware rejections in the client's RPC protocol, see [Errors](#errors) |
+| `WithPanicDetails()` | off | The value of a panic in the error its caller gets, see [Interceptors](#interceptors) |
 | `WithoutQueryAccessToken()`, `WithoutMethodOverride()` | both accepted | Ignore `?access_token=` / `X-HTTP-Method-Override` |
 | `WithReflection()` | off | gRPC server reflection, see [Reflection](#reflection) |
 | `WithDrainStreams(grace)` | off | End open streams when the server drains, see [Graceful shutdown](#graceful-shutdown) |

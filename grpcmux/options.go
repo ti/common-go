@@ -68,6 +68,7 @@ type options struct {
 	webSocket                    *WebSocketConfig
 	drainStreamsGrace            time.Duration
 	protocolErrors               bool
+	panicDetails                 bool
 	withoutQueryAccessToken      bool
 	withoutMethodOverride        bool
 	debugHandlers                *bool
@@ -261,6 +262,16 @@ func WithProtocolErrors() Option {
 	}
 }
 
+// WithPanicDetails puts what a handler panicked with into the message of the
+// INTERNAL error its caller gets, on every protocol. Without it the message is
+// "internal error" and the value is only in the log (fields "panic" and
+// "stack"): it can hold anything the handler knew. For development.
+func WithPanicDetails() Option {
+	return func(o *options) {
+		o.panicDetails = true
+	}
+}
+
 // WithoutQueryAccessToken stops the HTTP port from accepting a bearer token
 // in the URL (?access_token=...) when a request has no Authorization header.
 // See mux.WithoutQueryAccessToken.
@@ -365,6 +376,8 @@ type Config struct {
 	WebSocket *WebSocketConfig `yaml:"webSocket"`
 	// ProtocolErrors: see [WithProtocolErrors].
 	ProtocolErrors bool `yaml:"protocolErrors"`
+	// PanicDetails: see [WithPanicDetails].
+	PanicDetails bool `yaml:"panicDetails"`
 	// DisableQueryAccessToken: see [WithoutQueryAccessToken].
 	DisableQueryAccessToken bool `yaml:"disableQueryAccessToken"`
 	// DisableMethodOverride: see [WithoutMethodOverride].
@@ -435,6 +448,9 @@ func WithConfig(c *Config) Option {
 		}
 		if c.ProtocolErrors {
 			o.protocolErrors = true
+		}
+		if c.PanicDetails {
+			o.panicDetails = true
 		}
 		if c.DisableQueryAccessToken {
 			o.withoutQueryAccessToken = true
