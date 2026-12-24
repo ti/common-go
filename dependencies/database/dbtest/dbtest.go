@@ -98,6 +98,7 @@ func Run(t *testing.T, db database.Database, opts Options) {
 		{"Conditions", s.testConditions},
 		{"AnyOf", s.testAnyOf},
 		{"NoValue", s.testNoValue},
+		{"Updates", s.testUpdates},
 		{"Scope", s.testScope},
 		{"CompareAndSwap", s.testCompareAndSwap},
 		{"ConcurrentWriters", s.testConcurrentWriters},
@@ -395,6 +396,76 @@ func (s *suite) testNoValue(t *testing.T) {
 	}
 	if n, err := s.db.Delete(ctx, Table, database.C{{Key: "due_time", Value: noon, C: database.Lte}}); err != nil || n != 1 {
 		t.Errorf("Delete of what was due at noon removed %d, %v; want 1", n, err)
+	}
+}
+
+// testUpdates: an update sets the fields it is given, in whatever form, and
+// leaves the others. A value that a unique index refuses is not written.
+func (s *suite) testUpdates(t *testing.T) {
+	ctx := t.Context()
+	first := database.C{{Key: "id", Value: "i001"}}
+	type some struct {
+		Title  string   `json:"title,omitempty"`
+		Body   string   `json:"body,omitempty"`
+		Labels []string `json:"labels,omitempty"`
+		Rank   int64    `json:"rank,omitempty"`
+	}
+	for name, titled := range map[string]func(string) any{
+		"fields":        func(title string) any { return database.D{{Key: "title", Value: title}} },
+		"map":           func(title string) any { return map[string]any{"title": title} },
+		"struct":        func(title string) any { return &some{Title: title} }, // an empty field with omitempty is not given
+		"struct, whole": func(title string) any { i := s.item(1, "alice"); i.Title = title; return i },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s.reset(t)
+			s.seed(t, "alice", 3)
+			want := map[string]string{"i001": "one", "i002": "title 2", "i003": "title 3"}
+			if n, err := s.db.UpdateOne(ctx, Table, first, titled("one")); err != nil || n != 1 {
+				t.Fatalf("UpdateOne = %d, %v", n, err)
+			}
+			s.titled(t, want)
+			if name == "struct, whole" {
+				return // it names the id
+			}
+			many := database.C{{Key: "rank", Value: 2, C: database.Gte}}
+			if n, err := s.db.Update(ctx, Table, many, titled("many")); err != nil || n != 2 {
+				t.Fatalf("Update = %d, %v", n, err)
+			}
+			want["i002"], want["i003"] = "many", "many"
+			s.titled(t, want)
+		})
+	}
+
+	s.reset(t)
+	s.seed(t, "alice", 3)
+	taken := database.D{{Key: "id", Value: "i002"}, {Key: "title", Value: "taken"}}
+	_, err := s.db.UpdateOne(ctx, Table, first, taken)
+	wantCode(t, err, codes.AlreadyExists, "UpdateOne to an id that is taken")
+	_, err = s.db.Update(ctx, Table, first, taken)
+	wantCode(t, err, codes.AlreadyExists, "Update to an id that is taken")
+	other := s.item(2, "alice")
+	other.Title = "taken"
+	_, err = s.db.ReplaceOne(ctx, Table, first, other)
+	wantCode(t, err, codes.AlreadyExists, "ReplaceOne with an id that is taken")
+	s.titled(t, map[string]string{"i001": "title 1", "i002": "title 2", "i003": "title 3"})
+}
+
+// titled: these are the records, everything but the title as [suite.item] made it.
+func (s *suite) titled(t *testing.T, want map[string]string) {
+	t.Helper()
+	var rows []*Item
+	if err := s.db.Find(t.Context(), Table, database.C{{Key: "owner", Value: "alice"}}, []string{"id"}, 0, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != len(want) {
+		t.Errorf("records = %v, want %v", itemIDs(rows), want)
+	}
+	for _, r := range rows {
+		is := s.item(int(r.Rank), "alice")
+		if r.Title != want[r.ID] || r.ID != is.ID || r.Body != is.Body || !slices.Equal(r.Labels, is.Labels) || r.Etag != is.Etag ||
+			!r.CreateTime.Equal(is.CreateTime) {
+			t.Errorf("record = %+v, want it with the title %q and otherwise as it was: %+v", r, want[r.ID], is)
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [The mock writes like the servers](#the-mock-writes-like-the-servers-unreleased) | unreleased | 2026-12-23 |
 | [Alternatives in conditions](#alternatives-in-conditions-unreleased) | unreleased | 2026-12-23 |
 | [The mock compares like the servers](#the-mock-compares-like-the-servers-unreleased) | unreleased | 2026-12-23 |
 | [The value of a panic stays in the log](#the-value-of-a-panic-stays-in-the-log-unreleased) | unreleased | 2026-12-22 |
@@ -24,6 +25,16 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## The mock writes like the servers (unreleased)
+
+### Fixed
+
+- **An update on the mock with a struct no longer empties the fields it does not mean.** An empty field whose tag says `omitempty` was written as empty; PostgreSQL, MySQL, SQLite and MongoDB leave it as it is, and structs for partial updates are written for that. On an insert or a replacement such a field is not stored, as in a document of MongoDB: `Eq` with `""` or 0 does not find the record, `nil` does, and so do `Ne` and `Nin` with another value. Fields without the option are stored empty, as before. A field with the tag `json:"-"` is not stored; it was, and read back (M2 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#7-the-mock)).
+- **A unique index on the mock holds for `Update`, `UpdateOne`, `Replace` and `ReplaceOne`**, not only for inserts: `AlreadyExists`, and nothing is changed (M3).
+- **`Update` and `UpdateOne` on the mock take a `map[string]any`**, as the other backends do; they refused it (M4).
+
+`dbtest` tests updates on every backend (`Updates`). The guide says now what each engine stores of an empty field, and what the count of an update is that changes nothing: [docs/guides/database.md](docs/guides/database.md#conditions-and-portability).
 
 ## Alternatives in conditions (unreleased)
 

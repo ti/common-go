@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -60,74 +61,47 @@ func (m *Mock) InsertOne(ctx context.Context, tableName string, data any) error 
 	return err
 }
 
-// Update updates documents matching the condition
-func (m *Mock) Update(ctx context.Context, tableName string, condition database.C, doc any) (count int, err error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	table := m.getOrCreateTable(tableName)
-
-	// Convert doc to map
-	var updates map[string]any
-	switch v := doc.(type) {
-	case database.D:
-		updates = make(map[string]any)
-		for _, e := range v {
-			// Normalize key to snake_case
-			normalizedKey := normalizeKey(e.Key)
-			updates[normalizedKey] = e.Value
-		}
-	default:
-		updates, err = structToMap(doc)
-		if err != nil {
-			return 0, err
-		}
-	}
-
-	// Update matching rows
-	for i := range table.data {
-		if matchConditions(table.data[i], condition) {
-			maps.Copy(table.data[i], updates)
-			count++
-		}
-	}
-
-	return count, nil
+// Update sets the fields of doc on every record that matches: all of them, or
+// none when a unique index refuses one.
+func (m *Mock) Update(_ context.Context, tableName string, condition database.C, doc any) (count int, err error) {
+	return m.update(tableName, condition, doc, math.MaxInt)
 }
 
-// UpdateOne updates a single document matching the condition
-func (m *Mock) UpdateOne(ctx context.Context, tableName string, condition database.C, doc any) (count int, err error) {
+// UpdateOne sets the fields of doc on the first record that matches.
+func (m *Mock) UpdateOne(_ context.Context, tableName string, condition database.C, doc any) (count int, err error) {
+	return m.update(tableName, condition, doc, 1)
+}
+
+func (m *Mock) update(tableName string, condition database.C, doc any, limit int) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	table := m.getOrCreateTable(tableName)
+	set, err := setOf(doc)
+	if err != nil {
+		return 0, err
+	}
 
-	// Convert doc to map
-	var updates map[string]any
-	switch v := doc.(type) {
-	case database.D:
-		updates = make(map[string]any)
-		for _, e := range v {
-			// Normalize key to snake_case
-			normalizedKey := normalizeKey(e.Key)
-			updates[normalizedKey] = e.Value
+	count := 0
+	current := m.getOrCreateTable(tableName)
+	changed := &table{data: slices.Clone(current.data)}
+	for i, row := range changed.data {
+		if count == limit {
+			break
 		}
-	default:
-		updates, err = structToMap(doc)
-		if err != nil {
+		if !matchConditions(row, condition) {
+			continue
+		}
+		row = maps.Clone(row)
+		maps.Copy(row, set)
+		if err := m.checkUnique(tableName, changed, row, i); err != nil {
 			return 0, err
 		}
+		changed.data[i] = row
+		count++
 	}
+	current.data = changed.data
 
-	// Update first matching row
-	for i := range table.data {
-		if matchConditions(table.data[i], condition) {
-			maps.Copy(table.data[i], updates)
-			return 1, nil
-		}
-	}
-
-	return 0, nil
+	return count, nil
 }
 
 // Replace replaces documents by index keys (upsert semantics: replace if found, insert if not).
@@ -180,12 +154,18 @@ func (m *Mock) Replace(ctx context.Context, tableName string, indexKeys []string
 		replaced := false
 		for i := range table.data {
 			if matchConditions(table.data[i], cond) {
+				if err := m.checkUnique(tableName, table, newRow, i); err != nil {
+					return count, err
+				}
 				table.data[i] = newRow
 				replaced = true
 				break
 			}
 		}
 		if !replaced {
+			if err := m.checkUnique(tableName, table, newRow, -1); err != nil {
+				return count, err
+			}
 			table.data = append(table.data, newRow)
 		}
 		count++
@@ -209,6 +189,9 @@ func (m *Mock) ReplaceOne(ctx context.Context, tableName string, condition datab
 	// Replace first matching row
 	for i := range table.data {
 		if matchConditions(table.data[i], condition) {
+			if err := m.checkUnique(tableName, table, newRow, i); err != nil {
+				return 0, err
+			}
 			table.data[i] = newRow
 			return 1, nil
 		}
