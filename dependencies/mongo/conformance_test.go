@@ -67,6 +67,38 @@ func TestClosedClient(t *testing.T) {
 	}
 }
 
+// A record that has its _id is, written again, the same for MongoDB: it answers
+// that it modified none. The count of Replace is how many were there.
+func TestReplaceTheSame(t *testing.T) {
+	uri := os.Getenv("TEST_MONGODB_URI")
+	if uri == "" {
+		t.Skip("TEST_MONGODB_URI is not set")
+	}
+	ctx := t.Context()
+	db, err := database.New(ctx, uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(context.Background()) })
+	const table = "dbtest_replace_same"
+	type row struct {
+		ID string `json:"_id"`
+		N  int64  `json:"n"`
+	}
+	_, _ = db.Delete(ctx, table, nil)
+	a, b := &row{ID: "a", N: 1}, &row{ID: "b", N: 1}
+	if _, err := db.Insert(ctx, table, []*row{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := db.Replace(ctx, table, nil, a); err != nil || n != 1 {
+		t.Errorf("Replace one by the same = %d, %v; want 1", n, err)
+	}
+	if n, err := db.Replace(ctx, table, nil, []*row{a, {ID: "c"}, {ID: "b", N: 2}}); err != nil || n != 2 {
+		t.Errorf("Replace three: the same, one that is not there, another = %d, %v; want 2", n, err)
+	}
+	_, _ = db.Delete(ctx, table, nil)
+}
+
 // Two transactions writing the same document: MongoDB aborts the second one
 // with a write conflict, which must surface as database.IsConflict so that
 // callers can retry.

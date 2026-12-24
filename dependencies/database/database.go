@@ -21,9 +21,13 @@ type Database interface {
 	Update(ctx context.Context, table string, condition C, doc any) (count int, err error)
 	// UpdateOne the value of doc can be [database.D] or any other pointer, as for Update.
 	UpdateOne(ctx context.Context, table string, condition C, doc any) (count int, err error)
-	// Replace update data in bulk
+	// Replace writes each of docs, a pointer to a record or a slice of them, over the
+	// stored record with the same values in indexKeys, its empty fields too. A record
+	// that is not there is not inserted: ReplaceOne does that on MongoDB and the mock.
+	// count is how many were there, also when they were the same already.
 	Replace(ctx context.Context, table string, indexKeys []string, docs any) (count int, err error)
-	// ReplaceOne replace
+	// ReplaceOne writes data over the record that condition finds, its empty
+	// fields too. When there is none, MongoDB and the mock insert data.
 	ReplaceOne(ctx context.Context, table string, condition C, data any) (count int, err error)
 	// Delete with condition
 	Delete(ctx context.Context, table string, condition C) (count int, err error)
