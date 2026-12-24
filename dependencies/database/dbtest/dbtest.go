@@ -105,6 +105,7 @@ func Run(t *testing.T, db database.Database, opts Options) {
 		{"Conditions", s.testConditions},
 		{"AnyOf", s.testAnyOf},
 		{"NoValue", s.testNoValue},
+		{"Reads", s.testReads},
 		{"Updates", s.testUpdates},
 		{"Changes", s.testChanges},
 		{"ChangesOfNoValue", s.testChangesOfNoValue},

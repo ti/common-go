@@ -236,59 +236,6 @@ func setOf(doc any) (map[string]any, error) {
 	return set, nil
 }
 
-// mapToStruct converts a map to struct
-func mapToStruct(m map[string]any, dest any) error {
-	v := reflect.ValueOf(dest)
-	if v.Kind() != reflect.Pointer {
-		return fmt.Errorf("dest must be a pointer")
-	}
-
-	v = v.Elem()
-	if v.Kind() != reflect.Struct {
-		return fmt.Errorf("dest must be a struct pointer")
-	}
-
-	t := v.Type()
-
-	for i := range v.NumField() {
-		name, _, ok := columnOf(t.Field(i))
-		if !ok {
-			continue
-		}
-
-		if value, ok := m[name]; ok {
-			if fieldValue := v.Field(i); fieldValue.CanSet() {
-				read(fieldValue, reflect.ValueOf(value))
-			}
-		}
-	}
-
-	return nil
-}
-
-// read sets field to a value of a row, which an update may have written with
-// another type: an int for an int64, a value for a pointer, a list of those.
-func read(field, value reflect.Value) {
-	t := field.Type()
-	switch {
-	case !value.IsValid():
-		// A stored nil (NULL) reads back as the zero value.
-		field.SetZero()
-	case value.Type().AssignableTo(t):
-		field.Set(value)
-	case value.CanConvert(t):
-		field.Set(value.Convert(t))
-	case t.Kind() == reflect.Pointer && value.CanConvert(t.Elem()):
-		field.Set(reflect.New(t.Elem()))
-		field.Elem().Set(value.Convert(t.Elem()))
-	case t.Kind() == reflect.Slice && value.Kind() == reflect.Slice:
-		field.Set(reflect.MakeSlice(t, value.Len(), value.Len()))
-		for i := range value.Len() {
-			read(field.Index(i), value.Index(i))
-		}
-	}
-}
-
 // matchCondition checks if a row matches the given condition
 func matchCondition(row map[string]any, cond database.CE) bool {
 	if alternatives, ok := cond.Alternatives(); ok {
