@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Retries over HTTP](#retries-over-http-unreleased) | unreleased | 2026-12-23 |
 | [Changes in one step](#changes-in-one-step-unreleased) | unreleased | 2026-12-23 |
 | [When Redis does not answer](#when-redis-does-not-answer-unreleased) | unreleased | 2026-12-23 |
 | [A caller that has gone](#a-caller-that-has-gone-unreleased) | unreleased | 2026-12-23 |
@@ -31,6 +32,25 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Retries over HTTP (unreleased)
+
+### Added
+
+- **`dephttp.Retry(next, tries, backoff)`: the retries of `try=N` for an `http.Client` of your own.** It wraps any `http.RoundTripper` ([guide](docs/guides/http-client.md#retries-for-an-httpclient-of-your-own)).
+- **`Retry-After` is respected** in a 502, 503 or 504 that is retried. When it is longer than the context, the `timeout` or 30s, the answer is returned at once (V2 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#15-retries-over-http)).
+- `Download` is retried with `try=N`, like `Request`.
+
+### Fixed
+
+- **With `try=N`, a TLS handshake that fails, a proxy that cannot be reached and the timeout of a dialer are retried for every method.** Nothing was sent; only other dial errors counted as that (V1).
+- **A POST is no longer sent again when the target of its redirect cannot be reached.** The request before the redirect was handled (V1).
+- An answer that is dropped no longer holds up the retry when the rest of its body does not come.
+- With a cookie jar, each retry sends the cookies once.
+
+### Changed
+
+- **`try=N` is at most 10, and `backoff` at least 1ms** (V3).
 
 ## Changes in one step (unreleased)
 

@@ -8,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
-	"net"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -43,9 +41,7 @@ type HTTP struct {
 	path                  string
 	resolverHostPath      string
 	addr                  string
-	tryTimes              int
-	backoff               time.Duration
-	retryNonIdempotent    bool
+	retry                 retrier
 	tracing               bool
 	log                   bool
 	logBody               bool
@@ -70,7 +66,7 @@ func RegisterResolver(scheme string, resolver Resolver) {
 	resolvers[scheme] = resolver
 }
 
-// New http client with uri, exp: New(ctx, "http://demo.test.com?try=23324")
+// New http client with uri, exp: New(ctx, "http://demo.test.com?try=2")
 func New(ctx context.Context, uri string, opts ...Option) (client *HTTP, err error) {
 	o := evaluateOptions(opts)
 	var u *url.URL
@@ -91,8 +87,8 @@ func New(ctx context.Context, uri string, opts ...Option) (client *HTTP, err err
 // Init configures the client from the URI. Query parameters:
 //
 //	timeout=5s              per-request timeout (default 10s)
-//	try=N                   retry up to N times (see Request for which requests are retried)
-//	backoff=100ms           base retry backoff; doubles per attempt with jitter, capped at max(2s, backoff)
+//	try=N                   retry Request and Download up to N times, at most 10 (see Retry for what is repeated)
+//	backoff=100ms           base retry backoff, at least 1ms; doubles per attempt with jitter, capped at max(2s, backoff)
 //	retryNonIdempotent=true also retry POST/PATCH after the request may have reached the server
 //	proxy=http://host:port  send this client's requests through a proxy
 //	maxIdlePerHost=64       idle connections kept per host
@@ -116,12 +112,6 @@ func (h *HTTP) Init(ctx context.Context, u *url.URL) error {
 		h.log = true
 	}
 	h.proxy = query.Get("proxy")
-	h.tryTimes, _ = strconv.Atoi(query.Get("try"))
-	h.retryNonIdempotent = query.Get("retryNonIdempotent") == trueStr
-	h.backoff = 100 * time.Millisecond
-	if d, err := time.ParseDuration(query.Get("backoff")); err == nil && d > 0 {
-		h.backoff = d
-	}
 	h.bufSize, _ = strconv.Atoi(query.Get("bufSize"))
 	if h.bufSize == 0 {
 		h.bufSize = 96 * 1024
@@ -137,6 +127,13 @@ func (h *HTTP) Init(ctx context.Context, u *url.URL) error {
 	}
 	if err := h.initClient(query, timeout, proxyURL); err != nil {
 		return err
+	}
+	tries, _ := strconv.Atoi(query.Get("try"))
+	backoff, _ := time.ParseDuration(query.Get("backoff"))
+	h.retry = newRetrier(tries, backoff)
+	h.retry.nonIdempotent = query.Get("retryNonIdempotent") == trueStr
+	if h.client.Timeout > 0 { // a server does not make a call wait longer than its owner would
+		h.retry.maxRetryAfter = min(h.retry.maxRetryAfter, h.client.Timeout)
 	}
 
 	h.protoJSONMarshaller = &protojson.MarshalOptions{
@@ -348,21 +345,7 @@ func (h *HTTP) Request(ctx context.Context, method,
 		defer span.End()
 	}
 	var resp *http.Response
-	safeToRetry := h.retryNonIdempotent || isIdempotent(method) || header.Get("Idempotency-Key") != ""
-	for attempt := 0; ; attempt++ {
-		resp, err = h.request(ctx, method, httpRequestURL, header, reqBody)
-		tryTimes++
-		if attempt >= h.tryTimes || !shouldRetry(resp, err, safeToRetry) {
-			break
-		}
-		if resp != nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)) // let the connection be reused
-			_ = resp.Body.Close()
-		}
-		if waitErr := sleepCtx(ctx, retryDelay(h.backoff, attempt)); waitErr != nil {
-			return waitErr
-		}
-	}
+	resp, tryTimes, err = h.request(ctx, method, httpRequestURL, header, reqBody)
 	if err != nil {
 		return err
 	}
@@ -423,8 +406,11 @@ func (h *HTTP) Download(ctx context.Context, downloadURL string, writer io.Write
 		}
 		downloadURL = base + downloadURL
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
-	resp, errGet := h.clientFor(ctx).Do(req)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, _, errGet := h.retry.do(req, h.clientFor(ctx).Do)
 	if errGet != nil {
 		return 0, errGet
 	}
@@ -535,22 +521,20 @@ func (h *HTTP) onRequestClose(ctx context.Context,
 
 func (h *HTTP) request(ctx context.Context, method, uri string,
 	header http.Header, reqBody []byte,
-) (*http.Response, error) {
-	var request *http.Request
-	var err error
+) (resp *http.Response, attempts int, err error) {
+	var body io.Reader
 	if len(reqBody) > 0 {
-		request, err = http.NewRequestWithContext(ctx, method, uri, bytes.NewReader(reqBody))
-	} else {
-		request, err = http.NewRequestWithContext(ctx, method, uri, nil)
+		body = bytes.NewReader(reqBody)
+	}
+	request, err := http.NewRequestWithContext(ctx, method, uri, body)
+	if err != nil {
+		return nil, 0, err
 	}
 	if host := header.Get("host"); host != "" {
 		request.Host = host
 	}
-	if err != nil {
-		return nil, err
-	}
 	request.Header = header
-	return h.clientFor(ctx).Do(request)
+	return h.retry.do(request, h.clientFor(ctx).Do)
 }
 
 // Close releases idle connections of this client and its per-proxy clients.
@@ -561,61 +545,6 @@ func (h *HTTP) Close(_ context.Context) error {
 		return true
 	})
 	return nil
-}
-
-// isIdempotent reports whether a request with this method can be repeated
-// safely (RFC 9110 §9.2.2).
-func isIdempotent(method string) bool {
-	switch method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace,
-		http.MethodPut, http.MethodDelete:
-		return true
-	}
-	return false
-}
-
-// shouldRetry decides whether an attempt is worth repeating. Connection
-// failures before the request was sent (dial errors) are always retried;
-// other errors and 502/503/504 responses only when the request is safe to
-// repeat.
-func shouldRetry(resp *http.Response, err error, safeToRetry bool) bool {
-	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return false
-		}
-		if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "dial" {
-			return true
-		}
-		return safeToRetry
-	}
-	switch resp.StatusCode {
-	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return safeToRetry
-	}
-	return false
-}
-
-// retryDelay is exponential backoff with jitter: base·2^attempt, capped at
-// max(2s, base), randomized to the upper half so retries don't synchronize.
-func retryDelay(base time.Duration, attempt int) time.Duration {
-	limit := max(2*time.Second, base)
-	d := base << min(attempt, 16)
-	if d <= 0 || d > limit {
-		d = limit
-	}
-	half := d / 2
-	return half + rand.N(half+1)
-}
-
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 // Resolve return one of the addr
@@ -639,7 +568,8 @@ func (h *HTTP) SetTransport(transport http.RoundTripper) {
 	}
 }
 
-// Client the http client
+// Client the http client. It does not retry: wrap its Transport with Retry for
+// that, in a copy.
 func (h *HTTP) Client() *http.Client {
 	return h.client
 }
