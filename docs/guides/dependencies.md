@@ -82,7 +82,7 @@ Group names are matched case-insensitively; groups without configuration are ski
 
 Without `timeout` a command waits for as long as its context lives. The driver sends one that only reads again and again, and needs about 11 seconds to see that nothing comes on a connection. A handler whose context has no end hangs for as long as Redis is away.
 
-With `redis://...?timeout=3s` a command that has no answer after three seconds fails with `redis.ErrNoAnswer`. That goes for `Client()`, `Cmdable()`, `RateLimiter()` and the methods of `*redis.Redis`. An outage costs one such wait, not one for each command: when half of it is over, a `PING` finds out whether Redis answers at all, and while it does not, every other command fails at once. Redis is asked again and again, half a second apart, until it answers.
+With `redis://...?timeout=3s` a command that has no answer after three seconds fails with `redis.ErrNoAnswer`. That goes for `Client()`, `Cmdable()`, `RateLimiter()` and the methods of `*redis.Redis`. An outage costs one such wait, not one for each command: when 2/5 of it are over, a `PING` finds out whether Redis answers at all, and while it does not, every other command fails at once. Redis is asked again and again, half a second apart, until it answers.
 
 - The error says that nothing is known. It does not say that a key is missing, nor that a write was without effect.
 - It comes at once during an outage. A loop that asks Redis has to pause by itself.

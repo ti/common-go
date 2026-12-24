@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -139,9 +140,170 @@ func TestAnOutageCostsOneWait(t *testing.T) {
 				m.answers.Store(false)
 				everybodyWaits(tt.waits)
 				everybodyWaits(0)
+
+				m.answers.Store(true) // nobody asks any more when the test ends
+				time.Sleep(patience)
 			})
 		})
 	}
+}
+
+// joining is a server behind a driver that keeps a PING for longer than its context
+// lives, as one does that waits for a connection which another command is making.
+type joining struct {
+	*mute
+	keeps time.Duration
+}
+
+func (j joining) Do(ctx context.Context, cmd rueidis.Completed) rueidis.RedisResult {
+	if cmd.Commands()[0] != "PING" {
+		return j.mute.Do(ctx, cmd)
+	}
+	j.pings.Add(1)
+	time.Sleep(j.keeps)
+	if j.answers.Load() {
+		return j.says
+	}
+	return rueidis.NewErrorResult(context.DeadlineExceeded)
+}
+
+// The next command knows of the outage, also when the driver does not say in time
+// that the PING has no answer.
+func TestAnOutageCostsOneWaitWhateverTheDriverDoes(t *testing.T) {
+	m := newMute(t)
+	synctest.Test(t, func(t *testing.T) {
+		c := WithTimeout(joining{m, 2 * patience}, patience)
+		get := func() error { return c.Do(context.Background(), c.B().Get().Key("k").Build()).Error() }
+		began := time.Now()
+		for range 10 {
+			if err := get(); !errors.Is(err, ErrNoAnswer) {
+				t.Errorf("%v, want %v", err, ErrNoAnswer)
+			}
+		}
+		if took := time.Since(began); took != patience {
+			t.Errorf("ten commands waited %v, want %v", took, patience)
+		}
+		m.answers.Store(true)
+		time.Sleep(2 * patience)
+		if err := get(); err != nil {
+			t.Errorf("Redis answers again: %v", err)
+		}
+	})
+}
+
+// With the driver, and a server that accepts connections and says nothing from the
+// start: the driver makes one when the first command and the PING need it.
+func TestAnOutageAtTheStart(t *testing.T) {
+	t.Parallel()
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+		}
+	}()
+	var all sync.WaitGroup
+	for range 40 {
+		all.Go(func() {
+			driver, _ := rueidis.NewClient(rueidis.ClientOption{
+				InitAddress: []string{l.Addr().String()}, ForceSingleClient: true,
+				Dialer: net.Dialer{Timeout: patience}, ConnWriteTimeout: patience,
+			})
+			if driver == nil {
+				t.Error("no client")
+				return
+			}
+			defer driver.Close()
+			c := WithTimeout(driver, patience)
+			if err := c.Do(context.Background(), c.B().Get().Key("k").Build()).Error(); err == nil {
+				t.Error("an answer from a server that says nothing")
+			}
+			began := time.Now()
+			err := c.Do(context.Background(), c.B().Get().Key("k").Build()).Error()
+			if took := time.Since(began); took > patience/2 || !errors.Is(err, ErrNoAnswer) {
+				t.Errorf("the second command: %v after %v", err, took)
+			}
+		})
+	}
+	all.Wait()
+}
+
+// busy is a server that answers everything, a PING included, after a moment, but not
+// the commands for the key "slow".
+type busy struct{ *mute }
+
+func (b busy) Do(ctx context.Context, cmd rueidis.Completed) rueidis.RedisResult {
+	if slices.Contains(cmd.Commands(), "slow") {
+		<-ctx.Done()
+		return rueidis.NewErrorResult(ctx.Err())
+	}
+	time.Sleep(patience / 10)
+	return b.answer(ctx)
+}
+
+// Commands without an answer are no outage while Redis answers a PING, however many
+// they are and however they overlap.
+func TestSlowCommandsAreNoOutage(t *testing.T) {
+	m := newMute(t)
+	m.answers.Store(true)
+	synctest.Test(t, func(t *testing.T) {
+		c := WithTimeout(busy{m}, patience)
+		do := func(key string) error { return c.Do(t.Context(), c.B().Get().Key(key).Build()).Error() }
+		var all sync.WaitGroup
+		for i := range 200 {
+			all.Go(func() {
+				time.Sleep(time.Duration(i) * patience / 40)
+				if err := do("slow"); !errors.Is(err, ErrNoAnswer) {
+					t.Errorf("a slow command: %v, want %v", err, ErrNoAnswer)
+				}
+			})
+			all.Go(func() {
+				time.Sleep(time.Duration(i) * patience / 30)
+				if err := do("k"); err != nil {
+					t.Errorf("another command: %v", err)
+				}
+			})
+		}
+		all.Wait()
+	})
+}
+
+// However an outage and its end fall together with commands and questions, the client
+// asks Redis again soon after it is back.
+func TestNeverSilentForGood(t *testing.T) {
+	m := newMute(t)
+	synctest.Test(t, func(t *testing.T) {
+		keeps := patience * 2 / 3
+		c := WithTimeout(joining{m, keeps}, patience)
+		get := func() error { return c.Do(context.Background(), c.B().Get().Key("k").Build()).Error() }
+		for range 200 {
+			var all sync.WaitGroup
+			for range 20 {
+				all.Go(func() {
+					time.Sleep(rand.N(patience))
+					_ = get()
+				})
+			}
+			time.Sleep(rand.N(3 * patience))
+			m.answers.Store(true)
+			// The question that is under way, the pause and the next one.
+			time.Sleep(2*keeps + askAgain + time.Millisecond)
+			if err := get(); err != nil {
+				t.Fatalf("Redis has been back for %v: %v", 2*keeps+askAgain, err)
+			}
+			all.Wait()
+			m.answers.Store(false)
+		}
+		m.answers.Store(true)
+		time.Sleep(time.Minute)
+	})
 }
 
 // A caller that waits for less time than the client learns nothing about Redis, and
