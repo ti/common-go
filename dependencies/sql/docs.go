@@ -278,19 +278,38 @@ func fillElements(scheme string, e *database.E, ft reflect.Type, sv any) (skip b
 	return false
 }
 
+// marshal is the value of a column for a list, a map or a struct: JSON, and for
+// a list of scalars on PostgreSQL, whose column is an array there, its literal.
 func marshal(scheme string, val any) ([]byte, error) {
 	data, err := codecs.Marshal(val)
-	if err != nil {
-		return nil, err
+	if err != nil || scheme != schemePostgres {
+		return data, err
 	}
-	dataLen := len(data)
-	if scheme == schemePostgres && dataLen > 1 {
-		if data[0] == '[' && data[1] != '{' {
-			data[0] = '{'
-			data[dataLen-1] = '}'
-		}
+	t := reflect.TypeOf(val)
+	// Bytes, and a type that writes itself as a text, are no list in JSON.
+	if data[0] != '[' && (string(data) != "null" || isBytes(t)) {
+		return data, nil
 	}
+	if (t.Kind() != reflect.Slice && t.Kind() != reflect.Array) || isDocument(t.Elem()) || len(data) > 1 && data[1] == '{' {
+		return data, nil
+	}
+	if string(data) == "null" {
+		return []byte("{}"), nil
+	}
+	data[0], data[len(data)-1] = '{', '}'
 	return data, nil
+}
+
+func isBytes(t reflect.Type) bool {
+	return t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8
+}
+
+// isDocument reports whether a value of the type is an object in JSON.
+func isDocument(t reflect.Type) bool {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t.Kind() == reflect.Map || t.Kind() == reflect.Struct && t != timeType
 }
 
 func isEmptyValue(v reflect.Value) bool {

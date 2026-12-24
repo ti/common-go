@@ -12,6 +12,7 @@ package dbtest
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -99,6 +100,7 @@ func Run(t *testing.T, db database.Database, opts Options) {
 		{"AnyOf", s.testAnyOf},
 		{"NoValue", s.testNoValue},
 		{"Updates", s.testUpdates},
+		{"Replace", s.testReplace},
 		{"Scope", s.testScope},
 		{"CompareAndSwap", s.testCompareAndSwap},
 		{"ConcurrentWriters", s.testConcurrentWriters},
@@ -448,6 +450,55 @@ func (s *suite) testUpdates(t *testing.T) {
 	_, err = s.db.ReplaceOne(ctx, Table, first, other)
 	wantCode(t, err, codes.AlreadyExists, "ReplaceOne with an id that is taken")
 	s.titled(t, map[string]string{"i001": "title 1", "i002": "title 2", "i003": "title 3"})
+}
+
+// testReplace: a replacement writes the whole record, its empty fields too. In
+// bulk the index keys say which, and a record that is not there is not inserted.
+func (s *suite) testReplace(t *testing.T) {
+	ctx := t.Context()
+	s.seed(t, "alice", 4)
+	byID := []string{"id"}
+	bare := func(id, title string) *Item { return &Item{ID: id, Owner: "alice", Title: title, CreateTime: s.base} }
+	if n, err := s.db.Replace(ctx, Table, byID, bare("i001", "one")); err != nil || n != 1 {
+		t.Errorf("Replace one = %d, %v", n, err)
+	}
+	if n, err := s.db.Replace(ctx, Table, byID, []*Item{bare("i002", "two"), bare("i003", "three")}); err != nil || n != 2 {
+		t.Errorf("Replace two = %d, %v", n, err)
+	}
+	if n, err := s.db.Replace(ctx, Table, byID, bare("i009", "nine")); err != nil || n != 0 {
+		t.Errorf("Replace one that is not there = %d, %v; want 0", n, err)
+	}
+	if n, err := s.db.Replace(ctx, Table, byID, []*Item{bare("i009", "nine"), bare("i003", "3")}); err != nil || n != 1 {
+		t.Errorf("Replace two of which one is there = %d, %v; want 1", n, err)
+	}
+	if _, err := s.db.Replace(ctx, Table, []string{"nothing"}, bare("i001", "none")); err == nil {
+		t.Error("Replace by a field the record does not have: no error")
+	}
+	third := bare("i003", "3")
+	third.Rank = 3
+	n, err := s.db.Replace(ctx, Table, []string{"title"}, []*Item{bare("i002", "one"), third})
+	if failed, ok := errors.AsType[*database.BulkError](err); !ok || n != 1 || len(failed.Elements) != 1 ||
+		failed.Elements[0].Index != 0 || failed.Error() == "" {
+		t.Errorf("Replace, the first with an id that is taken = %d, %v; want 1, and the error of the first", n, err)
+	}
+	if err := s.items.Scope("alice").Replace(ctx, bare("i004", "four"), nil); err != nil {
+		t.Errorf("Replace of the repository: %v", err)
+	}
+
+	var rows []*Item
+	if err := s.db.Find(ctx, Table, database.C{{Key: "owner", Value: "alice"}}, []string{"id"}, 0, &rows); err != nil {
+		t.Fatal(err)
+	}
+	want := []*Item{bare("i001", "one"), bare("i002", "two"), third, bare("i004", "four")}
+	if len(rows) != len(want) {
+		t.Fatalf("records = %v", itemIDs(rows))
+	}
+	for i, r := range rows {
+		if r.ID != want[i].ID || r.Title != want[i].Title || r.Body != "" || len(r.Labels) != 0 || r.Rank != want[i].Rank || r.Etag != "" ||
+			!r.CreateTime.Equal(s.base) || r.DueTime != nil {
+			t.Errorf("record = %+v, want %+v", r, want[i])
+		}
+	}
 }
 
 // titled: these are the records, everything but the title as [suite.item] made it.

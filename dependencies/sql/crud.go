@@ -198,11 +198,7 @@ func (s *SQL) Replace(ctx context.Context, table string, indexKeys []string, doc
 	isSlice := data.Kind() == reflect.Slice
 	if !isSlice {
 		conds, doc := s.getFilterByIndexKeys(indexKeysMap, docs)
-		_, err = s.update(ctx, table, conds, doc, true)
-		if err != nil {
-			return 0, err
-		}
-		return 1, nil
+		return s.update(ctx, table, conds, doc, true)
 	}
 	errResp := &database.BulkError{}
 	dataLen := data.Len()
@@ -212,15 +208,14 @@ func (s *SQL) Replace(ctx context.Context, table string, indexKeys []string, doc
 	for i := range dataLen {
 		conds, doc := s.getFilterByIndexKeys(indexKeysMap, data.Index(i).Interface())
 		// TODO: performance optimization
-		_, err = s.update(ctx, table, conds, doc, true)
+		n, err := s.update(ctx, table, conds, doc, true)
 		if err != nil {
 			errResp.Elements = append(errResp.Elements, &database.BulkElement{
 				Index:   i,
 				Message: err.Error(),
 			})
-		} else {
-			count++
 		}
+		count += n
 	}
 	if len(errResp.Elements) > 0 {
 		return count, errResp

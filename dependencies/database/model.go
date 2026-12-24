@@ -109,7 +109,13 @@ type BulkError struct {
 
 // Error the implement for error
 func (e *BulkError) Error() string {
-	return e.Err.Error()
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	if len(e.Elements) == 0 {
+		return "bulk write failed"
+	}
+	return fmt.Sprintf("%d records failed, the first at index %d: %s", len(e.Elements), e.Elements[0].Index, e.Elements[0].Message)
 }
 
 // BulkElement bulk element for insert

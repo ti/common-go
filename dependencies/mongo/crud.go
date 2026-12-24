@@ -166,56 +166,60 @@ func (m *Mongo) ReplaceOne(ctx context.Context, table string, conds database.C, 
 // Replace update data in bulk
 func (m *Mongo) Replace(ctx context.Context, table string, indexKeys []string, docs any) (count int, err error) {
 	ctx = m.sessionContext(ctx)
-	data := reflect.ValueOf(docs)
-	isSlice := data.Kind() == reflect.Slice
 	col := m.Collection(table)
-	if !isSlice {
-		filter, doc := m.getFilterByIndexKeys(indexKeys, docs)
-		ret, errReplace := col.ReplaceOne(ctx, filter, doc)
-		if errReplace != nil {
+	if len(indexKeys) == 0 {
+		indexKeys = []string{"_id"}
+	}
+	data := reflect.ValueOf(docs)
+	if data.Kind() != reflect.Slice {
+		filter, doc, err := m.getFilterByIndexKeys(table, indexKeys, docs)
+		if err != nil {
+			return 0, err
+		}
+		ret, err := col.ReplaceOne(ctx, filter, doc)
+		if err != nil {
 			return 0, convertToStatusError(table, err)
 		}
 		return int(ret.ModifiedCount), nil
 	}
-	dataLen := data.Len()
-	if dataLen == 0 {
+	if data.Len() == 0 {
 		return 0, errors.New("no insert data found")
 	}
-	if len(indexKeys) == 0 {
-		indexKeys = []string{"_id"}
+	bulkModels := make([]mongo.WriteModel, data.Len())
+	for i := range bulkModels {
+		filter, doc, err := m.getFilterByIndexKeys(table, indexKeys, data.Index(i).Interface())
+		if err != nil {
+			return 0, err
+		}
+		bulkModels[i] = mongo.NewReplaceOneModel().SetFilter(filter).SetReplacement(doc)
 	}
-	bulkModels := make([]mongo.WriteModel, dataLen)
-	for i := range dataLen {
-		filter, doc := m.getFilterByIndexKeys(indexKeys, docs)
-		model := mongo.NewReplaceOneModel().SetFilter(filter).SetReplacement(doc)
-		bulkModels[i] = model
+	ret, err := col.BulkWrite(ctx, bulkModels, options.BulkWrite().SetOrdered(false))
+	if ret != nil {
+		count = int(ret.ModifiedCount)
 	}
-	_, err = col.BulkWrite(ctx, bulkModels, options.BulkWrite().SetOrdered(false))
 	if err != nil {
-		_, errResp := getBulkError(err)
-		return dataLen - len(errResp.Elements), errResp
+		if ok, errResp := getBulkError(err); ok {
+			return count, errResp
+		}
+		return count, convertToStatusError(table, err)
 	}
-	return dataLen, nil
+	return count, nil
 }
 
-func (m *Mongo) getFilterByIndexKeys(indexKeys []string, data any) (bson.D, bson.D) {
-	conds := make(database.C, len(indexKeys))
+// getFilterByIndexKeys is the document that data becomes, and the filter for the
+// one with the same values in the index keys.
+func (m *Mongo) getFilterByIndexKeys(table string, indexKeys []string, data any) (filter, doc bson.D, err error) {
 	hasAnonymous := reflect.ValueOf(data).Elem().Type().Field(0).Anonymous
-	doc := transformDocument(data, "", hasAnonymous)
-	docMap := make(map[string]bson.E)
-	for _, v := range doc {
-		docMap[v.Key] = v
-	}
-	for index, key := range indexKeys {
-		if docValue, ok := docMap[key]; ok {
-			conds[index] = database.CE{
-				Key:   key,
-				Value: docValue,
-			}
+	doc = transformDocument(data, m.project, hasAnonymous)
+	conds := make(database.C, len(indexKeys))
+	for i, key := range indexKeys {
+		at := slices.IndexFunc(doc, func(e bson.E) bool { return e.Key == key })
+		if at < 0 {
+			return nil, nil, status.Errorf(codes.InvalidArgument, "replace %s: the record has no %s", table, key)
 		}
+		conds[i] = database.CE{Key: key, Value: doc[at].Value}
 	}
-	filter := getCondition(m.project, conds)
-	return filter, doc
+	return getCondition(m.project, conds), doc, nil
 }
 
 func getBulkError(err error) (ok bool, errorBulk *database.BulkError) {
