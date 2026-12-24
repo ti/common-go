@@ -11,7 +11,7 @@ type responseWriter struct {
 	WithoutHTTPStatus bool
 	RequestID         string
 
-	status            int
+	end               answer
 	withoutHTTPStatus bool
 	written           bool
 }
@@ -33,7 +33,7 @@ func (l *responseWriter) Write(b []byte) (int, error) {
 
 // WriteHeader write header
 func (l *responseWriter) WriteHeader(s int) {
-	l.status = s
+	l.end = answerOf(l.R, s)
 	if !l.withoutHTTPStatus {
 		l.W.WriteHeader(s)
 	}

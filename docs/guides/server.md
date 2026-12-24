@@ -60,7 +60,7 @@ Native gRPC requests run this unary/stream chain (outermost first):
 2. authz policy (`WithAuthzPolicy`, a gRPC authorization policy JSON), with audit logging;
 3. validation: **protovalidate** (`buf.validate` rules) and generated `Validate()` methods from protoc-gen-validate; failures return `INVALID_ARGUMENT`. It runs after auth, so a caller without credentials gets `UNAUTHENTICATED` and does not learn whether its request was valid;
 4. Prometheus metrics (when metrics are enabled);
-5. access logging (`WithLoggingOptions`), with `trace_id`/`span_id` when tracing is on;
+5. access logging (`WithLoggingOptions`), with `trace_id`/`span_id` when tracing is on. A call whose caller no longer waits gets its end inside these two, so both have it ([below](#a-caller-that-has-gone));
 6. rate limiting (`WithRateLimit`: rules keyed by client IP run before step 1, rules keyed by subject here; see [rate-limiting.md](rate-limiting.md). The older `WithLimiter` runs here too), then server-side deadlines for unary calls (`WithTimeouts`);
 7. the drain hook (see [Graceful shutdown](#graceful-shutdown));
 8. your interceptors (`WithGRPCUnaryServerInterceptor`, `WithGRPCStreamServerInterceptors`);
@@ -88,6 +88,26 @@ Both lists apply together. `WithNoAuthMethods` adds to its list on every call; `
 On HTTP, `?access_token=` is accepted as a bearer token when there is no `Authorization` header (see above for turning that off).
 
 An auth failure is logged with the status the client received (`401` for `UNAUTHENTICATED`, `403` for `PERMISSION_DENIED`) plus `code` and `error`.
+
+## A caller that has gone
+
+A client that closes its page, gives up or loses its connection cancels the call: the context of the handler ends, and what the handler was doing fails. Handlers make different things of that: the error of the context, `INTERNAL` because a query failed, a 500 from a plain route, a 502 from a proxy. The server does not take it for a failure:
+
+| The caller | Code, also in `grpc_server_handled_total` | HTTP status | Log |
+|---|---|---|---|
+| has gone | `CANCELED` | 499 | INFO |
+| has set a deadline (`grpc-timeout`, `Connect-Timeout-Ms`) that is over | `DEADLINE_EXCEEDED` | 504 | WARN |
+
+This holds on both ports and for every protocol, whatever error the handler returned. The message of that error stays, in the answer and in the field `error` of the log (lines of Connect calls have none). A route of `gs.Handle` writes its own answer, so there only the log changes. A stream that has begun, or one over Connect or gRPC on the HTTP port, is logged with the status 200 that its answer began with; the metrics have the code. Over HTTP/1.1 the server sees that a client has gone only once the body of the request is read.
+
+It is not applied to:
+
+- a call that succeeded, and an answer that the client had before it left;
+- a refusal (`UNAUTHENTICATED`, `PERMISSION_DENIED`, `RESOURCE_EXHAUSTED`; 401, 403, 429): hanging up must not keep it out of the log;
+- a panic, which stays an ERROR;
+- a handler that returns `CANCELED` for a reason of its own while its caller waits (WARN on the HTTP port), and a deadline of the server (`WithTimeouts`; ERROR on the HTTP port).
+
+**A dependency that hangs until the callers give up is therefore no ERROR.** Give the calls a [deadline of the server](rate-limiting.md#server-side-deadlines) that is shorter than the patience of the callers, or alert on the rate of `grpc_server_handled_total{grpc_code="Canceled"}`. A call that the server cuts because `GRACEFUL_TIMEOUT` is over looks like one whose caller has gone; the shutdown then logs a warning.
 
 ## Errors
 

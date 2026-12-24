@@ -1,0 +1,567 @@
+package grpcmux
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	stdlog "log"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
+	"github.com/prometheus/client_golang/prometheus"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	pbhealth "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/status"
+
+	"github.com/ti/common-go/grpcmux/mux"
+)
+
+const (
+	thingActPath   = "/" + restTestService + "/Act"
+	thingWatchPath = "/" + restTestService + "/Watch"
+)
+
+// outlasted is a service whose calls last until their context ends. What they
+// return then is up to the test.
+type outlasted struct {
+	running chan struct{} // gets a value when a call has begun
+	end     func(ctx context.Context) error
+}
+
+func (o *outlasted) wait(ctx context.Context) error {
+	end := o.end // before the test goes on, and with it the next one
+	o.running <- struct{}{}
+	<-ctx.Done()
+	return end(ctx)
+}
+
+func (o *outlasted) unary(ctx context.Context, _ *pbhealth.HealthCheckRequest) (*pbhealth.HealthCheckResponse, error) {
+	if err := o.wait(ctx); err != nil {
+		return nil, err
+	}
+	return serving, nil
+}
+
+func (o *outlasted) watch(_ *pbhealth.HealthCheckRequest, ss grpc.ServerStream) error {
+	return o.wait(ss.Context())
+}
+
+func (o *outlasted) Check(ctx context.Context, _ *validatedRequest) (*pbhealth.HealthCheckResponse, error) {
+	return o.unary(ctx, nil)
+}
+
+func (o *outlasted) Mutate(ctx context.Context, _ *validatedRequest) (*pbhealth.HealthCheckResponse, error) {
+	return o.unary(ctx, nil)
+}
+
+// outlastedServer serves o in every way this library knows: a method over
+// gRPC, Connect, REST, WithAutoHTTP and generated gateway code, a stream over
+// gRPC, Connect (also WebSocket) and REST, a plain route, and a proxy.
+func outlastedServer(t *testing.T, o *outlasted, opts ...Option) *Server {
+	t.Helper()
+	s := newTestServer(t, append([]Option{WithREST(), WithAutoHTTP()}, opts...)...)
+	RegisterConnectService(s, &testServiceDesc, o)
+	s.RegisterService(&thingServiceDesc, o)
+	RegisterConnectStreams(s, &thingServiceDesc, o)
+	RegisterConnectStreams(s, &grpc.ServiceDesc{ServiceName: streamServiceName, Streams: []grpc.StreamDesc{{
+		StreamName: "Chat", ServerStreams: true, ClientStreams: true,
+		Handler: func(_ any, ss grpc.ServerStream) error {
+			if err := ss.RecvMsg(&validatedRequest{HealthCheckRequest: &pbhealth.HealthCheckRequest{}}); err != nil {
+				return err
+			}
+			return o.wait(ss.Context())
+		},
+	}}}, o)
+	s.HandleFunc(http.MethodPost, "/generated/act", func(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+		gw := s.ServeMux()
+		_, outbound := runtime.MarshalerForRequest(gw, r)
+		ctx, err := runtime.AnnotateIncomingContext(r.Context(), gw, r, thingActPath, runtime.WithHTTPPathPattern("/generated/act"))
+		_, _ = io.Copy(io.Discard, r.Body)
+		if err == nil {
+			_, err = o.unary(ctx, nil)
+		}
+		runtime.HTTPError(ctx, gw, outbound, w, r, err)
+	})
+	s.Handle("/plain/route", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := o.wait(r.Context()); err != nil {
+			http.Error(w, err.Error(), mux.CodeToHTTPStatus(status.Code(err)))
+		}
+	}))
+	s.Handle("/plain/answered", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "broken", http.StatusInternalServerError)
+		_ = http.NewResponseController(w).Flush()
+		_ = o.wait(r.Context())
+	}))
+	behind := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { _ = o.wait(r.Context()) }))
+	t.Cleanup(behind.Close)
+	target, _ := url.Parse(behind.URL)
+	s.Handle("/plain/proxy", &httputil.ReverseProxy{
+		Rewrite:  func(r *httputil.ProxyRequest) { r.SetURL(target) },
+		ErrorLog: stdlog.New(io.Discard, "", 0),
+	})
+	runTestServer(t, s)
+	return s
+}
+
+// away is a call that its caller gives up. action is what the log calls it.
+type away struct {
+	name, action string
+	call         func(t *testing.T, ctx context.Context, s *Server)
+	// service and method are the labels of its metrics; none without.
+	service, method string
+}
+
+func httpCall(method, path string) func(*testing.T, context.Context, *Server) {
+	if method == http.MethodGet {
+		return httpCallOf(method, path, "", "")
+	}
+	return httpCallOf(method, path, "application/json", "{}")
+}
+
+func httpCallOf(method, path, contentType, body string) func(*testing.T, context.Context, *Server) {
+	return func(_ *testing.T, ctx context.Context, s *Server) {
+		req, _ := http.NewRequestWithContext(ctx, method, "http://"+s.opts.httpAddr+path, strings.NewReader(body))
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
+	}
+}
+
+var (
+	awayOnGRPC = []away{
+		{"gRPC", thingActPath, func(t *testing.T, ctx context.Context, s *Server) {
+			_ = dial(t, s.opts.grpcAddr).Invoke(ctx, thingActPath, &pbhealth.HealthCheckRequest{}, &pbhealth.HealthCheckResponse{})
+		}, restTestService, "Act"},
+		{"gRPC stream", thingWatchPath, func(t *testing.T, ctx context.Context, s *Server) {
+			_, _ = streamProtocols[0].open(t, s, ctx, thingWatchPath, false, &pbhealth.HealthCheckRequest{}).Recv()
+		}, restTestService, "Watch"},
+	}
+	awayOnRPC = []away{
+		{"Connect", testCheckPath, httpCall(http.MethodPost, testCheckPath), testServiceName, "Check"},
+		{"REST", thingActPath, httpCall(http.MethodPost, "/rt/v1/things/a:act"), restTestService, "Act"},
+		{"REST stream", thingWatchPath, httpCall(http.MethodGet, "/rt/v1/things/a:watch"), restTestService, "Watch"},
+		{"auto HTTP", thingActPath, httpCall(http.MethodPost, thingActPath), restTestService, "Act"},
+		{"generated", "/generated/act", httpCall(http.MethodPost, "/generated/act"), "", ""},
+	}
+	awayOnRoutes = []away{
+		{"a route", "/plain/route", httpCall(http.MethodGet, "/plain/route"), "", ""},
+		{"a proxy", "/plain/proxy", httpCall(http.MethodGet, "/plain/proxy"), "", ""},
+	}
+)
+
+// giveUp makes the call, cancels it once it runs, and returns its log line.
+func giveUp(t *testing.T, s *Server, o *outlasted, a away) map[string]any {
+	t.Helper()
+	lines := captureLogs(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		a.call(t, ctx, s)
+	}()
+	isRunning(t, o)
+	cancel()
+	<-returned
+	return findLog(t, lines, a.action)
+}
+
+func isRunning(t *testing.T, o *outlasted) {
+	t.Helper()
+	select {
+	case <-o.running:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the call did not reach its handler")
+	}
+}
+
+// logged says what a log line says of the end of a call; -1 is a field that is
+// not there.
+func logged(l map[string]any) string {
+	field := func(name string) int {
+		if v, ok := l[name].(float64); ok {
+			return int(v)
+		}
+		return -1
+	}
+	return fmt.Sprintf("%v status=%d code=%d", l["level"], field("status"), field("code"))
+}
+
+// handled counts the calls of a method that have ended, by code.
+func handled(t *testing.T, service, method string) map[string]float64 {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]float64{}
+	for _, f := range families {
+		if f.GetName() != "grpc_server_handled_total" {
+			continue
+		}
+		for _, m := range f.GetMetric() {
+			labels := map[string]string{}
+			for _, l := range m.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			if labels["grpc_service"] == service && labels["grpc_method"] == method {
+				counts[labels["grpc_code"]] += m.GetCounter().GetValue()
+			}
+		}
+	}
+	return counts
+}
+
+func countedAsCanceled(t *testing.T, before, after map[string]float64) {
+	t.Helper()
+	for code := range before {
+		after[code] -= before[code]
+	}
+	maps.DeleteFunc(after, func(_ string, n float64) bool { return n == 0 })
+	if want := map[string]float64{"Canceled": 1}; !maps.Equal(after, want) {
+		t.Errorf("counted as %v, want %v", after, want)
+	}
+}
+
+// failures are what a handler makes of a context that has ended under it.
+var failures = map[string]func(context.Context) error{
+	"bare":         func(ctx context.Context) error { return ctx.Err() },
+	"wrapped":      func(ctx context.Context) error { return fmt.Errorf("find a thing: %w", ctx.Err()) },
+	"as text":      func(ctx context.Context) error { return errors.New("find a thing: " + ctx.Err().Error()) },
+	"internal":     func(context.Context) error { return status.Error(codes.Internal, "the store does not answer") },
+	"unavailable":  func(context.Context) error { return status.Error(codes.Unavailable, "the store does not answer") },
+	"not found":    func(context.Context) error { return status.Error(codes.NotFound, "no such thing") },
+	"own deadline": func(context.Context) error { return fmt.Errorf("find a thing: %w", context.DeadlineExceeded) },
+}
+
+// A call whose caller has gone is canceled, whatever its handler makes of that:
+// no line of the log above INFO, no failure in the metrics, and the status 499
+// on the HTTP port.
+func TestCallerHasGone(t *testing.T) {
+	o := &outlasted{running: make(chan struct{})}
+	s := outlastedServer(t, o, WithMetricsAddr(freeAddr(t)), WithConnectWebSocket(WebSocketConfig{}))
+	for _, group := range []struct {
+		calls []away
+		want  string
+	}{
+		{awayOnGRPC, "INFO status=-1 code=1"},
+		{awayOnRPC, "INFO status=499 code=1"},
+		{awayOnRoutes, "INFO status=499 code=-1"},
+	} {
+		for _, a := range group.calls {
+			want := group.want
+			if a.name == "Connect" {
+				want = "INFO status=499 code=-1" // its lines have no code
+			}
+			for name, end := range failures {
+				t.Run(a.name+", "+name, func(t *testing.T) {
+					o.end = end
+					before := handled(t, a.service, a.method)
+					if got := logged(giveUp(t, s, o, a)); got != want {
+						t.Errorf("logged as %s, want %s", got, want)
+					}
+					if a.service != "" {
+						countedAsCanceled(t, before, handled(t, a.service, a.method))
+					}
+				})
+			}
+		}
+	}
+
+	// The status of a stream over Connect is in its last message. The log has
+	// the one that the answer began with; the metrics know how it ended.
+	for _, a := range []away{
+		{"Connect stream", thingWatchPath, httpCallOf(http.MethodPost, thingWatchPath, "application/connect+json", "\x00\x00\x00\x00\x02{}"),
+			restTestService, "Watch"},
+		{"WebSocket", streamChatPath, webSocketCall, streamServiceName, "Chat"},
+	} {
+		for name, end := range failures {
+			t.Run(a.name+", "+name, func(t *testing.T) {
+				o.end = end
+				before := handled(t, a.service, a.method)
+				if got := logged(giveUp(t, s, o, a)); got != "INFO status=200 code=-1" && got != "INFO status=101 code=-1" {
+					t.Errorf("logged as %s, want INFO", got)
+				}
+				countedAsCanceled(t, before, handled(t, a.service, a.method))
+			})
+		}
+	}
+}
+
+// webSocketCall is a stream over WebSocket. Its connection is no longer the
+// server's, so only its handler sees that the client goes.
+func webSocketCall(_ *testing.T, ctx context.Context, s *Server) {
+	cli := connect.NewClient(connecthttp.NewTransport(http.DefaultClient, "http://"+s.opts.httpAddr, connecthttp.WithWebSocket()))
+	st, err := cli.CallClientStream(ctx, connect.Spec{Procedure: streamChatPath, StreamType: connect.StreamTypeBidi})
+	if err != nil {
+		return
+	}
+	_ = st.Send(&pbhealth.HealthCheckRequest{})
+	_ = st.Receive(&pbhealth.HealthCheckResponse{})
+	_ = st.Close()
+}
+
+// Without the interceptors of the gRPC port a call on the HTTP port ends in the
+// same way.
+func TestCallerHasGoneWithoutInterceptors(t *testing.T) {
+	o := &outlasted{running: make(chan struct{})}
+	s := outlastedServer(t, o, WithoutHTTPInterceptors())
+	for _, a := range awayOnRPC {
+		for name, end := range failures {
+			t.Run(a.name+", "+name, func(t *testing.T) {
+				o.end = end
+				if got := logged(giveUp(t, s, o, a)); !strings.HasPrefix(got, "INFO status=499 ") || strings.Contains(got, "code=13") {
+					t.Errorf("logged as %s, want INFO and 499", got)
+				}
+			})
+		}
+	}
+}
+
+// The middleware asks somebody else who the caller is. When the caller leaves
+// meanwhile, that is no failure either.
+func TestCallerHasGoneBeforeAuthentication(t *testing.T) {
+	o := &outlasted{running: make(chan struct{})}
+	s := outlastedServer(t, o, WithAuthFunc(func(ctx context.Context) (context.Context, error) { return ctx, o.wait(ctx) }))
+	for name, end := range failures {
+		t.Run(name, func(t *testing.T) {
+			o.end = end
+			if got, want := logged(giveUp(t, s, o, awayOnRoutes[0])), "INFO status=499 code=1"; got != want {
+				t.Errorf("logged as %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+// A deadline that the caller has set is its own: DeadlineExceeded, whatever the
+// handler makes of it, and a warning.
+func TestCallersDeadline(t *testing.T) {
+	o := &outlasted{running: make(chan struct{}, 1)}
+	s := outlastedServer(t, o)
+	const connectTimeout, grpcTimeout = "Connect-Timeout-Ms", "Grpc-Timeout"
+	for _, tt := range []struct {
+		name, method, path, action string
+		header                     map[string]string
+		want                       string
+	}{
+		{"Connect", http.MethodPost, testCheckPath, testCheckPath,
+			map[string]string{connectTimeout: "20"}, "WARN status=504 code=-1"},
+		{"REST", http.MethodPost, "/rt/v1/things/a:act", thingActPath,
+			map[string]string{grpcTimeout: "20m"}, "WARN status=504 code=4"},
+		{"REST stream", http.MethodGet, "/rt/v1/things/a:watch", thingWatchPath,
+			map[string]string{grpcTimeout: "20m"}, "WARN status=504 code=4"},
+		{"generated", http.MethodPost, "/generated/act", "/generated/act",
+			map[string]string{grpcTimeout: "20m"}, "WARN status=504 code=4"},
+	} {
+		for name, end := range failures {
+			t.Run(tt.name+", "+name, func(t *testing.T) {
+				o.end = end
+				lines := captureLogs(t)
+				body := "{}"
+				if tt.method == http.MethodGet {
+					body = ""
+				}
+				// The client has no deadline of its own: it reads the answer.
+				answer, _ := do(t, tt.method, "http://"+s.opts.httpAddr+tt.path, tt.header, body)
+				<-o.running
+				if got := logged(findLog(t, lines, tt.action)); got != tt.want || answer.StatusCode != http.StatusGatewayTimeout {
+					t.Errorf("logged as %s and answered with %d, want %s", got, answer.StatusCode, tt.want)
+				}
+			})
+		}
+	}
+
+	// On the gRPC port the transport resets a call at its deadline, so there is
+	// no answer to read.
+	for _, path := range []string{thingActPath, thingWatchPath} {
+		for name, end := range failures {
+			t.Run("gRPC "+path+", "+name, func(t *testing.T) {
+				o.end = end
+				lines := captureLogs(t)
+				emptyMessage := make([]byte, 5)
+				req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+s.opts.grpcAddr+path, bytes.NewReader(emptyMessage))
+				req.Header.Set("Content-Type", "application/grpc")
+				req.Header.Set("Te", "trailers")
+				req.Header.Set(grpcTimeout, "20m")
+				if resp, err := h2cClient.Do(req); err == nil {
+					_ = resp.Body.Close()
+				}
+				<-o.running
+				if got, want := logged(findLog(t, lines, path)), "WARN status=-1 code=4"; got != want {
+					t.Errorf("logged as %s, want %s", got, want)
+				}
+			})
+		}
+	}
+}
+
+// What a caller must not hide by hanging up keeps its code, its status and its
+// level: that it was refused, and that a handler panicked. Nor is a call that
+// succeeded canceled.
+func TestCallerHasGoneAfterTheFact(t *testing.T) {
+	refused := func(code codes.Code) func(context.Context) error {
+		return func(context.Context) error { return status.Error(code, "no") }
+	}
+	panics := func(context.Context) error { panic("boom") }
+	o := &outlasted{running: make(chan struct{})}
+	s, bare := outlastedServer(t, o), outlastedServer(t, o, WithoutHTTPInterceptors())
+	onRPC := awayOnRPC[:4] // the generated route ends in runtime.HTTPError in any case
+	for _, tt := range []struct {
+		name        string
+		end         func(context.Context) error
+		grpc, onRPC string // the lines on the gRPC port and of a call on the HTTP port
+		route       string // and of a plain route
+	}{
+		{"unauthenticated", refused(codes.Unauthenticated), "INFO status=-1 code=16", "WARN status=401 code=16", "WARN status=401 code=-1"},
+		{"forbidden", refused(codes.PermissionDenied), "INFO status=-1 code=7", "WARN status=403 code=7", "WARN status=403 code=-1"},
+		{"over its limit", refused(codes.ResourceExhausted), "INFO status=-1 code=8", "WARN status=429 code=8", "WARN status=429 code=-1"},
+		{"panic", panics, "ERROR status=-1 code=13", "ERROR status=500 code=13", ""},
+		{"success", func(context.Context) error { return nil }, "INFO status=-1 code=-1", "INFO status=200 code=-1", "INFO status=200 code=-1"},
+	} {
+		check := func(s *Server, a away, want string) {
+			t.Run(tt.name+", "+a.name, func(t *testing.T) {
+				if a.name == "Connect" { // its lines have no code
+					want = want[:strings.Index(want, "code=")] + "code=-1"
+				}
+				o.end = tt.end
+				if got := logged(giveUp(t, s, o, a)); got != want {
+					t.Errorf("logged as %s, want %s", got, want)
+				}
+			})
+		}
+		for _, a := range awayOnGRPC {
+			check(s, a, tt.grpc)
+		}
+		for _, a := range onRPC {
+			check(s, a, tt.onRPC)
+		}
+		if tt.route != "" {
+			check(s, awayOnRoutes[0], tt.route)
+			continue
+		}
+		// Without the interceptors these two catch a panic themselves.
+		for _, a := range onRPC {
+			if a.name == "Connect" || a.name == "REST stream" {
+				a.name += " without interceptors"
+				want := tt.onRPC
+				if a.action == testCheckPath {
+					want = "ERROR status=500 code=-1"
+				}
+				check(bare, a, want)
+			}
+		}
+	}
+}
+
+// An answer that the client has read is what it was, however soon the client
+// closes the connection after it.
+func TestCallerLeavesWithItsAnswer(t *testing.T) {
+	o := &outlasted{running: make(chan struct{}), end: failures["bare"]}
+	s := outlastedServer(t, o)
+	lines := captureLogs(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+s.opts.httpAddr+"/plain/answered", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	isRunning(t, o)
+	cancel()
+	if got, want := logged(findLog(t, lines, "/plain/answered")), "ERROR status=500 code=-1"; got != want {
+		t.Errorf("logged as %s, want %s", got, want)
+	}
+}
+
+// answering is a service that answers every call at once, with its error.
+type answering struct{ err error }
+
+func (a answering) unary(context.Context, *pbhealth.HealthCheckRequest) (*pbhealth.HealthCheckResponse, error) {
+	return nil, a.err
+}
+
+func (a answering) watch(*pbhealth.HealthCheckRequest, grpc.ServerStream) error { return a.err }
+
+// While the caller is there nothing is taken for its doing: not a handler that
+// gives a call up for a reason of its own, not the deadline of the server, and
+// not the end that a server which shuts down makes of a stream.
+func TestCallerIsStillThere(t *testing.T) {
+	line := func(t *testing.T, s *Server, a away) string {
+		lines := captureLogs(t)
+		a.call(t, t.Context(), s)
+		return logged(findLog(t, lines, a.action))
+	}
+	unary, stream := awayOnRPC[1], awayOnRPC[2]
+	check := func(name string, s *Server, a away, want string) {
+		t.Run(name+", "+a.name, func(t *testing.T) {
+			if got := line(t, s, a); got != want {
+				t.Errorf("logged as %s, want %s", got, want)
+			}
+		})
+	}
+
+	s := newTestServer(t, WithREST())
+	s.RegisterService(&thingServiceDesc, answering{status.Error(codes.Canceled, "another call took over")})
+	s.HandleFunc(http.MethodGet, "/own/context", func(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+		ctx, cancel := context.WithCancel(r.Context())
+		cancel()
+		_, outbound := runtime.MarshalerForRequest(s.ServeMux(), r)
+		runtime.HTTPError(ctx, s.ServeMux(), outbound, w, r, status.Error(codes.Internal, "broken"))
+	})
+	runTestServer(t, s)
+	check("a context that the handler has canceled", s,
+		away{name: "a route", action: "/own/context", call: httpCall(http.MethodGet, "/own/context")}, "ERROR status=500 code=13")
+	check("canceled by the handler", s, awayOnGRPC[0], "INFO status=-1 code=1")
+	check("canceled by the handler", s, unary, "WARN status=499 code=1")
+	check("canceled by the handler", s, stream, "WARN status=499 code=1")
+
+	o := &outlasted{running: make(chan struct{}, 1)}
+	s = outlastedServer(t, o, WithTimeouts(TimeoutConfig{Default: "20ms"}))
+	for name, want := range map[string][2]string{
+		"bare":     {"WARN status=-1 code=4", "ERROR status=504 code=4"},
+		"internal": {"ERROR status=-1 code=13", "ERROR status=500 code=13"},
+	} {
+		o.end = failures[name]
+		for i, a := range []away{awayOnGRPC[0], unary} {
+			check("deadline of the server, "+name, s, a, want[i])
+			<-o.running
+		}
+	}
+
+	for name, want := range map[string]string{
+		"bare": "ERROR status=503 code=14", "internal": "ERROR status=500 code=13",
+	} {
+		t.Run("drained, "+name, func(t *testing.T) {
+			o.end = failures[name]
+			s := outlastedServer(t, o, WithDrainStreams(0))
+			lines := captureLogs(t)
+			answered := make(chan struct{})
+			go func() {
+				defer close(answered)
+				stream.call(t, t.Context(), s)
+			}()
+			isRunning(t, o)
+			s.drain.cancelStreams(drainAll)
+			<-answered
+			if got := logged(findLog(t, lines, stream.action)); got != want {
+				t.Errorf("logged as %s, want %s", got, want)
+			}
+		})
+	}
+}

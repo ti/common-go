@@ -24,6 +24,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
+	"github.com/ti/common-go/grpcmux/internal/caller"
 	"github.com/ti/common-go/grpcmux/mux"
 )
 
@@ -398,9 +399,12 @@ func (rt *restRoute) serveUnary(w http.ResponseWriter, r *http.Request, params m
 	runtime.ForwardResponseMessage(ctx, gw, outbound, w, r, rt.responseBody(resp), gw.GetForwardResponseOptions()...)
 }
 
-// contextError turns an error without a gRPC status into the status of the
-// context's own error (DEADLINE_EXCEEDED, CANCELED), as the gRPC server does.
+// contextError returns the error a call ends with: the caller's doing when it no
+// longer waits (see package caller). Otherwise an error without a gRPC status
+// becomes the status of the context's own error (DEADLINE_EXCEEDED, CANCELED),
+// as the gRPC server does.
 func contextError(ctx context.Context, err error) error {
+	err = caller.Outcome(ctx, err)
 	if ctxErr := ctx.Err(); ctxErr != nil && status.Code(err) == codes.Unknown {
 		return status.FromContextError(ctxErr).Err()
 	}
