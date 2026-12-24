@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -580,41 +581,70 @@ func (m *Mongo) WithTransaction(_ context.Context, tx database.Transaction) data
 
 const fieldProject = "project"
 
+// getCondition is the filter for the conditions within a project. A document
+// names a field once: what a server makes of a second one with the same name is
+// not defined. Several conditions on one field are therefore one document of
+// operators, {a: {$gt: x, $lte: y}}, and what has no place in it goes into $and.
 func getCondition(projectID string, conds database.C) bson.D {
-	var cond bson.D
+	var (
+		filter bson.D
+		rest   bson.A
+	)
 	if projectID != "" {
-		cond = append(cond, bson.E{
-			Key:   fieldProject,
-			Value: projectID,
-		})
+		filter = append(filter, bson.E{Key: fieldProject, Value: projectID})
 	}
+	operators := map[string]bool{} // the fields of filter whose value is a document of operators
 	for _, v := range conds {
-		key := fixQueryKey(v.Key)
-		value := v.Value
-		switch v.C {
-		case database.In:
-			value = bson.D{{Key: "$in", Value: value}}
-		case database.Nin:
-			value = bson.D{{Key: "$nin", Value: value}}
-		case database.Ne:
-			value = bson.D{{Key: "$ne", Value: value}}
-		case database.Lt:
-			value = bson.D{{Key: "$lt", Value: value}}
-		case database.Lte:
-			value = bson.D{{Key: "$lte", Value: value}}
-		case database.Gt:
-			value = bson.D{{Key: "$gt", Value: value}}
-		case database.Gte:
-			value = bson.D{{Key: "$gte", Value: value}}
-		case database.Contains:
-			// Equality on an array field matches when any element equals the value.
+		e, operator := conditionElement(v)
+		i := slices.IndexFunc(filter, func(have bson.E) bool { return have.Key == e.Key })
+		switch {
+		case i < 0:
+			filter = append(filter, e)
+			operators[e.Key] = operator
+		case operator && operators[e.Key] && !slices.ContainsFunc(filter[i].Value.(bson.D),
+			func(have bson.E) bool { return have.Key == e.Value.(bson.D)[0].Key }):
+			filter[i].Value = append(filter[i].Value.(bson.D), e.Value.(bson.D)...)
+		default:
+			rest = append(rest, bson.D{e})
 		}
-		cond = append(cond, bson.E{
-			Key:   key,
-			Value: value,
-		})
 	}
-	return cond
+	if len(rest) > 0 {
+		filter = bson.D{{Key: "$and", Value: append(bson.A{filter}, rest...)}}
+	}
+	return filter
+}
+
+var conditionOperators = map[database.Condition]string{
+	database.Ne:  "$ne",
+	database.Lt:  "$lt",
+	database.Lte: "$lte",
+	database.Gt:  "$gt",
+	database.Gte: "$gte",
+	database.In:  "$in",
+	database.Nin: "$nin",
+}
+
+// conditionElement is one condition, and whether its value is a document with
+// an operator.
+func conditionElement(v database.CE) (e bson.E, operator bool) {
+	if alternatives, ok := v.Alternatives(); ok {
+		// $or needs an alternative; "in the empty set" is false for every document.
+		if len(alternatives) == 0 {
+			alternatives = []database.C{{{Key: "_id", Value: bson.A{}, C: database.In}}}
+		}
+		filters := make(bson.A, len(alternatives))
+		for i, alternative := range alternatives {
+			filters[i] = getCondition("", alternative)
+		}
+		return bson.E{Key: "$or", Value: filters}, false
+	}
+	key := fixQueryKey(v.Key)
+	if name, ok := conditionOperators[v.C]; ok {
+		return bson.E{Key: key, Value: bson.D{{Key: name, Value: v.Value}}}, true
+	}
+	// Eq; and Contains, because equality with an array field holds when any of
+	// its elements equals the value.
+	return bson.E{Key: key, Value: v.Value}, false
 }
 
 func convertDocs(src database.D) bson.D {

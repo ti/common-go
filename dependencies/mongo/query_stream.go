@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"reflect"
+	"slices"
 	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -59,7 +60,7 @@ func StreamQuery[T any](ctx context.Context, mgo *Mongo, table string,
 		if pageToken.PageLastValue == nil {
 			return out, nil
 		}
-		filter = append(filter, pageTokenToFilter(in.PageField, in.Ascending, &pageToken)...)
+		filter = getCondition(mgo.project, append(slices.Clone(in.Filters), afterPage(in.PageField, in.Ascending, &pageToken)))
 	}
 	cur, errFind := col.Find(ctx, filter, opts)
 	if errFind != nil {
@@ -174,36 +175,16 @@ func decodeData[T any](ctx context.Context, in *database.StreamQueryRequest,
 	return nil
 }
 
-func pageTokenToFilter(pageField string, ascending bool, pageToken *PageToken) (filter bson.D) {
+// afterPage is the condition for what comes after the last record of a page.
+func afterPage(pageField string, ascending bool, pageToken *PageToken) database.CE {
 	if pageField == "" {
 		pageField = docID
-	} else {
-		pageField = strings.ToLower(pageField)
 	}
-	if pageToken.PageLastValue != nil {
-		if ascending {
-			filter = append(filter, bson.E{
-				Key: pageField,
-				Value: bson.D{
-					bson.E{
-						Key:   "$gt",
-						Value: pageToken.PageLastValue,
-					},
-				},
-			})
-		} else {
-			filter = append(filter, bson.E{
-				Key: pageField,
-				Value: bson.D{
-					bson.E{
-						Key:   "$lt",
-						Value: pageToken.PageLastValue,
-					},
-				},
-			})
-		}
+	after := database.CE{Key: strings.ToLower(pageField), Value: pageToken.PageLastValue, C: database.Lt}
+	if ascending {
+		after.C = database.Gt
 	}
-	return
+	return after
 }
 
 // PageToken page turning token information

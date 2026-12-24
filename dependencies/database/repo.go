@@ -206,6 +206,14 @@ func (c *Collection[T]) checkFields(what string, names ...string) error {
 
 func (c *Collection[T]) checkFilter(filter C) error {
 	for _, ce := range filter {
+		if alternatives, ok := ce.Alternatives(); ok {
+			for _, alternative := range alternatives {
+				if err := c.checkFilter(alternative); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		if err := c.checkFields("filter", ce.Key); err != nil {
 			return err
 		}

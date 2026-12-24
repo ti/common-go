@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -250,6 +251,10 @@ func mapToStruct(m map[string]any, dest any) error {
 
 // matchCondition checks if a row matches the given condition
 func matchCondition(row map[string]any, cond database.CE) bool {
+	if alternatives, ok := cond.Alternatives(); ok {
+		return slices.ContainsFunc(alternatives, func(c database.C) bool { return matchConditions(row, c) })
+	}
+
 	// Normalize condition key to snake_case for matching
 	normalizedKey := normalizeKey(cond.Key)
 	value, ok := row[normalizedKey]
