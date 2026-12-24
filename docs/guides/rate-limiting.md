@@ -147,7 +147,7 @@ apis:
 
 `timeouts` (or `grpcmux.WithTimeouts(grpcmux.TimeoutConfig{...})`) gives **unary** calls a deadline on the server, on every protocol, so a client that sends none (or a very long one) cannot keep a handler running forever. The earlier of the client's deadline (`grpc-timeout`, `Connect-Timeout-Ms`) and the configured one applies. `match` follows the same rules as for rate limits; `0` or `none` lifts the default for the matched methods.
 
-A call that runs into the deadline has its context canceled and fails with `DEADLINE_EXCEEDED` (HTTP 504), provided the handler honors its context, as database and RPC clients do. **Streaming calls are never bounded**: a deadline would cut a healthy stream. Bound those in the handler or with the client's deadline, and see [server.md](server.md#long-lived-streams-and-the-drain) for ending them at shutdown.
+A call that runs into the deadline has its context canceled and fails with `DEADLINE_EXCEEDED` (HTTP 504), provided the handler honors its context, as database and RPC clients do. On the HTTP port that is an ERROR in the log; a deadline that the [caller](server.md#a-caller-that-has-gone) has set is a WARN. **Streaming calls are never bounded**: a deadline would cut a healthy stream. Bound those in the handler or with the client's deadline, and see [server.md](server.md#long-lived-streams-and-the-drain) for ending them at shutdown.
 
 ## The older limiter
 

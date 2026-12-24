@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/ti/common-go/grpcmux/internal/caller"
 	"github.com/ti/common-go/log"
 )
 
@@ -47,7 +48,7 @@ func httpErrorHandler(opts *options) runtime.ErrorHandlerFunc {
 	) {
 		w.Header().Del("Trailer")
 		w.Header().Del("Transfer-Encoding")
-		s := convertErrorToStatus(err)
+		s := convertErrorToStatus(caller.Outcome(r.Context(), err))
 		buf, errBytes := newErrorBytes(s, opts.errorMarshaler, opts.newErrorBody, opts.typedErrorDetails)
 		if errBytes != nil {
 			grpclog.Infof("Failed to marshal error message %q: %v", s, errBytes)

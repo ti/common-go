@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [A caller that has gone](#a-caller-that-has-gone-unreleased) | unreleased | 2026-12-23 |
 | [Closing a database](#closing-a-database-unreleased) | unreleased | 2026-12-23 |
 | [Connections in the PRE_STOP wait](#connections-in-the-pre_stop-wait-unreleased) | unreleased | 2026-12-23 |
 | [Replacements](#replacements-unreleased) | unreleased | 2026-12-23 |
@@ -28,6 +29,13 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## A caller that has gone (unreleased)
+
+### Fixed
+
+- **A call whose caller has gone is no longer logged as an ERROR.** A client that closes its page or gives up cancels the call, and the handler fails with whatever it makes of that: often `INTERNAL`, a 500, a 502 from a proxy. It ends as `CANCELED` now, on both ports and every protocol: INFO in the log, status 499 on the HTTP port, `Canceled` in the metrics, with the message of the handler's error (G1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#12-a-caller-that-has-gone)). Refusals and panics stay what they are.
+- **A deadline that the caller has set is `DEADLINE_EXCEEDED` and a WARN**, whatever the handler makes of it. On the HTTP port it was an ERROR, on the gRPC port mostly `CANCELED` (G2).
 
 ## Closing a database (unreleased)
 

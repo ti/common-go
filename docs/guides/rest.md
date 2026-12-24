@@ -105,7 +105,7 @@ $ curl localhost:8080/v1/users:export
 - An error **before the first message** (validation, not found, authentication, rate limit) is an ordinary error response: HTTP status and the error body above.
 - An error **after** it cannot change the status any more (200 is on the wire). The stream ends with a last line `{"error":{"code":10,"message":"...","details":[...]}}`, a `google.rpc.Status`. A client must read to the end and check the last line.
 - Response headers set with `SetHeader` before the first message are HTTP response headers.
-- When the client disconnects, the handler's context is canceled. The stream runs the stream interceptor chain, counts once for rate limiting (when it is opened), is never given a server-side deadline, and ends with an `UNAVAILABLE` error line when the server drains with `WithDrainStreams`.
+- When the client disconnects, the handler's context is canceled, and what the handler makes of that is [no failure](server.md#a-caller-that-has-gone). The stream runs the stream interceptor chain, counts once for rate limiting (when it is opened), is never given a server-side deadline, and ends with an `UNAVAILABLE` error line when the server drains with `WithDrainStreams`.
 
 For a browser, prefer Connect server streaming (typed messages, typed errors, [connectrpc.md](connectrpc.md)); the REST form is for `curl`, scripts and clients that only speak HTTP+JSON.
 
