@@ -71,12 +71,23 @@ Group names are matched case-insensitively; groups without configuration are ski
 | same | `sqlite` | `sqlite:///var/lib/app/app.db`, `sqlite:data/app.db`, `sqlite::memory:` | blank-import `dependencies/sql/sqlite` (pure Go driver); an embedded database in one file |
 | same, or `*mongo.Mongo` | `mongodb` | `mongodb://user:pass@host:27017/db?authSource=admin` | blank-import `dependencies/mongo`; the path (database) is required |
 | same | `mock` | `mock://local/db` | in-memory; blank-import `dependencies/database/mock` |
-| `*redis.Redis` | `redis`, `rediss` (TLS) | `redis://user:pass@h1:6379,h2:6379?db=0&client=app` | the database is `?db=N` or the path `/N` (0 without either; two different ones are an error), `master=` (Sentinel), `cache=true` (client-side cache), `shuffle=true` |
+| `*redis.Redis` | `redis`, `rediss` (TLS) | `redis://user:pass@h1:6379,h2:6379?db=0&client=app` | the database is `?db=N` or the path `/N` (0 without either; two different ones are an error), `master=` (Sentinel), `cache=true` (client-side cache), `shuffle=true`, `timeout=3s` ([how long an answer may take](#when-redis-does-not-answer)) |
 | `*broker.Broker` | `kafka` | `kafka://user:pass@b1:9092,b2:9092/default-topic?v=2.8.0&tls=true` | blank-import `dependencies/broker/kafka`; Kafka protocol version defaults to 2.0.0 |
 | `*mqlru.Lru` | `cache` or a broker scheme | `cache://memory?ttl=5m&capacity=10000` | in-process TTL cache; with a broker URI (`kafka://...?ttl=5m`) invalidations are shared across instances; `touch=false`, `mq=false` |
 | `*dephttp.HTTP` | `http`, `https`, custom resolvers | `http://host:8080/base?timeout=3s&try=2` | see [http-client.md](http-client.md) |
 | `*oidc.Provider` | `oidc` | `oidc://client:secret@account.example.com?groups=admin` | OIDC token validation and access rules; see [oidc.md](oidc.md) |
 | `pb.XxxClient` (+ `WithNewFns(pb.NewXxxClient)`) | `dns` and other gRPC resolvers | `dns://svc.ns.svc:8081?timeout=5s&try=3` | see [grpc-client.md](grpc-client.md) |
+
+### When Redis does not answer
+
+Without `timeout` a command waits for as long as its context lives. The driver sends one that only reads again and again, and needs about 11 seconds to see that nothing comes on a connection. A handler whose context has no end hangs for as long as Redis is away.
+
+With `redis://...?timeout=3s` a command that has no answer after three seconds fails with `redis.ErrNoAnswer`. That goes for `Client()`, `Cmdable()`, `RateLimiter()` and the methods of `*redis.Redis`. An outage costs one such wait, not one for each command: when half of it is over, a `PING` finds out whether Redis answers at all, and while it does not, every other command fails at once. Redis is asked again and again, half a second apart, until it answers.
+
+- The error says that nothing is known. It does not say that a key is missing, nor that a write was without effect.
+- It comes at once during an outage. A loop that asks Redis has to pause by itself.
+- A command that waits for news by itself has the time of its `BLOCK` on top (`XREAD`, `XREADGROUP`). For the others that wait (`BLPOP`), for a subscription, a stream of results and a dedicated client the context says how long. The locker has times of its own.
+- For a client that is made in another way there is `redis.WithTimeout(client, 3*time.Second)`.
 
 ## Options
 
