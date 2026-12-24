@@ -42,6 +42,7 @@ As a dependency field: `Users *dephttp.HTTP` with `users: http://users.svc:8080?
 | `metrics=false` | on | Prometheus `http_client_handled_total` and `http_client_handling_seconds` (labels: scheme, host, path without query, status) |
 | `emitUnpopulated=true` | off | Include zero values in proto request bodies |
 | `bufSize=N` | 96 KiB | `Download` buffer size |
+| `maxResponse=N` | no limit | The most bytes `Request` reads of an answer ([below](#large-answers)). Not a number, or negative: `New` fails |
 
 ## Retries
 
@@ -68,6 +69,21 @@ client := &http.Client{
 - `Timeout` of the `http.Client` spans all attempts and the waits between them; with `try=N` it is the time of one attempt. Leave room for a second one.
 - A request with a body is sent again only if it has a `GetBody`, which `http.NewRequest` sets for a `bytes.Reader`, a `bytes.Buffer` and a `strings.Reader`. Any other body can be read once: such a request is repeated only when it was not sent.
 - Use one of the two. A client with `try=N` on a transport with `Retry` multiplies the attempts.
+
+## Large answers
+
+`Request` keeps the whole answer in memory. `maxResponse=1048576` (or `dephttp.WithMaxResponse(1 << 20)`) sets the most bytes it reads. An answer with more is an error, its rest is not read, and the value for the answer stays as it was:
+
+```go
+err := users.Request(ctx, http.MethodGet, "/v1/users", nil, nil, &out)
+if errors.Is(err, dephttp.ErrResponseTooLarge) {
+	// ask for a smaller page, or use Download
+}
+```
+
+The bytes are counted after decompression. The limit holds for answers with an error status too: `status.Code(err)` is that status as well. Such an answer is not retried because of its size. `Download` streams and has no limit: give it a writer that ends where you want it to.
+
+Set it for every server that is not your own, a few times the largest answer you expect. While it is decoded an answer takes several times its size, and calls at the same time add up.
 
 ## Connection pooling and proxies
 
