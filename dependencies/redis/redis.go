@@ -80,10 +80,19 @@ func (r *Redis) Init(ctx context.Context, u *url.URL) error {
 			MinVersion: tls.VersionTLS12,
 		}
 	}
+	timeout, err := answerTimeout(query.Get("timeout"))
+	if err != nil {
+		return err
+	}
+	if timeout > 0 {
+		// The address may lead to another server by now, which only a new connection reaches.
+		opts.Dialer.Timeout, opts.ConnWriteTimeout = timeout/2, timeout
+	}
 	client, err := rueidis.NewClient(opts)
 	if err != nil {
 		return err
 	}
+	client = WithTimeout(client, timeout)
 	err = client.Do(ctx, client.B().Ping().Build()).Error()
 	if err != nil {
 		return errors.New("redis can not dial " + uri.Redact(u.String()) + " - " + err.Error())
@@ -106,7 +115,7 @@ func (r *Redis) Init(ctx context.Context, u *url.URL) error {
 
 // clientKeys are the query parameters of the client. The locker has no field
 // for them, and a parameter without a field is an error.
-var clientKeys = []string{"client", "shuffle", "master", "cache", "db"}
+var clientKeys = []string{"client", "shuffle", "master", "cache", "db", "timeout"}
 
 // lockerURI is u with only the parameters that are the locker's.
 func lockerURI(u *url.URL) *url.URL {
@@ -136,6 +145,18 @@ func selectDB(u *url.URL) (int, error) {
 		return 0, fmt.Errorf("redis: database %q is not a number from 0", value)
 	}
 	return db, nil
+}
+
+// answerTimeout is ?timeout=, how long an answer may take, and 0 without it.
+func answerTimeout(value string) (time.Duration, error) {
+	if value == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("redis: timeout %q is not a duration such as 3s", value)
+	}
+	return d, nil
 }
 
 // Close closes the client and its locker. A call that comes later fails with

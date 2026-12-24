@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [When Redis does not answer](#when-redis-does-not-answer-unreleased) | unreleased | 2026-12-23 |
 | [A caller that has gone](#a-caller-that-has-gone-unreleased) | unreleased | 2026-12-23 |
 | [Closing a database](#closing-a-database-unreleased) | unreleased | 2026-12-23 |
 | [Connections in the PRE_STOP wait](#connections-in-the-pre_stop-wait-unreleased) | unreleased | 2026-12-23 |
@@ -29,6 +30,12 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## When Redis does not answer (unreleased)
+
+### Added
+
+- **`timeout=3s` in the URI of a `*redis.Redis`** ends the wait for an answer with the new `redis.ErrNoAnswer`. A command waited for as long as its context lives, and for ever in one that has no end. An outage costs one wait, not one for each command: while Redis does not answer a `PING`, every other command fails at once. `redis.WithTimeout(client, d)` does the same for a client that is made in another way. Off until it is set (T1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#13-when-redis-does-not-answer), [guide](docs/guides/dependencies.md#when-redis-does-not-answer)).
 
 ## A caller that has gone (unreleased)
 

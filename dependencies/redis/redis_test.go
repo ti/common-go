@@ -62,7 +62,7 @@ func TestNewOnAServer(t *testing.T) {
 		t.Cleanup(func() { _ = r.Close(t.Context()) })
 		return r
 	}
-	first := open("?db=1&client=common-go-test&shuffle=true&cache=true&keyprefix=common-go-test")
+	first := open("?db=1&client=common-go-test&shuffle=true&cache=true&timeout=3s&keyprefix=common-go-test")
 	if err := first.Cmdable().Set(t.Context(), key, "1", time.Minute).Err(); err != nil {
 		t.Fatal(err)
 	}
