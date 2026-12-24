@@ -48,6 +48,7 @@ type HTTP struct {
 	hasResolver           bool
 	noMetrics             bool
 	bufSize               int
+	maxResponse           int64
 
 	// baseTransport is the client's own *http.Transport (before tracing
 	// wrapping), used to derive per-proxy transports. Nil when a custom
@@ -55,6 +56,11 @@ type HTTP struct {
 	baseTransport *http.Transport
 	proxyClients  sync.Map // proxy URL string -> *http.Client
 }
+
+// ErrResponseTooLarge is the error of Request for an answer with more bytes than
+// maxResponse allows. When the answer has an error status, status.Code finds that
+// as well.
+var ErrResponseTooLarge = errors.New("http response is too large")
 
 var resolvers = map[string]Resolver{}
 
@@ -75,7 +81,8 @@ func New(ctx context.Context, uri string, opts ...Option) (client *HTTP, err err
 		return nil, err
 	}
 	h := &HTTP{
-		client: o.client,
+		client:      o.client,
+		maxResponse: o.maxResponse,
 	}
 	err = h.Init(ctx, u)
 	if err != nil {
@@ -99,6 +106,8 @@ func New(ctx context.Context, uri string, opts ...Option) (client *HTTP, err err
 //	metrics=false           disable Prometheus client metrics
 //	emitUnpopulated=true    include zero values when sending proto messages
 //	bufSize=N               Download buffer size
+//	maxResponse=N           the most bytes Request reads of an answer, after decompression; more is
+//	                        ErrResponseTooLarge (default 0: no limit)
 //
 // A client supplied with WithHTTPClient is copied, never modified.
 func (h *HTTP) Init(ctx context.Context, u *url.URL) error {
@@ -115,6 +124,16 @@ func (h *HTTP) Init(ctx context.Context, u *url.URL) error {
 	h.bufSize, _ = strconv.Atoi(query.Get("bufSize"))
 	if h.bufSize == 0 {
 		h.bufSize = 96 * 1024
+	}
+	if v := query.Get("maxResponse"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return fmt.Errorf("maxResponse=%q is not a number of bytes", v)
+		}
+		h.maxResponse = n
+	}
+	if h.maxResponse < 0 {
+		return fmt.Errorf("maxResponse=%d is negative", h.maxResponse)
 	}
 	timeout, _ := time.ParseDuration(query.Get("timeout"))
 
@@ -353,7 +372,10 @@ func (h *HTTP) Request(ctx context.Context, method,
 		_ = resp.Body.Close()
 	}()
 	statusCode = resp.StatusCode
-	respBody, err = io.ReadAll(resp.Body)
+	respBody, err = h.readResponse(resp)
+	if errors.Is(err, ErrResponseTooLarge) {
+		return err
+	}
 	if respDataPtr != nil {
 		switch v := respDataPtr.(type) {
 		case *string:
@@ -378,6 +400,22 @@ func (h *HTTP) Request(ctx context.Context, method,
 		return nil
 	}
 	return status.Error(codes.Code(statusCode), "http status code is not 200")
+}
+
+// readResponse reads the body of an answer, up to maxResponse.
+func (h *HTTP) readResponse(resp *http.Response) ([]byte, error) {
+	if h.maxResponse <= 0 {
+		return io.ReadAll(resp.Body)
+	}
+	b, err := io.ReadAll(http.MaxBytesReader(nil, resp.Body, h.maxResponse))
+	if _, ok := errors.AsType[*http.MaxBytesError](err); !ok {
+		return b, err
+	}
+	err = fmt.Errorf("%w: more than %d bytes", ErrResponseTooLarge, h.maxResponse)
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		err = fmt.Errorf("%w: %w", err, status.Error(codes.Code(resp.StatusCode), "http status code is not 200"))
+	}
+	return b, err
 }
 
 func (h *HTTP) getRequestURI(ctx context.Context, header http.Header, path string) (string, error) {
