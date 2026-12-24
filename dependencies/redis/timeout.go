@@ -29,7 +29,7 @@ const askAgain = 500 * time.Millisecond
 // that only reads again and again, and needs about 11 seconds to see that nothing
 // comes on a connection.
 //
-// An outage costs one wait, not one for each command. When half of d is over, a PING
+// An outage costs one wait, not one for each command. When 2/5 of d are over, a PING
 // finds out whether Redis answers at all. If it does not, every other command fails
 // at once, until Redis answers: it is asked again and again, half a second apart.
 //
@@ -50,15 +50,24 @@ type timeoutClient struct {
 	rueidis.Client
 
 	timeout time.Duration
-	silent  atomic.Bool // Redis does not answer
-	asking  atomic.Bool // whether it does is being found out
+	// answerBy is there while it is being found out whether Redis answers: from this
+	// time on it does not. Nobody has to notice that it is over, since the driver can
+	// keep a PING for longer than its context lives: one that finds a connection being
+	// made waits for the end of that.
+	answerBy atomic.Pointer[time.Time]
+}
+
+// silent reports whether Redis was asked and has not answered in time.
+func (c *timeoutClient) silent() bool {
+	by := c.answerBy.Load()
+	return by != nil && !time.Now().Before(*by)
 }
 
 var noAnswer = rueidis.NewErrorResult(ErrNoAnswer)
 
 // Do implements rueidis.CoreClient.
 func (c *timeoutClient) Do(ctx context.Context, cmd rueidis.Completed) rueidis.RedisResult {
-	if c.silent.Load() {
+	if c.silent() {
 		return noAnswer
 	}
 	ctx, done := c.wait(ctx, cmd)
@@ -68,7 +77,7 @@ func (c *timeoutClient) Do(ctx context.Context, cmd rueidis.Completed) rueidis.R
 
 // DoMulti implements rueidis.CoreClient.
 func (c *timeoutClient) DoMulti(ctx context.Context, cmds ...rueidis.Completed) []rueidis.RedisResult {
-	if c.silent.Load() {
+	if c.silent() {
 		return slices.Repeat([]rueidis.RedisResult{noAnswer}, len(cmds))
 	}
 	ctx, done := c.wait(ctx, cmds...)
@@ -78,7 +87,7 @@ func (c *timeoutClient) DoMulti(ctx context.Context, cmds ...rueidis.Completed) 
 
 // DoCache implements rueidis.Client.
 func (c *timeoutClient) DoCache(ctx context.Context, cmd rueidis.Cacheable, ttl time.Duration) rueidis.RedisResult {
-	if c.silent.Load() {
+	if c.silent() {
 		return noAnswer
 	}
 	ctx, done := c.wait(ctx)
@@ -88,7 +97,7 @@ func (c *timeoutClient) DoCache(ctx context.Context, cmd rueidis.Cacheable, ttl 
 
 // DoMultiCache implements rueidis.Client.
 func (c *timeoutClient) DoMultiCache(ctx context.Context, cmds ...rueidis.CacheableTTL) []rueidis.RedisResult {
-	if c.silent.Load() {
+	if c.silent() {
 		return slices.Repeat([]rueidis.RedisResult{noAnswer}, len(cmds))
 	}
 	ctx, done := c.wait(ctx)
@@ -110,8 +119,10 @@ func (c *timeoutClient) wait(ctx context.Context, cmds ...rueidis.Completed) (co
 		}
 	}
 	ctx, cancel := context.WithTimeoutCause(ctx, d, ErrNoAnswer)
-	overdue := time.AfterFunc(d-c.timeout/2, func() {
-		if c.asking.CompareAndSwap(false, true) {
+	// The answer to the PING has as long again. So the next command of this caller
+	// knows, with a fifth of the timeout to spare.
+	overdue := time.AfterFunc(d-c.timeout*3/5, func() {
+		if c.answerBy.CompareAndSwap(nil, new(time.Now().Add(c.timeout*2/5))) {
 			c.ask()
 		}
 	})
@@ -144,18 +155,17 @@ func inTime(ctx context.Context, results ...rueidis.RedisResult) []rueidis.Redis
 
 // ask finds out whether Redis answers, and asks again until it does.
 func (c *timeoutClient) ask() {
-	// Over before the wait that is overdue: the next command of that caller is to know.
 	ctx, cancel := context.WithTimeout(context.Background(), c.timeout*2/5)
 	defer cancel()
 	err := c.Client.Do(ctx, c.Client.B().Ping().Build()).Error()
 	if _, answered := rueidis.IsRedisErr(err); err == nil || answered || errors.Is(err, rueidis.ErrClosing) {
-		if c.silent.Swap(false) {
+		if c.silent() {
 			log.Action("redis").Info("redis answers again")
 		}
-		c.asking.Store(false)
+		c.answerBy.Store(nil)
 		return
 	}
-	if !c.silent.Swap(true) {
+	if by := c.answerBy.Swap(&time.Time{}); !by.IsZero() { // the first PING; the time is over
 		log.Action("redis").Warn("redis does not answer, commands fail at once until it does: %v", err)
 	}
 	time.AfterFunc(askAgain, c.ask)
