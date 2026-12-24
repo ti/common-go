@@ -220,7 +220,8 @@ func fetchDiscovery(ctx context.Context, client *http.Client, issuer string) (Di
 	return discovery, nil
 }
 
-// getJSON GETs url and decodes a 2xx JSON body into v; other statuses wrap
+// getJSON GETs url and decodes a 2xx JSON body of at most maxResponse bytes into
+// v; other statuses wrap
 // statusErr with the status text.
 func getJSON(ctx context.Context, client *http.Client, url string, statusErr error, v any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -240,7 +241,10 @@ func getJSON(ctx context.Context, client *http.Client, url string, statusErr err
 		return fmt.Errorf("%w: %s", statusErr, resp.Status)
 	}
 
-	err = json.NewDecoder(resp.Body).Decode(v)
+	err = json.NewDecoder(http.MaxBytesReader(nil, resp.Body, maxResponse)).Decode(v)
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return fmt.Errorf("decode %s: the answer has more than %d bytes", url, maxResponse)
+	}
 	if err != nil {
 		return fmt.Errorf("decode %s: %w", url, err)
 	}

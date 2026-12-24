@@ -12,7 +12,9 @@ import (
 	"strings"
 )
 
-const maxTokenResponse = 1 << 20
+// maxResponse is the most bytes that are read of an answer of the issuer: a
+// token, the discovery document, the JWKS.
+const maxResponse = 1 << 20
 
 var (
 	// ErrNoEndSession is returned by LogoutURL when the issuer advertises no
@@ -201,7 +203,7 @@ func (p *Provider) Exchange(ctx context.Context, grant Grant) (*Token, error) {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenResponse))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
 	if err != nil {
 		return nil, fmt.Errorf("read token response: %w", err)
 	}
