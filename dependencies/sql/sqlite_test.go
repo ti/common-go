@@ -272,6 +272,34 @@ func TestSQLiteJSON(t *testing.T) {
 	}
 }
 
+// A text column that may not be NULL has the empty text where there is no list.
+// It reads as none, and to a change it is an empty one.
+func TestSQLiteChangesOfEmptyText(t *testing.T) {
+	type tagged struct {
+		ID   string   `json:"id"`
+		Tags []string `json:"tags"`
+	}
+	db := openSQLite(t, "sqlite::memory:",
+		"CREATE TABLE tagged (id text NOT NULL PRIMARY KEY, tags text NOT NULL DEFAULT '')", "INSERT INTO tagged (id) VALUES ('1')")
+	for _, step := range []struct {
+		change database.Change
+		want   []string
+	}{
+		{database.Pull("a"), nil},
+		{database.AddToSet("a"), []string{"a"}},
+		{database.AddToSet("b"), []string{"a", "b"}},
+	} {
+		var got tagged
+		cond := database.C{{Key: "id", Value: "1"}}
+		if _, err := db.UpdateOne(t.Context(), "tagged", cond, database.D{{Key: "tags", Value: step.change}}); err != nil {
+			t.Fatalf("%v: %v", step.change, err)
+		}
+		if err := db.FindOne(t.Context(), "tagged", cond, &got); err != nil || !slices.Equal(got.Tags, step.want) {
+			t.Errorf("after %v: %q, %v; want %q", step.change, got.Tags, err, step.want)
+		}
+	}
+}
+
 func TestSQLiteErrors(t *testing.T) {
 	ctx := t.Context()
 	db := openSQLite(t, "sqlite::memory:", sqliteKVTable,

@@ -150,8 +150,3 @@ func (m *Mongo) Close(ctx context.Context) error {
 	}
 	return nil
 }
-
-var (
-	databaseDocType = reflect.TypeFor[database.D]()
-	databaseMapType = reflect.TypeFor[map[string]any]()
-)

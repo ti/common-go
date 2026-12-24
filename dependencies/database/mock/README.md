@@ -9,6 +9,7 @@ Mock Database is an in-memory database implementation for testing and developmen
 - Supports all CRUD operations
 - Supports conditional queries (Eq, Ne, Gt, Gte, Lt, Lte, In, Nin, Contains) and alternatives (AnyOf)
 - Supports sorting and limits
+- Supports changes in one step (AddToSet, Pull, Inc)
 - Supports counter operations
 - Supports transactions (simulated)
 - Thread-safe
@@ -463,7 +464,7 @@ The mock passes the same conformance suite (`dependencies/database/dbtest`) as P
 - `Find` fills `*[]T` and `*[]*T`.
 - `Eq`/`Ne`/`In` compare times as instants and numbers by value; `Lt`/`Lte`/`Gt`/`Gte` and sorting work for strings, numbers, bools and times (`time.Time`, `*timestamppb.Timestamp`), a pointer stands for what it points to; a NULL is in no range and sorts first; `Contains` matches an element of a slice field.
 - What is stored is what MongoDB stores: an empty field whose tag says `omitempty` is not in the record (it is a NULL), and an update with a struct leaves it as it is; an empty field without the option is stored empty. A field with the tag `json:"-"` is not stored.
-- `Update` and `UpdateOne` take a `database.D`, a `map[string]any` or a struct.
+- `Update` and `UpdateOne` take a `database.D`, a `map[string]any` or a struct, and in the first two `database.AddToSet`, `Pull` and `Inc` for a whole field. A change that does not fit the stored value is `InvalidArgument`.
 - `database.EnsureIndexes(ctx, db, table, database.Index{Fields: ..., Unique: true})` makes inserts, updates and replacements that would give two records the same value fail with `AlreadyExists`. Without it the mock has no unique constraints.
 - `FindAfter` / `Repo.List` keyset paging.
 - `Rollback` restores the state at `StartTransaction` (one transaction at a time; concurrent transactions are not isolated).

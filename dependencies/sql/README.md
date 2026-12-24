@@ -163,6 +163,8 @@ err := db.(*sql.SQL).Migrate(ctx, migrations, migrate.WithDir("migrations"))
 
 Times are written with microseconds in the `loc` zone (PostgreSQL also gets the UTC offset); set `loc=UTC`. SQLite always stores UTC. `database.Contains` is `? = ANY(col)` on PostgreSQL, `? MEMBER OF(col)` on MySQL 8.0.17+ and `EXISTS (SELECT 1 FROM json_each(col) WHERE value = ?)` on SQLite.
 
+`database.AddToSet` and `database.Pull` change a list in the `UPDATE` itself: with `array_append` and `array_remove` on PostgreSQL, with JSON functions on MySQL and SQLite. With `compact` they are refused, because these functions are not tested on MariaDB. `database.Inc` is `COALESCE(col, 0) + ?`.
+
 ## Queries
 
 Everything else is the shared interface ([docs/guides/database.md](../../docs/guides/database.md)): `Insert`/`InsertOne` (a slice becomes one multi-row INSERT), `Find`/`FindOne`/`FindRows`, `Update`/`UpdateOne` with `database.D`, `Replace`, `Delete`, `Count`, `Exist`, counters, transactions, and `query.PageQuery` / `query.StreamQuery` for paging.
