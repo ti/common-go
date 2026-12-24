@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Changes in one step](#changes-in-one-step-unreleased) | unreleased | 2026-12-23 |
 | [When Redis does not answer](#when-redis-does-not-answer-unreleased) | unreleased | 2026-12-23 |
 | [A caller that has gone](#a-caller-that-has-gone-unreleased) | unreleased | 2026-12-23 |
 | [Closing a database](#closing-a-database-unreleased) | unreleased | 2026-12-23 |
@@ -30,6 +31,23 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Changes in one step (unreleased)
+
+### Added
+
+- **`database.AddToSet`, `database.Pull` and `database.Inc`: the server changes one member of a list, or a number.** They are values for `Update`, `UpdateOne` and `Repo.Patch` on every backend. Two replicas that each read a record, changed its list and wrote the list back lost one of the changes; these are part of the one statement of the update, so both are kept, also where the field has no value yet. The guide is [docs/guides/database.md](docs/guides/database.md#changes-in-one-step), and U1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#14-changes-in-one-step) says what to look for. With the option `compact` (MariaDB) the two for lists are refused.
+
+### Fixed
+
+- **A text in a list is stored as it is on PostgreSQL.** One with `&`, `<`, `>`, a line break or a tab was stored damaged (`R&D` as `Ru0026D`), and `Contains` did not find it. What is stored stays so until it is written again (U2).
+- **The mock reads what an update has written with another type of number**: an `[]int` for an `[]int64`, a `1.5` for a `*float64`. The field read as empty.
+
+### Changed
+
+- **An update on SQL with a value that cannot be written fails**, and writes nothing. The field was left out, and the others were written (U3).
+
+`dbtest` tests it on every backend (`Changes` and the four after it).
 
 ## When Redis does not answer (unreleased)
 

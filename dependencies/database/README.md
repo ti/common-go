@@ -35,6 +35,7 @@ On top of the interface (all documented in [docs/guides/database.md](../../docs/
 | `HealthCheck(db)` (`HealthChecker`) | Readiness check for `grpcmux.AddHealthChecker` |
 | `IsNotFound`, `IsAlreadyExists`, `IsConflict`, `IsInvalidPageToken` | The error taxonomy |
 | `Contains` | Condition: the array field holds the value |
+| `AddToSet`, `Pull`, `Inc` | Values for an update that the server works out: one member more or less in a list, a number added |
 | `dbtest.Run` | Conformance suite for a backend |
 
 The capabilities are optional interfaces, so a third-party `Database` keeps compiling; the package functions return `Unimplemented` for a backend without one.

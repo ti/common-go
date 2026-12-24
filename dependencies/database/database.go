@@ -17,8 +17,9 @@ type Database interface {
 	Insert(ctx context.Context, table string, docs any) (count int, err error)
 	InsertOne(ctx context.Context, table string, data any) error
 	// Update the doc, the value of doc can be [database.D] or any other pointer.
+	// A value in a D can be a [Change], which the server works out.
 	Update(ctx context.Context, table string, condition C, doc any) (count int, err error)
-	// UpdateOne the value of doc can be [database.D] or any other pointer.
+	// UpdateOne the value of doc can be [database.D] or any other pointer, as for Update.
 	UpdateOne(ctx context.Context, table string, condition C, doc any) (count int, err error)
 	// Replace update data in bulk
 	Replace(ctx context.Context, table string, indexKeys []string, docs any) (count int, err error)

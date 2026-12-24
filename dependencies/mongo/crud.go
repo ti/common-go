@@ -72,7 +72,7 @@ func convertToStatusError(table string, err error) error {
 	if ctxErr := database.ContextError(err); ctxErr != nil {
 		return status.Errorf(status.Code(ctxErr), "%s error for %s", table, err.Error())
 	}
-	if isTransientTransactionError(err) {
+	if isTransientTransactionError(err) || errors.Is(err, errOvertaken) {
 		return status.Errorf(codes.Aborted, "%s write conflict: %s", table, err.Error())
 	}
 	if IsConflictError(err) {
@@ -101,25 +101,24 @@ func (m *Mongo) InsertOne(ctx context.Context, table string, data any) error {
 
 // Update update data
 func (m *Mongo) Update(ctx context.Context, table string, conds database.C, data any) (int, error) {
-	ctx = m.sessionContext(ctx)
-	col := m.Collection(table)
-	filter := getCondition(m.project, conds)
-	doc := m.convertUpdateDoc(data)
-	ret, err := col.UpdateMany(ctx, filter, bson.M{"$set": doc})
+	u, err := m.newUpdate(data)
 	if err != nil {
-		err = convertToStatusError(table, err)
 		return 0, err
 	}
-	return int(ret.ModifiedCount), nil
+	modified, err := m.updateMany(m.sessionContext(ctx), table, getCondition(m.project, conds), u)
+	if err != nil {
+		return 0, convertToStatusError(table, err)
+	}
+	return int(modified), nil
 }
 
 // UpdateOne update one data
 func (m *Mongo) UpdateOne(ctx context.Context, table string, conds database.C, data any) (int, error) {
-	ctx = m.sessionContext(ctx)
-	col := m.Collection(table)
-	filter := getCondition(m.project, conds)
-	doc := m.convertUpdateDoc(data)
-	ret, err := col.UpdateOne(ctx, filter, bson.M{"$set": doc})
+	u, err := m.newUpdate(data)
+	if err != nil {
+		return 0, err
+	}
+	ret, err := m.updateOne(m.sessionContext(ctx), table, getCondition(m.project, conds), u)
 	if err != nil {
 		return 0, convertToStatusError(table, err)
 	}
@@ -127,27 +126,6 @@ func (m *Mongo) UpdateOne(ctx context.Context, table string, conds database.C, d
 		return 0, status.Errorf(codes.NotFound, "condition %s not found", conds)
 	}
 	return int(ret.ModifiedCount), nil
-}
-
-func (m *Mongo) convertUpdateDoc(d any) (doc any) {
-	if reflect.TypeOf(d) == databaseDocType {
-		doc = convertDocs(d.(database.D))
-	} else if reflect.TypeOf(d) == databaseMapType {
-		data := d.(map[string]any)
-		d := make(database.D, len(data))
-		var i int
-		for k, v := range data {
-			d[i] = database.E{
-				Key:   k,
-				Value: v,
-			}
-			i++
-		}
-		doc = convertDocs(d)
-	} else {
-		doc = m.transformData(d, true)
-	}
-	return doc
 }
 
 // ReplaceOne replace one data

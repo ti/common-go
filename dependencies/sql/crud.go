@@ -130,6 +130,9 @@ func (s *SQL) Update(ctx context.Context, table string, conds database.C, d any)
 func (s *SQL) update(ctx context.Context, table string, conds database.C, d any,
 	keepEmpty bool,
 ) (int, error) {
+	if err := database.CheckUpdate(d); err != nil {
+		return 0, err
+	}
 	query := fmt.Sprintf("UPDATE `%s` SET ", table)
 	var doc database.D
 	if reflect.TypeOf(d) == databaseDocType {
@@ -147,7 +150,10 @@ func (s *SQL) update(ctx context.Context, table string, conds database.C, d any,
 	if err := errors.Join(checkTable(table), checkSet(doc)); err != nil {
 		return 0, err
 	}
-	querySet, args := convertDocsToSet(s.scheme, doc)
+	querySet, args, err := convertDocsToSet(s.scheme, s.compactMode, doc)
+	if err != nil {
+		return 0, err
+	}
 	if querySet == "" {
 		return 0, status.Errorf(codes.InvalidArgument, "update %s: nothing to set", table)
 	}

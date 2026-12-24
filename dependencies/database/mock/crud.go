@@ -79,6 +79,10 @@ func (m *Mock) UpdateOne(_ context.Context, tableName string, condition database
 }
 
 func (m *Mock) update(tableName string, condition database.C, doc any, limit int) (int, error) {
+	if err := database.CheckUpdate(doc); err != nil {
+		return 0, err
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -101,7 +105,9 @@ func (m *Mock) update(tableName string, condition database.C, doc any, limit int
 			continue
 		}
 		row = maps.Clone(row)
-		maps.Copy(row, set)
+		if err := apply(row, set); err != nil {
+			return 0, err
+		}
 		if err := m.checkUnique(tableName, changed, row, i); err != nil {
 			return 0, err
 		}

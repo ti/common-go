@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/ti/common-go/dependencies/database"
@@ -165,7 +167,7 @@ func TransformScheme(ptrVal any) database.D {
 	return docs
 }
 
-func convertDocsToSet(scheme string, d database.D) (query string, args []any) {
+func convertDocsToSet(scheme string, compact bool, d database.D) (query string, args []any, err error) {
 	var cond string
 	for i, v := range d {
 		if i > 0 {
@@ -174,6 +176,15 @@ func convertDocsToSet(scheme string, d database.D) (query string, args []any) {
 		if v.Value == nil {
 			query += fmt.Sprintf("%s`%s` = ? ", cond, v.Key)
 			args = append(args, v.Value)
+			continue
+		}
+		if change, ok := v.Value.(database.Change); ok {
+			expr, values, err := changeSQL(scheme, compact, v.Key, change)
+			if err != nil {
+				return "", nil, err
+			}
+			query += fmt.Sprintf("%s`%s` = %s ", cond, v.Key, expr)
+			args = append(args, values...)
 			continue
 		}
 		// add: set -key[*].subKey='test'
@@ -221,14 +232,13 @@ func convertDocsToSet(scheme string, d database.D) (query string, args []any) {
 		}
 		jsonBytes, err := marshal(scheme, v.Value)
 		if err != nil {
-			slog.Warn("cannot convert to json", "key", v.Key)
-			continue
+			return "", nil, status.Errorf(codes.InvalidArgument, "%s: %s", v.Key, err)
 		}
 		d[i].Value = string(jsonBytes)
 		query += fmt.Sprintf("%s`%s` = ? ", cond, v.Key)
 		args = append(args, d[i].Value)
 	}
-	return
+	return query, args, nil
 }
 
 func tidySQLConds(conds database.C, compactMode bool) (query string, args []any) {

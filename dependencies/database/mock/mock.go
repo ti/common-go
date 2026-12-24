@@ -257,25 +257,36 @@ func mapToStruct(m map[string]any, dest any) error {
 		}
 
 		if value, ok := m[name]; ok {
-			fieldValue := v.Field(i)
-			if fieldValue.CanSet() {
-				val := reflect.ValueOf(value)
-				if !val.IsValid() {
-					// A stored nil (NULL) reads back as the zero value.
-					fieldValue.SetZero()
-					continue
-				}
-				if val.Type().AssignableTo(fieldValue.Type()) {
-					fieldValue.Set(val)
-				} else if val.Type().ConvertibleTo(fieldValue.Type()) {
-					// Handle numeric type mismatches (e.g. int stored, int64 field)
-					fieldValue.Set(val.Convert(fieldValue.Type()))
-				}
+			if fieldValue := v.Field(i); fieldValue.CanSet() {
+				read(fieldValue, reflect.ValueOf(value))
 			}
 		}
 	}
 
 	return nil
+}
+
+// read sets field to a value of a row, which an update may have written with
+// another type: an int for an int64, a value for a pointer, a list of those.
+func read(field, value reflect.Value) {
+	t := field.Type()
+	switch {
+	case !value.IsValid():
+		// A stored nil (NULL) reads back as the zero value.
+		field.SetZero()
+	case value.Type().AssignableTo(t):
+		field.Set(value)
+	case value.CanConvert(t):
+		field.Set(value.Convert(t))
+	case t.Kind() == reflect.Pointer && value.CanConvert(t.Elem()):
+		field.Set(reflect.New(t.Elem()))
+		field.Elem().Set(value.Convert(t.Elem()))
+	case t.Kind() == reflect.Slice && value.Kind() == reflect.Slice:
+		field.Set(reflect.MakeSlice(t, value.Len(), value.Len()))
+		for i := range value.Len() {
+			read(field.Index(i), value.Index(i))
+		}
+	}
 }
 
 // matchCondition checks if a row matches the given condition

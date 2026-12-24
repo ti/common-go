@@ -53,6 +53,9 @@ type Item struct {
 	CreateTime time.Time `json:"create_time"`
 	// DueTime has no value (NULL, an absent field) unless a test sets it.
 	DueTime *timestamppb.Timestamp `json:"due_time"`
+	// Nor have Numbers and Score.
+	Numbers []int64  `json:"numbers"`
+	Score   *float64 `json:"score"`
 }
 
 // Options describe what the engine under test can do.
@@ -103,6 +106,11 @@ func Run(t *testing.T, db database.Database, opts Options) {
 		{"AnyOf", s.testAnyOf},
 		{"NoValue", s.testNoValue},
 		{"Updates", s.testUpdates},
+		{"Changes", s.testChanges},
+		{"ChangesOfNoValue", s.testChangesOfNoValue},
+		{"ChangesOfMembers", s.testChangesOfMembers},
+		{"ConcurrentChanges", s.testConcurrentChanges},
+		{"PatchChanges", s.testPatchChanges},
 		{"Replace", s.testReplace},
 		{"Scope", s.testScope},
 		{"CompareAndSwap", s.testCompareAndSwap},
@@ -454,6 +462,379 @@ func (s *suite) testUpdates(t *testing.T) {
 	_, err = s.db.ReplaceOne(ctx, Table, first, other)
 	wantCode(t, err, codes.AlreadyExists, "ReplaceOne with an id that is taken")
 	s.titled(t, map[string]string{"i001": "title 1", "i002": "title 2", "i003": "title 3"})
+}
+
+// testChanges: a value that the server works out from the one it has. What the
+// update does not name stays as it is.
+func (s *suite) testChanges(t *testing.T) {
+	ctx := t.Context()
+	s.seed(t, "alice", 3)
+	type (
+		role  string
+		count int32
+	)
+	first := s.item(1, "alice")
+	for _, step := range []struct {
+		name string
+		doc  any
+		then func()
+	}{
+		{"a new member", database.D{{Key: "labels", Value: database.AddToSet("new")}},
+			func() { first.Labels = []string{"all", "mod1", "new"} }},
+		{"a member that is there", database.D{{Key: "labels", Value: database.AddToSet("all")}}, func() {}},
+		{"one in capitals", database.D{{Key: "labels", Value: database.AddToSet("ALL")}},
+			func() { first.Labels = []string{"all", "mod1", "new", "ALL"} }},
+		{"a member less", database.D{{Key: "labels", Value: database.Pull("all")}},
+			func() { first.Labels = []string{"mod1", "new", "ALL"} }},
+		{"one that is not there", database.D{{Key: "labels", Value: database.Pull("al")}}, func() {}},
+		{"the whole list", database.D{{Key: "labels", Value: []string{"a", "b", "a", "c"}}},
+			func() { first.Labels = []string{"a", "b", "a", "c"} }},
+		{"each time it is there", database.D{{Key: "labels", Value: database.Pull("a")}},
+			func() { first.Labels = []string{"b", "c"} }},
+		{"a type of its own", database.D{{Key: "labels", Value: database.AddToSet(role("d"))}, {Key: "rank", Value: database.Inc(count(1))}},
+			func() { first.Labels, first.Rank = []string{"b", "c", "d"}, 2 }},
+		{"more", database.D{{Key: "rank", Value: database.Inc(5)}}, func() { first.Rank = 7 }},
+		{"less", database.D{{Key: "rank", Value: database.Inc(-10)}}, func() { first.Rank = -3 }},
+		{"nothing more", database.D{{Key: "rank", Value: database.Inc(0)}}, func() {}},
+		{"numbers", database.D{{Key: "numbers", Value: []int64{1, 2}}, {Key: "score", Value: 0.5}},
+			func() { first.Numbers, first.Score = []int64{1, 2}, new(0.5) }},
+		{"a number that is there", database.D{{Key: "numbers", Value: database.AddToSet(2)}}, func() {}},
+		{"a new number", database.D{{Key: "numbers", Value: database.AddToSet(int64(3))}, {Key: "score", Value: database.Inc(0.25)}},
+			func() { first.Numbers, first.Score = []int64{1, 2, 3}, new(0.75) }},
+		{"a number less", database.D{{Key: "numbers", Value: database.Pull(1)}, {Key: "score", Value: database.Inc(-1)}},
+			func() { first.Numbers, first.Score = []int64{2, 3}, new(-0.25) }},
+		{"beside values", database.D{{Key: "title", Value: "t"}, {Key: "labels", Value: database.Pull("b")}, {Key: "body", Value: "b"},
+			{Key: "rank", Value: database.Inc(1)}, {Key: "etag", Value: "v2"}},
+			func() {
+				first.Title, first.Labels, first.Body, first.Rank, first.Etag = "t", []string{"c", "d"}, "b", -2, "v2"
+			}},
+		{"in a map", map[string]any{"title": "map", "labels": database.AddToSet("e"), "rank": database.Inc(2)},
+			func() { first.Title, first.Labels, first.Rank = "map", []string{"c", "d", "e"}, 0 }},
+		{"the last ones", database.D{{Key: "labels", Value: []string{"last"}}}, func() { first.Labels = []string{"last"} }},
+		{"no member left", database.D{{Key: "labels", Value: database.Pull("last")}}, func() { first.Labels = nil }},
+		{"and one again", database.D{{Key: "labels", Value: database.AddToSet("again")}}, func() { first.Labels = []string{"again"} }},
+	} {
+		s.change(t, s.db, "i001", step.doc)
+		step.then()
+		s.holds(t, step.name, first)
+	}
+
+	// Of many records each has a value of its own to begin with.
+	n, err := s.db.Update(ctx, Table, database.C{{Key: "id", Value: "i001", C: database.Ne}},
+		database.D{{Key: "labels", Value: database.AddToSet("mod2")}, {Key: "rank", Value: database.Inc(10)}})
+	if err != nil || n != 2 {
+		t.Errorf("Update = %d, %v; want 2", n, err)
+	}
+	second, third := s.item(2, "alice"), s.item(3, "alice")
+	second.Rank, third.Rank, third.Labels = 12, 13, []string{"all", "mod0", "mod2"}
+	s.holds(t, "many", first, second, third)
+
+	// The condition is about the value before: what is left never falls below 0.
+	for range 4 {
+		_, err := s.db.UpdateOne(ctx, Table, database.C{{Key: "id", Value: "i003"}, {Key: "rank", Value: 5, C: database.Gte}},
+			database.D{{Key: "rank", Value: database.Inc(-5)}})
+		if err != nil && !database.IsNotFound(err) {
+			t.Fatal(err)
+		}
+	}
+	third.Rank = 3
+	s.holds(t, "while there is enough", third)
+
+	// One value for one field, in a D or a map.
+	for name, doc := range map[string]any{
+		"two changes":          database.D{{Key: "labels", Value: database.AddToSet("a")}, {Key: "labels", Value: database.Pull("mod2")}},
+		"a change and a value": database.D{{Key: "rank", Value: int64(1)}, {Key: "title", Value: "x"}, {Key: "rank", Value: database.Inc(1)}},
+		"in a struct": &struct {
+			Title string `json:"title"`
+			Rank  any    `json:"rank"`
+		}{"x", database.Inc(1)},
+		"none": database.D{{Key: "title", Value: "x"}, {Key: "rank", Value: database.Change{}}},
+	} {
+		_, err := s.db.UpdateOne(ctx, Table, database.C{{Key: "id", Value: "i002"}}, doc)
+		wantCode(t, err, codes.InvalidArgument, "UpdateOne, "+name)
+		_, err = s.db.Update(ctx, Table, database.C{{Key: "id", Value: "i002"}}, doc)
+		wantCode(t, err, codes.InvalidArgument, "Update, "+name)
+	}
+	s.holds(t, "what was refused", second)
+}
+
+// change updates a record of alice, which must be there.
+func (s *suite) change(t *testing.T, db database.Database, id string, doc any) {
+	t.Helper()
+	cond := database.C{{Key: "owner", Value: "alice"}, {Key: "id", Value: id}}
+	if _, err := db.UpdateOne(t.Context(), Table, cond, doc); err != nil {
+		t.Fatalf("UpdateOne of %s with %v: %v", id, doc, err)
+	}
+}
+
+// holds: these records of alice are stored like this, in every field.
+func (s *suite) holds(t *testing.T, what string, want ...*Item) {
+	t.Helper()
+	score := func(i *Item) string {
+		if i.Score == nil {
+			return "none"
+		}
+		return fmt.Sprint(*i.Score)
+	}
+	for _, w := range want {
+		got, err := s.items.Scope("alice").Get(t.Context(), w.ID)
+		if err != nil {
+			t.Fatalf("%s: %s: %v", what, w.ID, err)
+		}
+		if got.Title != w.Title || got.Body != w.Body || got.Rank != w.Rank || got.Etag != w.Etag || score(got) != score(w) ||
+			!slices.Equal(got.Labels, w.Labels) || !slices.Equal(got.Numbers, w.Numbers) || !got.CreateTime.Equal(w.CreateTime) {
+			t.Errorf("%s:\n got %+v, score %s\nwant %+v, score %s", what, got, score(got), w, score(w))
+		}
+	}
+}
+
+// testChangesOfNoValue: a field without a value counts as an empty list, or as 0,
+// in whichever way the record came to have none.
+func (s *suite) testChangesOfNoValue(t *testing.T) {
+	ctx := t.Context()
+	alice := s.items.Scope("alice")
+	bare := func(id string) *Item { return &Item{ID: id, Owner: "alice", CreateTime: s.base} }
+	full := func(id string) *Item {
+		i := bare(id)
+		i.Labels, i.Numbers, i.Score = []string{"old"}, []int64{9}, new(9.0)
+		return i
+	}
+	ways := map[string]func(id string) error{
+		"created": func(id string) error { return alice.Create(ctx, bare(id)) },
+		"replaced": func(id string) error {
+			return errors.Join(alice.Create(ctx, full(id)), alice.Replace(ctx, bare(id), nil))
+		},
+		"replaced as a whole": func(id string) error {
+			if err := alice.Create(ctx, full(id)); err != nil {
+				return err
+			}
+			_, err := s.db.ReplaceOne(ctx, Table, database.C{{Key: "id", Value: id}}, bare(id))
+			return err
+		},
+		"cleared": func(id string) error {
+			if err := alice.Create(ctx, full(id)); err != nil {
+				return err
+			}
+			_, err := s.db.UpdateOne(ctx, Table, database.C{{Key: "id", Value: id}},
+				database.D{{Key: "labels"}, {Key: "numbers"}, {Key: "score"}})
+			return err
+		},
+		"not in the record": func(id string) error {
+			return s.db.InsertOne(ctx, Table, &struct {
+				ID         string    `json:"id"`
+				Owner      string    `json:"owner"`
+				CreateTime time.Time `json:"create_time"`
+			}{id, "alice", s.base})
+		},
+	}
+	more := database.D{{Key: "labels", Value: database.AddToSet("b")}, {Key: "numbers", Value: database.AddToSet(1)},
+		{Key: "score", Value: database.Inc(1.5)}, {Key: "title", Value: "more"}}
+	many := []*Item{full("full")}
+	if err := alice.Create(ctx, full("full")); err != nil {
+		t.Fatal(err)
+	}
+	for name, make := range ways {
+		for _, use := range []string{"one", "less", "tx", "many"} {
+			if err := make(name + ", " + use); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		one := bare(name + ", one")
+		s.holds(t, "before", one)
+		s.change(t, s.db, one.ID, database.D{{Key: "labels", Value: database.AddToSet("a")}})
+		one.Labels = []string{"a"}
+		s.holds(t, "the first member", one)
+		// One of the fields has a value now, the others have none.
+		s.change(t, s.db, one.ID, more)
+		one.Labels, one.Numbers, one.Score, one.Title = []string{"a", "b"}, []int64{1}, new(1.5), "more"
+		s.holds(t, "the first number", one)
+
+		less := bare(name + ", less")
+		s.change(t, s.db, less.ID, database.D{{Key: "labels", Value: database.Pull("a")}, {Key: "numbers", Value: database.Pull(1)}})
+		s.holds(t, "a member less than none", less)
+
+		if !s.opts.NoTransactions {
+			tx := bare(name + ", tx")
+			undone := errors.New("undone")
+			for _, end := range []error{undone, nil} {
+				err := database.Transact(ctx, s.db, func(_ context.Context, db database.Database) error {
+					s.change(t, db, tx.ID, more)
+					return end
+				})
+				if !errors.Is(err, end) {
+					t.Fatalf("Transact: %v, want %v", err, end)
+				}
+				if end != nil {
+					s.holds(t, "undone", tx)
+				}
+			}
+			tx.Labels, tx.Numbers, tx.Score, tx.Title = []string{"b"}, []int64{1}, new(1.5), "more"
+			s.holds(t, "in a transaction", tx)
+		}
+		many = append(many, bare(name+", many"))
+	}
+
+	// Among many records, some with a value and some without.
+	ids := itemIDs(many)
+	if n, err := s.db.Update(ctx, Table, database.C{{Key: "id", Value: ids, C: database.In}}, more); err != nil || n != len(many) {
+		t.Errorf("Update = %d, %v; want %d", n, err, len(many))
+	}
+	for _, i := range many {
+		i.Labels, i.Numbers, i.Title = append(i.Labels, "b"), append(i.Numbers, 1), "more"
+		if i.Score == nil {
+			i.Score = new(0.0)
+		}
+		i.Score = new(*i.Score + 1.5)
+	}
+	s.holds(t, "many", many...)
+}
+
+// testChangesOfMembers: a member is a text like any other, and the same one
+// whether it was written alone or with the list.
+func (s *suite) testChangesOfMembers(t *testing.T) {
+	ctx := t.Context()
+	members := []string{"R&D", "<b>", "50%", "a_b", "a_", "it's", `say "hi"`, `back\slash`, "two\nlines", "tab\t", "caf\u00e9",
+		"$set", "{a,b}", "[1]", "null", "NULL", "true", "1", "?", "`", " ", ""}
+	whole := s.item(1, "alice")
+	whole.Labels = slices.Clone(members)
+	single := s.item(2, "alice")
+	single.Labels = nil
+	for _, i := range []*Item{whole, single} {
+		if err := s.items.Scope("alice").Create(ctx, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, m := range members {
+		for range 2 {
+			s.change(t, s.db, single.ID, database.D{{Key: "labels", Value: database.AddToSet(m)}})
+		}
+		s.change(t, s.db, whole.ID, database.D{{Key: "labels", Value: database.AddToSet(m)}})
+		single.Labels = append(single.Labels, m)
+	}
+	s.holds(t, "every member once", whole, single)
+	for _, m := range members {
+		n, err := s.db.Count(ctx, Table, database.C{{Key: "labels", Value: m, C: database.Contains}})
+		if err != nil || n != 2 {
+			t.Errorf("%q is in %d lists, %v; want 2", m, n, err)
+		}
+		for _, i := range []*Item{whole, single} {
+			s.change(t, s.db, i.ID, database.D{{Key: "labels", Value: database.Pull(m)}})
+			i.Labels = i.Labels[1:]
+		}
+		s.holds(t, fmt.Sprintf("without %q", m), whole, single)
+	}
+}
+
+// testConcurrentChanges: of changes at the same time every one is kept, also
+// where the field has no value at the beginning.
+func (s *suite) testConcurrentChanges(t *testing.T) {
+	ctx := t.Context()
+	alice := s.items.Scope("alice")
+	want := s.item(1, "alice")
+	want.Labels, want.Rank = nil, 0
+	// The replacement writes that there is no list; Create leaves the field out.
+	if err := errors.Join(alice.Create(ctx, want), alice.Replace(ctx, want, nil)); err != nil {
+		t.Fatal(err)
+	}
+	const writers = 16
+	var (
+		wg     sync.WaitGroup
+		failed atomic.Value
+	)
+	for i := range writers {
+		wg.Go(func() {
+			own := fmt.Sprintf("w%02d", i)
+			for _, doc := range []database.D{
+				{{Key: "labels", Value: database.AddToSet(own)}, {Key: "numbers", Value: database.AddToSet(7)}, {Key: "score", Value: database.Inc(0.5)}},
+				{{Key: "labels", Value: database.AddToSet(own + "+")}, {Key: "rank", Value: database.Inc(i)}},
+				{{Key: "labels", Value: database.Pull(own)}, {Key: "rank", Value: database.Inc(1)}},
+			} {
+				if _, err := s.db.UpdateOne(ctx, Table, database.C{{Key: "id", Value: want.ID}}, doc); err != nil {
+					failed.Store(err)
+					return
+				}
+			}
+		})
+		want.Labels = append(want.Labels, fmt.Sprintf("w%02d+", i))
+		want.Rank += int64(i) + 1
+	}
+	wg.Wait()
+	if err, _ := failed.Load().(error); err != nil {
+		t.Fatalf("a writer failed: %v", err)
+	}
+	got, err := alice.Get(ctx, want.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Sort(got.Labels); !slices.Equal(got.Labels, want.Labels) || got.Rank != want.Rank || !slices.Equal(got.Numbers, []int64{7}) ||
+		got.Score == nil || *got.Score != writers*0.5 {
+		t.Errorf("after %d writers: %+v, want the labels %v, the number 7 once, rank %d and score %v",
+			writers, got, want.Labels, want.Rank, writers*0.5)
+	}
+
+	// A limit in the condition holds: there are five places for all of them.
+	s.change(t, s.db, want.ID, database.D{{Key: "rank", Value: 5}})
+	var taken atomic.Int64
+	for range writers {
+		wg.Go(func() {
+			left := database.C{{Key: "id", Value: want.ID}, {Key: "rank", Value: 0, C: database.Gt}}
+			n, err := s.db.UpdateOne(ctx, Table, left, database.D{{Key: "rank", Value: database.Inc(-1)}})
+			if err != nil && !database.IsNotFound(err) {
+				failed.Store(err)
+			}
+			taken.Add(int64(n))
+		})
+	}
+	wg.Wait()
+	if err, _ := failed.Load().(error); err != nil {
+		t.Fatalf("a writer failed: %v", err)
+	}
+	if got, err = alice.Get(ctx, want.ID); err != nil || got.Rank != 0 || taken.Load() != 5 {
+		t.Errorf("%d writers took one of 5 places, %+v, %v", taken.Load(), got, err)
+	}
+}
+
+// testPatchChanges: a repository takes a change where the field of the entity
+// can: engines differ in what they make of a number that is added to a text.
+func (s *suite) testPatchChanges(t *testing.T) {
+	ctx := t.Context()
+	alice := s.items.Scope("alice")
+	s.seed(t, "alice", 1)
+	want := s.item(1, "alice")
+	share := database.D{{Key: "labels", Value: database.AddToSet("shared")}}
+	for range 2 {
+		if err := alice.Patch(ctx, "i001", nil, share); err != nil {
+			t.Fatalf("Patch: %v", err)
+		}
+	}
+	if err := alice.Patch(ctx, "i001", nil, append(share, database.E{Key: "score", Value: database.Inc(1)})); err != nil {
+		t.Fatalf("Patch: %v", err)
+	}
+	want.Labels, want.Score = append(want.Labels, "shared"), new(1.0)
+	s.holds(t, "Patch", want)
+	wantCode(t, alice.Patch(ctx, "i002", nil, share), codes.NotFound, "Patch of a record that is not there")
+	wantCode(t, s.items.Scope("bob").Patch(ctx, "i001", nil, share), codes.NotFound, "Patch of a record of somebody else")
+
+	for _, e := range []database.E{
+		{Key: "title", Value: database.Inc(1)}, {Key: "title", Value: database.AddToSet("a")}, {Key: "labels", Value: database.Inc(1)},
+		{Key: "labels", Value: database.AddToSet(1)}, {Key: "numbers", Value: database.Pull("1")}, {Key: "rank", Value: database.Pull(1)},
+		{Key: "create_time", Value: database.Inc(1)}, {Key: "owner", Value: database.AddToSet("bob")}, {Key: "nothing", Value: database.Inc(1)},
+	} {
+		wantCode(t, alice.Patch(ctx, "i001", nil, database.D{e}), codes.InvalidArgument, fmt.Sprintf("Patch %s with %v", e.Key, e.Value))
+	}
+
+	// A number as the version of a record is one more with each write.
+	numbered := database.MustCollection[Item](s.db, database.Schema{Table: Table, Scope: "owner", Version: "rank"}).Scope("alice")
+	next := func(by int) database.D {
+		return database.D{{Key: "body", Value: "next"}, {Key: "rank", Value: database.Inc(by)}}
+	}
+	if err := numbered.Patch(ctx, "i001", int64(1), next(1)); err != nil {
+		t.Fatalf("Patch of the first version: %v", err)
+	}
+	wantCode(t, numbered.Patch(ctx, "i001", int64(1), next(1)), codes.Aborted, "Patch of a version that is over")
+	wantCode(t, numbered.Patch(ctx, "i001", int64(2), next(0)), codes.InvalidArgument, "Patch that keeps the version")
+	want.Body, want.Rank = "next", 2
+	s.holds(t, "the second version", want)
 }
 
 // testReplace: a replacement writes the whole record, its empty fields too. In

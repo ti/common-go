@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/ti/common-go/dependencies/database"
+	"github.com/ti/common-go/dependencies/sql/adapters/postgres"
 )
 
 // TransformDocument transform any object to bson documents
@@ -291,6 +292,9 @@ func marshal(scheme string, val any) ([]byte, error) {
 	}
 	if string(data) == "null" {
 		return []byte("{}"), nil
+	}
+	if t.Elem().Kind() == reflect.String && data[1] == '"' {
+		return postgres.TextArray(data)
 	}
 	data[0], data[len(data)-1] = '{', '}'
 	return data, nil

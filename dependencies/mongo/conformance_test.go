@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -156,6 +157,111 @@ func TestRollbackAfterCancelledRequest(t *testing.T) {
 		t.Fatalf("after rollback: %d records, %v", n, err)
 	}
 	_, _ = db.Delete(t.Context(), table, nil)
+}
+
+// What only a document can hold: a list with a null in it, which is a list and
+// not null, and a number inside another value.
+func TestChangesInDocuments(t *testing.T) {
+	uri := os.Getenv("TEST_MONGODB_URI")
+	if uri == "" {
+		t.Skip("TEST_MONGODB_URI is not set")
+	}
+	ctx := t.Context()
+	m, err := mongo.New(ctx, uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close(context.Background()) })
+	const table = "dbtest_documents"
+	col := m.Collection(table)
+	_, _ = m.Delete(ctx, table, nil)
+	null := bson.D{{Key: "n", Value: nil}}
+	for _, tc := range []struct {
+		name string
+		have bson.D
+		set  database.D
+		want bson.D
+	}{
+		{"a member beside a null", bson.D{{Key: "l", Value: bson.A{nil, "a"}}}, database.D{{Key: "l", Value: database.AddToSet("b")}},
+			bson.D{{Key: "l", Value: bson.A{nil, "a", "b"}}}},
+		{"a member less beside a null", bson.D{{Key: "l", Value: bson.A{nil, "a"}}}, database.D{{Key: "l", Value: database.Pull("a")}},
+			bson.D{{Key: "l", Value: bson.A{nil}}}},
+		{"a number inside", bson.D{{Key: "v", Value: bson.D{{Key: "n", Value: int64(1)}}}}, database.D{{Key: "v.n", Value: database.Inc(int64(2))}},
+			bson.D{{Key: "v", Value: bson.D{{Key: "n", Value: int64(3)}}}}},
+		{"a null inside", bson.D{{Key: "v", Value: null}}, database.D{{Key: "v.n", Value: database.Inc(int64(2))}},
+			bson.D{{Key: "v", Value: bson.D{{Key: "n", Value: int64(2)}}}}},
+		{"a null inside a list", bson.D{{Key: "v", Value: bson.A{null}}}, database.D{{Key: "v.0.n", Value: database.Inc(int64(2))}},
+			bson.D{{Key: "v", Value: bson.A{bson.D{{Key: "n", Value: int64(2)}}}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := bson.E{Key: "_id", Value: tc.name}
+			if _, err := col.InsertOne(ctx, append(bson.D{id}, tc.have...)); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := m.UpdateOne(ctx, table, database.C{{Key: "_id", Value: tc.name}}, tc.set); err != nil || n != 1 {
+				t.Fatalf("UpdateOne = %d, %v", n, err)
+			}
+			var got bson.D
+			if err := col.FindOne(ctx, bson.D{id}).Decode(&got); err != nil {
+				t.Fatal(err)
+			}
+			if want := append(bson.D{id}, tc.want...); !reflect.DeepEqual(got, want) {
+				t.Errorf("record = %v, want %v", got, want)
+			}
+		})
+	}
+	// Nothing of a change is stored where it is no change.
+	if _, err := m.UpdateOne(ctx, table, nil, database.D{{Key: "v", Value: bson.M{"n": database.Inc(1)}}}); err == nil {
+		t.Error("a change inside another value: no error")
+	}
+	_, _ = m.Delete(ctx, table, nil)
+}
+
+// Records of which one has no value are changed one by one, and each once: also
+// when the change moves them in the index by which they were found.
+func TestChangesMoveInAnIndex(t *testing.T) {
+	uri := os.Getenv("TEST_MONGODB_URI")
+	if uri == "" {
+		t.Skip("TEST_MONGODB_URI is not set")
+	}
+	db, err := database.New(t.Context(), uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(context.Background()) })
+	const table, records = "dbtest_moving", 300 // more than the server sends at first
+	type row struct {
+		N     int64    `json:"n"`
+		Score *float64 `json:"score"`
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	_, _ = db.Delete(ctx, table, nil)
+	if err := database.EnsureIndexes(ctx, db, table, database.Index{Fields: []string{"n"}}); err != nil {
+		t.Fatal(err)
+	}
+	rows := make([]*row, records)
+	for i := range rows {
+		rows[i] = &row{N: int64(i)}
+	}
+	if _, err := db.Insert(ctx, table, rows); err != nil {
+		t.Fatal(err)
+	}
+	n, err := db.Update(ctx, table, database.C{{Key: "n", Value: 0, C: database.Gte}},
+		database.D{{Key: "n", Value: database.Inc(records)}, {Key: "score", Value: database.Inc(0.5)}})
+	if err != nil || n != records {
+		t.Fatalf("Update = %d, %v; want %d", n, err, records)
+	}
+	rows = nil
+	if err := db.Find(ctx, table, nil, []string{"n"}, 0, &rows); err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range rows {
+		if r.N != int64(records+i) || r.Score == nil || *r.Score != 0.5 {
+			t.Fatalf("record %d = %+v, want it changed once", i, r)
+		}
+	}
+	_, _ = db.Delete(context.Background(), table, nil)
 }
 
 // The views of GetDatabase have counters of their own under the same key.
