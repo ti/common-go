@@ -286,6 +286,10 @@ func marshal(scheme string, val any) ([]byte, error) {
 		return data, err
 	}
 	t := reflect.TypeOf(val)
+	// Bytes, and a type that writes itself as a text, are no list in JSON.
+	if data[0] != '[' && (string(data) != "null" || isBytes(t)) {
+		return data, nil
+	}
 	if (t.Kind() != reflect.Slice && t.Kind() != reflect.Array) || isDocument(t.Elem()) || len(data) > 1 && data[1] == '{' {
 		return data, nil
 	}
@@ -294,6 +298,10 @@ func marshal(scheme string, val any) ([]byte, error) {
 	}
 	data[0], data[len(data)-1] = '{', '}'
 	return data, nil
+}
+
+func isBytes(t reflect.Type) bool {
+	return t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8
 }
 
 // isDocument reports whether a value of the type is an object in JSON.
