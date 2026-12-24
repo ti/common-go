@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/ti/common-go/dependencies/database"
 )
 
@@ -262,14 +264,8 @@ func matchCondition(row map[string]any, cond database.CE) bool {
 		return !valuesEqual(value, cond.Value)
 	case database.Contains:
 		return containsValue(cond.Value, value)
-	case database.Gt:
-		return compareValues(value, cond.Value) > 0
-	case database.Gte:
-		return compareValues(value, cond.Value) >= 0
-	case database.Lt:
-		return compareValues(value, cond.Value) < 0
-	case database.Lte:
-		return compareValues(value, cond.Value) <= 0
+	case database.Gt, database.Gte, database.Lt, database.Lte:
+		return inRange(value, cond)
 	case database.In:
 		return containsValue(value, cond.Value)
 	case database.Nin:
@@ -279,37 +275,81 @@ func matchCondition(row map[string]any, cond database.CE) bool {
 	}
 }
 
+// inRange reports whether value is on the side of cond.Value that the condition
+// names. What has no order with it is in no range: a NULL, as on the servers, or
+// a value of another type.
+func inRange(value any, cond database.CE) bool {
+	c, ok := compareOrdered(value, cond.Value)
+	if !ok {
+		return false
+	}
+	switch cond.C {
+	case database.Gt:
+		return c > 0
+	case database.Gte:
+		return c >= 0
+	case database.Lt:
+		return c < 0
+	default:
+		return c <= 0
+	}
+}
+
 // valuesEqual is equality as a database sees it: times are equal when they
 // are the same instant (whatever the zone), numbers when they have the same
-// value (whatever the Go type).
+// value (whatever the Go type), and a NULL is equal to a NULL alone.
 func valuesEqual(a, b any) bool {
 	if cmp, ok := compareOrdered(a, b); ok {
 		return cmp == 0
 	}
+	if va, vb := scalar(a), scalar(b); !va.IsValid() || !vb.IsValid() {
+		return va.IsValid() == vb.IsValid()
+	}
 	return reflect.DeepEqual(a, b)
 }
 
-// compareValues compares two values (for Gt, Gte, Lt, Lte and sorting).
-// Values that cannot be ordered against each other compare as equal.
+// compareValues compares two values for sorting. A NULL comes before every
+// value, as in MongoDB, MySQL and SQLite; values that cannot be ordered against
+// each other compare as equal.
 func compareValues(a, b any) int {
+	if va, vb := scalar(a), scalar(b); !va.IsValid() || !vb.IsValid() {
+		switch {
+		case vb.IsValid():
+			return -1
+		case va.IsValid():
+			return 1
+		default:
+			return 0
+		}
+	}
 	cmp, _ := compareOrdered(a, b)
 	return cmp
 }
 
+var timeType = reflect.TypeFor[time.Time]()
+
+// scalar is v as a column holds it: a Timestamp is a time, a pointer what it
+// points to. A NULL is the zero Value.
+func scalar(v any) reflect.Value {
+	if ts, ok := v.(*timestamppb.Timestamp); ok && ts != nil {
+		return reflect.ValueOf(ts.AsTime())
+	}
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer {
+		rv = rv.Elem()
+	}
+	return rv
+}
+
 // compareOrdered orders strings, numbers of any kind, bools and times.
 func compareOrdered(a, b any) (int, bool) {
-	if ta, ok := a.(time.Time); ok {
-		tb, ok := b.(time.Time)
-		if !ok {
-			return 0, false
-		}
-		return ta.Compare(tb), true
-	}
-	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	va, vb := scalar(a), scalar(b)
 	if !va.IsValid() || !vb.IsValid() {
 		return 0, false
 	}
 	switch {
+	case va.Type() == timeType && vb.Type() == timeType:
+		return va.Interface().(time.Time).Compare(vb.Interface().(time.Time)), true
 	case va.Kind() == reflect.String && vb.Kind() == reflect.String:
 		return strings.Compare(va.String(), vb.String()), true
 	case va.Kind() == reflect.Bool && vb.Kind() == reflect.Bool:

@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [The mock compares like the servers](#the-mock-compares-like-the-servers-unreleased) | unreleased | 2026-12-23 |
 | [The value of a panic stays in the log](#the-value-of-a-panic-stays-in-the-log-unreleased) | unreleased | 2026-12-22 |
 | [Limits for request bodies](#limits-for-request-bodies-unreleased) | unreleased | 2026-12-22 |
 | [Redis database in the path, no credentials in errors](#redis-database-in-the-path-no-credentials-in-errors-unreleased) | unreleased | 2026-12-22 |
@@ -22,6 +23,16 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## The mock compares like the servers (unreleased)
+
+### Fixed
+
+- **`Lte` and `Gte` on the mock no longer find a record without a value in the field.** What could not be compared counted as equal, so a NULL was in both ranges, and so was every `*timestamppb.Timestamp`, which was not compared with a `time.Time` at all: "due before now" found what is due next year and what has no date, and a `Delete` with that condition removed it. PostgreSQL, MySQL, SQLite and MongoDB were not affected. A Timestamp is a time now, a pointer is what it points to, a value that has no order with the one of the condition is in no range, and a NULL sorts first. **What to do:** a test that passed because the mock found too much fails now; give its records the value they are looked for (M1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#7-the-mock)).
+
+### Added
+
+- `dbtest`: every backend is tested on fields without a value (`NoValue`). A database that keeps the tables of the suite gets the column `due_time` with the next run (`0003_due_time`). A backend outside this module that creates `dbtest_items` itself has to add it: a time that can be NULL.
 
 ## The value of a panic stays in the log (unreleased)
 

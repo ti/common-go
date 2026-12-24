@@ -461,7 +461,7 @@ Although the system supports mixed naming styles, it is recommended to stay cons
 The mock passes the same conformance suite (`dependencies/database/dbtest`) as PostgreSQL, MySQL and MongoDB:
 
 - `Find` fills `*[]T` and `*[]*T`.
-- `Eq`/`Ne`/`In` compare times as instants and numbers by value; `Lt`/`Lte`/`Gt`/`Gte` and sorting work for strings, numbers, bools and `time.Time`; `Contains` matches an element of a slice field.
+- `Eq`/`Ne`/`In` compare times as instants and numbers by value; `Lt`/`Lte`/`Gt`/`Gte` and sorting work for strings, numbers, bools and times (`time.Time`, `*timestamppb.Timestamp`), a pointer stands for what it points to; a NULL is in no range and sorts first; `Contains` matches an element of a slice field.
 - `database.EnsureIndexes(ctx, db, table, database.Index{Fields: ..., Unique: true})` makes duplicate inserts fail with `AlreadyExists`. Without it the mock has no unique constraints.
 - `FindAfter` / `Repo.List` keyset paging.
 - `Rollback` restores the state at `StartTransaction` (one transaction at a time; concurrent transactions are not isolated).
