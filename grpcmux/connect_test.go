@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -406,6 +407,52 @@ func TestConnectServerRunsInterceptors(t *testing.T) {
 	}
 	if calls != 9 {
 		t.Fatalf("handler calls = %d, want 9 (denied calls never reach it)", calls)
+	}
+}
+
+// An interceptor may change what a handler's error says and keep its code, for
+// example to take out what is meant for the log. The caller gets what the
+// interceptor made, and never the text the handler returned.
+func TestConnectServerSendsTheErrorOfTheInterceptor(t *testing.T) {
+	clean := func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		resp, err := handler(ctx, req)
+		if err != nil {
+			return nil, status.Error(status.Code(err), "cleaned")
+		}
+		return resp, nil
+	}
+	s := newTestServer(t, WithGRPCUnaryServerInterceptor(clean))
+	md, err := protoregistry.GlobalFiles.FindDescriptorByName(testServiceName + ".Check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	procedure := "/" + testServiceName + "/Check"
+	made := map[string]error{
+		"wrapped": fmt.Errorf("read secret: %w", status.Error(codes.NotFound, "no such secret")),
+		"status":  status.Error(codes.Internal, "secret"),
+		"connect": connect.NewError(connect.CodeNotFound, "no such secret"),
+	}
+	s.ConnectServer().Register(connect.Method{
+		Spec: connect.Spec{Procedure: procedure, StreamType: connect.StreamTypeUnary, Schema: md},
+		Handler: func(_ context.Context, _ connect.Spec, stream connect.ServerStream) error {
+			req := &pbhealth.HealthCheckRequest{}
+			if err := stream.Receive(req); err != nil {
+				return err
+			}
+			return made[req.GetService()]
+		},
+	})
+	runTestServer(t, s)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	for name := range made {
+		for _, opts := range [][]clientOpt{nil, {withTransport(connecthttp.WithProtoJSON())}, {withTransport(connecthttp.WithGRPC())}} {
+			_, _, err := connectClient(s, procedure, opts...).call(ctx, &pbhealth.HealthCheckRequest{Service: name})
+			if cerr, ok := errors.AsType[*connect.Error](err); !ok || cerr.Message() != "cleaned" {
+				t.Errorf("%s: %v, want the interceptor's error", name, err)
+			}
+		}
 	}
 }
 
