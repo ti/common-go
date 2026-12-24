@@ -25,6 +25,9 @@ func (m *Mock) StartTransaction(ctx context.Context) (database.Transaction, erro
 	// transactions (a rollback also undoes writes made outside it since).
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.tables == nil {
+		return nil, errClosed
+	}
 	tx := &mockTransaction{mock: m, tables: make(map[string]*table, len(m.tables)), counters: maps.Clone(m.counters)}
 	for name, t := range m.tables {
 		rows := make([]map[string]any, len(t.data))
@@ -66,6 +69,9 @@ func (t *mockTransaction) Rollback() error {
 	t.rolledBack = true
 	t.mock.mu.Lock()
 	defer t.mock.mu.Unlock()
+	if t.mock.tables == nil {
+		return errClosed
+	}
 	t.mock.tables, t.mock.counters = t.tables, t.counters
 	return nil
 }

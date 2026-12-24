@@ -66,17 +66,21 @@ func withParam(t *testing.T, uri, key, value string) string {
 }
 
 func runConformance(t *testing.T, uri string) {
-	db, err := database.New(t.Context(), uri)
-	if err != nil {
-		t.Fatal(err)
+	open := func(t *testing.T) database.Database {
+		t.Helper()
+		db, err := database.New(t.Context(), uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close(t.Context()) })
+		err = db.(*sql.SQL).Migrate(t.Context(), dbtest.Migrations,
+			migrate.WithDir("migrations"), migrate.WithTable("dbtest_schema_migrations"), migrate.WithLogf(t.Logf))
+		if err != nil {
+			t.Fatalf("Migrate: %v", err)
+		}
+		return db
 	}
-	t.Cleanup(func() { _ = db.Close(t.Context()) })
-	err = db.(*sql.SQL).Migrate(t.Context(), dbtest.Migrations,
-		migrate.WithDir("migrations"), migrate.WithTable("dbtest_schema_migrations"), migrate.WithLogf(t.Logf))
-	if err != nil {
-		t.Fatalf("Migrate: %v", err)
-	}
-	dbtest.Run(t, db, dbtest.Options{})
+	dbtest.Run(t, open(t), dbtest.Options{Open: open})
 }
 
 // A project view (GetDatabase) binds the project as a parameter. It used to

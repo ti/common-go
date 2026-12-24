@@ -129,6 +129,7 @@ Conditions are combined with AND, also several on one field (`rank > 2`, `rank <
 | `ReplaceOne` | | upserts on MongoDB and the mock; use `Repo.Replace` for a replace that never inserts |
 | `Replace` (in bulk, by index keys) | writes whole records over those with the same values in `indexKeys`, empty fields too, and inserts none; the count is that of an update | an error for some of them is a `*database.BulkError`; the others are written |
 | `Update`/`Delete` with an empty condition | | SQL refuses it (`InvalidArgument`); MongoDB and the mock affect every record |
+| `Close` | may come while calls are under way: each of them ends, with its result or an error, a later call fails, and a second `Close` does nothing | the error is the driver's (`client is disconnected`, `sql: database is closed`), `Unavailable` on the mock |
 | regex/LIKE, `$inc`, upsert | not in the interface | use the engine handle (`*sql.SQL`, `*mongo.Mongo`) behind your store interface |
 | Field names from a request | `Repo` accepts only declared fields | On the raw interface SQL checks every identifier against a strict grammar (`InvalidArgument` otherwise); MongoDB passes keys through, including operators such as `$or` and `$where`, so never hand it a request-supplied key unchecked |
 
@@ -352,7 +353,7 @@ Every `Repo` operation runs in an OpenTelemetry client span named `<operation> <
 ## Testing
 
 - Unit-test services against the mock: `database.New(ctx, "mock://local/"+t.Name())`. It implements unique indexes (after `EnsureIndexes`), range and `Contains` conditions, keyset queries and rollback, and returns the same error codes as the real engines.
-- [`dependencies/database/dbtest`](../../dependencies/database/dbtest/dbtest.go) is the conformance suite every backend of this module passes: CRUD and error codes, conditions, scoping, compare-and-swap under concurrent writers, keyset paging and tokens, transactions. Run it against real engines with
+- [`dependencies/database/dbtest`](../../dependencies/database/dbtest/dbtest.go) is the conformance suite every backend of this module passes: CRUD and error codes, conditions, scoping, compare-and-swap under concurrent writers, keyset paging and tokens, transactions, closing (for a backend of your own, set `Options.Open`). Run it against real engines with
 
   ```bash
   TEST_POSTGRES_URI='postgres://user:pass@host:5432/db?sslmode=disable' \

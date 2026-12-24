@@ -140,11 +140,15 @@ func (m *Mongo) DefaultDatabase() *mongo.Database {
 	return m.Database(m.defaultDatabase)
 }
 
-// Close database.
+// Close disconnects the client. A call that comes later fails with
+// mongo.ErrClientDisconnected of the driver, and a second Close does nothing.
+//
+// The client stays where it is: calls that are under way read it.
 func (m *Mongo) Close(ctx context.Context) error {
-	err := m.Disconnect(ctx)
-	m.Client = nil
-	return err
+	if err := m.Disconnect(ctx); !errors.Is(err, mongo.ErrClientDisconnected) {
+		return err
+	}
+	return nil
 }
 
 var (

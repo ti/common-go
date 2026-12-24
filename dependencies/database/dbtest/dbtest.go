@@ -62,6 +62,9 @@ type Options struct {
 	TimePrecision time.Duration
 	// NoTransactions skips the transaction tests (a standalone MongoDB).
 	NoTransactions bool
+	// Open opens another handle on the engine, with the tables of the suite. The
+	// test of Close ends it; without Open that test is skipped.
+	Open func(t *testing.T) database.Database
 }
 
 // Schema is the schema of the suite's collection.
@@ -108,6 +111,7 @@ func Run(t *testing.T, db database.Database, opts Options) {
 		{"PageTokens", s.testPageTokens},
 		{"Transactions", s.testTransactions},
 		{"Counters", s.testCounters},
+		{"Close", s.testClose},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s.reset(t)
@@ -1024,4 +1028,62 @@ func (s *suite) testCounters(t *testing.T) {
 	}))
 	want("orders", 1050, "after commit")
 	want("tickets", 0, "after commit")
+}
+
+// testClose: Close comes while calls are under way, at a shutdown that waits no
+// longer. Such a call ends with its result or with an error, and one that comes
+// later with an error; none of them panics. To close what is closed is no error.
+func (s *suite) testClose(t *testing.T) {
+	if s.opts.Open == nil {
+		t.Skip("Options.Open is not set")
+	}
+	ctx := t.Context()
+	db := s.opts.Open(t)
+	first := database.C{{Key: "id", Value: "i001"}}
+	if err := db.InsertOne(ctx, Table, s.item(1, "alice")); err != nil {
+		t.Fatal(err)
+	}
+	calls := map[string]func() error{
+		"HealthCheck": func() error { return database.HealthCheck(db)(ctx) },
+		"Count":       func() error { _, err := db.Count(ctx, Table, first); return err },
+		"Find":        func() error { return db.Find(ctx, Table, first, nil, 0, &[]*Item{}) },
+		"InsertOne":   func() error { return db.InsertOne(ctx, Table, s.item(2, "alice")) },
+		"UpdateOne": func() error {
+			_, err := db.UpdateOne(ctx, Table, first, database.D{{Key: "title", Value: "t"}})
+			return err
+		},
+		"IncrCounter": func() error { return db.IncrCounter(ctx, CounterTable, "closing", 1, 1) },
+	}
+	var began, callers sync.WaitGroup
+	closed := make(chan struct{})
+	for name, call := range calls {
+		began.Add(1)
+		callers.Go(func() {
+			if err := call(); err != nil {
+				t.Errorf("%s before Close: %v", name, err)
+			}
+			began.Done()
+			for {
+				select {
+				case <-closed:
+					return
+				default:
+					_ = call()
+				}
+			}
+		})
+	}
+	began.Wait()
+	for _, what := range []string{"Close", "a second Close"} {
+		if err := db.Close(ctx); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	close(closed)
+	callers.Wait()
+	for name, call := range calls {
+		if call() == nil {
+			t.Errorf("%s after Close: no error", name)
+		}
+	}
 }

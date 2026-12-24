@@ -20,7 +20,10 @@ func (m *Mock) Insert(ctx context.Context, tableName string, docs any) (count in
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	table := m.getOrCreateTable(tableName)
+	table, err := m.getOrCreateTable(tableName)
+	if err != nil {
+		return 0, err
+	}
 
 	// Check if docs is a slice
 	v := reflect.ValueOf(docs)
@@ -85,7 +88,10 @@ func (m *Mock) update(tableName string, condition database.C, doc any, limit int
 	}
 
 	count := 0
-	current := m.getOrCreateTable(tableName)
+	current, err := m.getOrCreateTable(tableName)
+	if err != nil {
+		return 0, err
+	}
 	changed := &table{data: slices.Clone(current.data)}
 	for i, row := range changed.data {
 		if count == limit {
@@ -117,7 +123,10 @@ func (m *Mock) Replace(_ context.Context, tableName string, indexKeys []string, 
 		indexKeys = []string{"id"}
 	}
 
-	table := m.getOrCreateTable(tableName)
+	table, err := m.getOrCreateTable(tableName)
+	if err != nil {
+		return 0, err
+	}
 
 	replace := func(doc any) error {
 		newRow, err := structToMap(doc)
@@ -171,7 +180,10 @@ func (m *Mock) ReplaceOne(ctx context.Context, tableName string, condition datab
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	table := m.getOrCreateTable(tableName)
+	table, err := m.getOrCreateTable(tableName)
+	if err != nil {
+		return 0, err
+	}
 
 	newRow, err := structToMap(data)
 	if err != nil {
@@ -202,7 +214,10 @@ func (m *Mock) Delete(ctx context.Context, tableName string, condition database.
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	table := m.getOrCreateTable(tableName)
+	table, err := m.getOrCreateTable(tableName)
+	if err != nil {
+		return 0, err
+	}
 
 	// Filter out matching rows
 	newData := make([]map[string]any, 0, len(table.data))
@@ -223,7 +238,10 @@ func (m *Mock) DeleteOne(ctx context.Context, tableName string, condition databa
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	table := m.getOrCreateTable(tableName)
+	table, err := m.getOrCreateTable(tableName)
+	if err != nil {
+		return 0, err
+	}
 
 	// Find and delete first matching row
 	for i, row := range table.data {
@@ -241,7 +259,10 @@ func (m *Mock) Find(ctx context.Context, tableName string, condition database.C,
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	table := m.readTable(tableName)
+	table, err := m.readTable(tableName)
+	if err != nil {
+		return err
+	}
 
 	// Collect matching rows
 	var matches []map[string]any
@@ -273,7 +294,10 @@ func (m *Mock) FindOne(ctx context.Context, tableName string, condition database
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	table := m.readTable(tableName)
+	table, err := m.readTable(tableName)
+	if err != nil {
+		return err
+	}
 
 	for _, row := range table.data {
 		if matchConditions(row, condition) {
@@ -289,7 +313,10 @@ func (m *Mock) FindRows(ctx context.Context, tableName string, condition databas
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	table := m.readTable(tableName)
+	table, err := m.readTable(tableName)
+	if err != nil {
+		return nil, err
+	}
 
 	// Collect matching rows
 	var matches []map[string]any
@@ -323,7 +350,10 @@ func (m *Mock) Exist(ctx context.Context, tableName string, condition database.C
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	table := m.readTable(tableName)
+	table, err := m.readTable(tableName)
+	if err != nil {
+		return false, err
+	}
 
 	for _, row := range table.data {
 		if matchConditions(row, condition) {
@@ -339,7 +369,10 @@ func (m *Mock) Count(ctx context.Context, tableName string, condition database.C
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	table := m.readTable(tableName)
+	table, err := m.readTable(tableName)
+	if err != nil {
+		return 0, err
+	}
 
 	count := int64(0)
 	for _, row := range table.data {

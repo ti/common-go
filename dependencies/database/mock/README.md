@@ -467,7 +467,7 @@ The mock passes the same conformance suite (`dependencies/database/dbtest`) as P
 - `database.EnsureIndexes(ctx, db, table, database.Index{Fields: ..., Unique: true})` makes inserts, updates and replacements that would give two records the same value fail with `AlreadyExists`. Without it the mock has no unique constraints.
 - `FindAfter` / `Repo.List` keyset paging.
 - `Rollback` restores the state at `StartTransaction` (one transaction at a time; concurrent transactions are not isolated).
-- `HealthCheck` fails after `Close`.
+- After `Close` every call fails (`Unavailable`), `HealthCheck` too; a second `Close` does nothing.
 
 Not modelled: the `project` of `GetDatabase` (the handle is returned unchanged), `UpdateOne` returning `NotFound` like MongoDB (it returns `0, nil` like SQL; `database.Repo` hides the difference), JSON sub-field conditions.
 

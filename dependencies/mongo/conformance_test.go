@@ -2,13 +2,17 @@ package mongo_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
 
+	"go.mongodb.org/mongo-driver/v2/bson"
+	driver "go.mongodb.org/mongo-driver/v2/mongo"
+
 	"github.com/ti/common-go/dependencies/database"
 	"github.com/ti/common-go/dependencies/database/dbtest"
-	_ "github.com/ti/common-go/dependencies/mongo"
+	"github.com/ti/common-go/dependencies/mongo"
 )
 
 // The conformance suite against a real MongoDB. Set the URI to run it; the
@@ -20,15 +24,46 @@ func TestConformanceMongo(t *testing.T) {
 	if uri == "" {
 		t.Skip("TEST_MONGODB_URI is not set")
 	}
-	db, err := database.New(t.Context(), uri)
+	open := func(t *testing.T) database.Database {
+		t.Helper()
+		db, err := database.New(t.Context(), uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close(t.Context()) })
+		return db
+	}
+	dbtest.Run(t, open(t), dbtest.Options{
+		TimePrecision:  time.Millisecond, // BSON dates are milliseconds
+		NoTransactions: os.Getenv("TEST_MONGODB_STANDALONE") != "",
+		Open:           open,
+	})
+}
+
+// The client itself, which a service uses for what the interface does not have,
+// answers after Close as well: with the driver's error.
+func TestClosedClient(t *testing.T) {
+	uri := os.Getenv("TEST_MONGODB_URI")
+	if uri == "" {
+		t.Skip("TEST_MONGODB_URI is not set")
+	}
+	m, err := mongo.New(t.Context(), uri)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close(t.Context()) })
-	dbtest.Run(t, db, dbtest.Options{
-		TimePrecision:  time.Millisecond, // BSON dates are milliseconds
-		NoTransactions: os.Getenv("TEST_MONGODB_STANDALONE") != "",
-	})
+	if err := m.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for name, call := range map[string]func() error{
+		"a collection": func() error { return m.Collection(dbtest.Table).FindOne(t.Context(), bson.D{}).Err() },
+		"the database": func() error {
+			return m.DefaultDatabase().RunCommand(t.Context(), bson.D{{Key: "ping", Value: 1}}).Err()
+		},
+	} {
+		if err := call(); !errors.Is(err, driver.ErrClientDisconnected) {
+			t.Errorf("%s after Close: %v, want %v", name, err, driver.ErrClientDisconnected)
+		}
+	}
 }
 
 // Two transactions writing the same document: MongoDB aborts the second one

@@ -136,7 +136,7 @@ func (m *Mongo) EnsureIndexes(ctx context.Context, table string, indexes ...data
 // HealthCheck implements database.HealthChecker with a ping of the primary.
 func (m *Mongo) HealthCheck(ctx context.Context) error {
 	if m.Client == nil {
-		return errors.New("mongo client is closed")
+		return errors.New("mongo client is not connected")
 	}
 	return m.Ping(ctx, readpref.Primary())
 }
