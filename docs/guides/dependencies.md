@@ -72,7 +72,7 @@ Group names are matched case-insensitively; groups without configuration are ski
 | same, or `*mongo.Mongo` | `mongodb` | `mongodb://user:pass@host:27017/db?authSource=admin` | blank-import `dependencies/mongo`; the path (database) is required |
 | same | `mock` | `mock://local/db` | in-memory; blank-import `dependencies/database/mock` |
 | `*redis.Redis` | `redis`, `rediss` (TLS) | `redis://user:pass@h1:6379,h2:6379?db=0&client=app` | the database is `?db=N` or the path `/N` (0 without either; two different ones are an error), `master=` (Sentinel), `cache=true` (client-side cache), `shuffle=true`, `timeout=3s` ([how long an answer may take](#when-redis-does-not-answer)) |
-| `*broker.Broker` | `kafka` | `kafka://user:pass@b1:9092,b2:9092/default-topic?v=2.8.0&tls=true` | blank-import `dependencies/broker/kafka`; Kafka protocol version defaults to 2.0.0 |
+| `*broker.Broker` | `kafka` | `kafka://user:pass@b1:9092,b2:9092/default-topic?v=2.8.0&tls=true` | blank-import `dependencies/broker/kafka`; Kafka protocol version defaults to 2.0.0; `ca=/path/ca.crt` (with `tls=true`) for brokers whose certificates an authority of your own has signed; [a client of your own](#a-kafka-client-of-your-own) |
 | `*mqlru.Lru` | `cache` or a broker scheme | `cache://memory?ttl=5m&capacity=10000` | in-process TTL cache; with a broker URI (`kafka://...?ttl=5m`) invalidations are shared across instances; `touch=false`, `mq=false` |
 | `*dephttp.HTTP` | `http`, `https`, custom resolvers | `http://host:8080/base?timeout=3s&try=2` | see [http-client.md](http-client.md) |
 | `*oidc.Provider` | `oidc` | `oidc://client:secret@account.example.com?groups=admin` | OIDC token validation and access rules; see [oidc.md](oidc.md) |
@@ -88,6 +88,23 @@ With `redis://...?timeout=3s` a command that has no answer after three seconds f
 - It comes at once during an outage. A loop that asks Redis has to pause by itself.
 - A command that waits for news by itself has the time of its `BLOCK` on top (`XREAD`, `XREADGROUP`). For the others that wait (`BLPOP`), for a subscription, a stream of results and a dedicated client the context says how long. The locker has times of its own.
 - For a client that is made in another way there is `redis.WithTimeout(client, 3*time.Second)`.
+
+## A Kafka client of your own
+
+`broker.Broker` hides what every broker does not have. A service that needs the partition, offset, key or time of a message, or that keeps its position itself, makes a [sarama](https://github.com/IBM/sarama) client from the same URL:
+
+```go
+import "github.com/ti/common-go/dependencies/broker/kafka"
+
+addrs, config, err := kafka.Config(u) // addresses, version, SASL, TLS and the authority, as the broker takes them
+if err != nil {
+	return err
+}
+config.Consumer.Offsets.Initial = sarama.OffsetOldest
+client, err := sarama.NewClient(addrs, config)
+```
+
+Each call returns a new configuration, which you may change.
 
 ## Options
 
