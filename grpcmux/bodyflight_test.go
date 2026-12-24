@@ -284,6 +284,65 @@ func TestBodyReceiveTimeout(t *testing.T) {
 	}
 }
 
+// A small body has the same time as a large one, although it takes no place,
+// and so has each message of a stream from its first byte.
+func TestReceiveTimeoutOfSmallBodies(t *testing.T) {
+	one := BodyRoom{Bytes: large, PerCaller: large}
+	const timeout = 200 * time.Millisecond
+	s, g := flightServer(t, InFlightBodies{Receiving: one, Handling: &one, ReceiveTimeout: timeout.String()})
+
+	var begun bytes.Buffer
+	writeEnvelope(&begun, 0, jsonOf(small))
+	for name, one := range map[string]struct{ head, body string }{
+		"with its length": {
+			fmt.Sprintf("POST %s HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n", testCheckPath, small), "{",
+		},
+		"in chunks": {
+			fmt.Sprintf("POST %s HTTP/1.1\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n", testCheckPath), "1\r\n{\r\n",
+		},
+		"a message of a stream": {
+			fmt.Sprintf("POST %s HTTP/1.1\r\nContent-Type: application/connect+json\r\nContent-Length: %d\r\n", streamWatchPath, begun.Len()),
+			begun.String()[:envelopeSize+1],
+		},
+		"nothing of the only message": {
+			fmt.Sprintf("POST %s HTTP/1.1\r\nContent-Type: application/connect+json\r\nContent-Length: %d\r\n", streamWatchPath, begun.Len()), "",
+		},
+		"the length of a message": {
+			fmt.Sprintf("POST %s HTTP/1.1\r\nContent-Type: application/connect+json\r\nContent-Length: %d\r\n", streamWatchPath, begun.Len()),
+			begun.String()[:2],
+		},
+	} {
+		conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", s.opts.httpAddr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = fmt.Fprintf(conn, "%sHost: x\r\n\r\n%s", one.head, one.body)
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Errorf("%s: it is still open: %v", name, err)
+			continue
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if !strings.Contains(string(b), "the request body took longer than 200ms to arrive") {
+			t.Errorf("%s: %d %s", name, resp.StatusCode, b)
+		}
+	}
+
+	// It ends with the body: a call that takes longer is not cut, nor is the next one on its connection.
+	for name, client := range map[string]*http.Client{"HTTP/1.1": http.DefaultClient, "HTTP/2": h2cClient} {
+		done := make(chan answer, 1)
+		go func() { done <- trySend(t.Context(), client, s, call(testCheckPath, "a", holding(small))) }()
+		<-g.entered
+		time.Sleep(3 * timeout)
+		g.open <- struct{}{}
+		wantAnswer(t, name+", a call that takes longer", <-done, 200)
+		wantAnswer(t, name+", the next on the connection", send(t, client, s, call(testCheckPath, "a", jsonOf(small))), 200)
+	}
+}
+
 // The time to arrive is for a message, not for the stream: one that says
 // nothing for longer, in either direction, goes on after it.
 func TestReceiveTimeoutOfStreams(t *testing.T) {

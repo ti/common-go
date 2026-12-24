@@ -45,7 +45,7 @@ A limit for one body does not say how many there are at once. With `inFlight` a 
 | `handling` | not set | The place of bodies that have arrived, until their answers begin. Not set: they stay in `receiving` |
 | `uploads` | not set | The place of the methods with `upload: true` in their rule, from the first byte until the answer begins. Not set: that place is in `receiving` |
 | `wait` | `5s` | How long a call waits for a place; `0` not at all |
-| `receiveTimeout` | `1m` | How long a body that has a place may take to arrive; `0` or `none` any time. It ends with the body, so it does not limit a call or its response |
+| `receiveTimeout` | `1m` | How long a body may take to arrive, a small one too; `0` or `none` any time. It ends with the body, so it does not limit a call or its response. In a stream of requests it is for each message from its first byte, not for the pause before one |
 
 Each place has `bytes`, what all callers take together, and `perCaller`, what one of them takes (default: a quarter), so that nobody keeps the others out. The largest body a method accepts has to fit into `perCaller`; the server does not start otherwise.
 
