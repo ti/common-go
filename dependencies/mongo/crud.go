@@ -158,7 +158,7 @@ func (m *Mongo) Replace(ctx context.Context, table string, indexKeys []string, d
 		if err != nil {
 			return 0, convertToStatusError(table, err)
 		}
-		return int(ret.ModifiedCount), nil
+		return int(ret.MatchedCount), nil
 	}
 	if data.Len() == 0 {
 		return 0, errors.New("no insert data found")
@@ -173,7 +173,7 @@ func (m *Mongo) Replace(ctx context.Context, table string, indexKeys []string, d
 	}
 	ret, err := col.BulkWrite(ctx, bulkModels, options.BulkWrite().SetOrdered(false))
 	if ret != nil {
-		count = int(ret.ModifiedCount)
+		count = int(ret.MatchedCount)
 	}
 	if err != nil {
 		if ok, errResp := getBulkError(err); ok {

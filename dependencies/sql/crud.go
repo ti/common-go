@@ -204,7 +204,7 @@ func (s *SQL) Replace(ctx context.Context, table string, indexKeys []string, doc
 	isSlice := data.Kind() == reflect.Slice
 	if !isSlice {
 		conds, doc := s.getFilterByIndexKeys(indexKeysMap, docs)
-		return s.update(ctx, table, conds, doc, true)
+		return s.replace(ctx, table, conds, doc)
 	}
 	errResp := &database.BulkError{}
 	dataLen := data.Len()
@@ -214,7 +214,7 @@ func (s *SQL) Replace(ctx context.Context, table string, indexKeys []string, doc
 	for i := range dataLen {
 		conds, doc := s.getFilterByIndexKeys(indexKeysMap, data.Index(i).Interface())
 		// TODO: performance optimization
-		n, err := s.update(ctx, table, conds, doc, true)
+		n, err := s.replace(ctx, table, conds, doc)
 		if err != nil {
 			errResp.Elements = append(errResp.Elements, &database.BulkElement{
 				Index:   i,
@@ -227,6 +227,18 @@ func (s *SQL) Replace(ctx context.Context, table string, indexKeys []string, doc
 		return count, errResp
 	}
 	return
+}
+
+// replace writes doc over the records that conds find, and returns how many they
+// are. MySQL leaves out those that already are what doc says, so when it answers
+// that there is none, they are counted.
+func (s *SQL) replace(ctx context.Context, table string, conds database.C, doc database.D) (int, error) {
+	n, err := s.update(ctx, table, conds, doc, true)
+	if err != nil || n > 0 || s.scheme != schemeMysql {
+		return n, err
+	}
+	there, err := s.Count(ctx, table, conds)
+	return int(there), err
 }
 
 func (s *SQL) getFilterByIndexKeys(indexKeysMap map[string]int, data any) (database.C, database.D) {

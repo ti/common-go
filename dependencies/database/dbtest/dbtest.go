@@ -851,6 +851,12 @@ func (s *suite) testReplace(t *testing.T) {
 	if n, err := s.db.Replace(ctx, Table, byID, []*Item{bare("i002", "two"), bare("i003", "three")}); err != nil || n != 2 {
 		t.Errorf("Replace two = %d, %v", n, err)
 	}
+	if n, err := s.db.Replace(ctx, Table, byID, bare("i001", "one")); err != nil || n != 1 {
+		t.Errorf("Replace one by the same = %d, %v; want 1, it is there", n, err)
+	}
+	if n, err := s.db.Replace(ctx, Table, byID, []*Item{bare("i002", "two"), bare("i009", "nine"), bare("i003", "3")}); err != nil || n != 2 {
+		t.Errorf("Replace three: the same, one that is not there, another = %d, %v; want 2", n, err)
+	}
 	if n, err := s.db.Replace(ctx, Table, byID, bare("i009", "nine")); err != nil || n != 0 {
 		t.Errorf("Replace one that is not there = %d, %v; want 0", n, err)
 	}

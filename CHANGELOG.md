@@ -165,7 +165,7 @@ Only added. A Kafka URL without `ca` works as before.
 
 ### Changed
 
-- **`Replace` inserts nothing on the mock either**, as on SQL and MongoDB, and its count is that of an update on every backend: the records that were there. SQL counted every record it was given (R1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#9-replacements)).
+- **`Replace` inserts nothing on the mock either**, as on SQL and MongoDB, and its count is how many of the records were there, on every backend. SQL counted every record it was given. One that already was what is written counts too, although MySQL, and MongoDB for a record with its `_id`, do not report it as changed: what the count says is missing can be inserted (R1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#9-replacements)).
 
 `dbtest` tests replacements on every backend (`Replace`).
 

@@ -127,7 +127,7 @@ Conditions are combined with AND, also several on one field (`rank > 2`, `rank <
 | A field without a value (NULL, or absent) | is in no range: `Lt`, `Lte`, `Gt` and `Gte` do not find the record, so "due before now" leaves out what has no date | `Ne` and `Nin` find it on MongoDB and the mock, not on SQL. Ascending order puts it first, on PostgreSQL last |
 | `UpdateOne` when nothing matches | | SQL and the mock return `0, nil`; MongoDB returns `NotFound`. `Repo` hides the difference |
 | `ReplaceOne` | | upserts on MongoDB and the mock; use `Repo.Replace` for a replace that never inserts |
-| `Replace` (in bulk, by index keys) | writes whole records over those with the same values in `indexKeys`, empty fields too, and inserts none; the count is that of an update | an error for some of them is a `*database.BulkError`; the others are written |
+| `Replace` (in bulk, by index keys) | writes whole records over those with the same values in `indexKeys`, empty fields too, and inserts none; the count is how many were there, also when they were the same already | an error for some of them is a `*database.BulkError`; the others are written |
 | `Update`/`Delete` with an empty condition | | SQL refuses it (`InvalidArgument`); MongoDB and the mock affect every record |
 | `Close` | may come while calls are under way: each of them ends, with its result or an error, a later call fails, and a second `Close` does nothing | the error is the driver's (`client is disconnected`, `sql: database is closed`), `Unavailable` on the mock |
 | regex/LIKE, upsert | not in the interface | use the engine handle (`*sql.SQL`, `*mongo.Mongo`) behind your store interface |
