@@ -23,15 +23,15 @@ As a dependency field: `Users *dephttp.HTTP` with `users: http://users.svc:8080?
 - **Response** (`respDataPtr`): `*string` or `*[]byte` receive the raw body; a `proto.Message` is decoded with protojson (unknown fields ignored); anything else is decoded with `encoding/json` (field names matched case-insensitively, as usual for third-party JSON). `nil` discards the body.
 - **Status**: a non-2xx response returns `status.Error(codes.Code(httpStatus), ...)`, so `status.Code(err)` is the HTTP status number.
 
-`Download(ctx, url, w)` streams a GET response into a writer. `Client()` returns the underlying `*http.Client`.
+`Download(ctx, url, w)` streams a GET response into a writer. `Client()` returns the underlying `*http.Client`, which does not retry ([below](#retries-for-an-httpclient-of-your-own)).
 
 ## URI parameters
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `timeout=5s` | `10s` | Whole-request timeout |
-| `try=N` | `0` | Retry up to N times |
-| `backoff=100ms` | `100ms` | Base retry delay; doubles per attempt with jitter, capped at max(2s, backoff) |
+| `timeout=5s` | `10s` | Timeout of one attempt, with its answer. The context is the limit for all of them |
+| `try=N` | `0` | Retry `Request` and `Download` up to N times, at most 10 |
+| `backoff=100ms` | `100ms` | Base retry delay, at least 1ms; doubles per attempt with jitter, capped at max(2s, backoff) |
 | `retryNonIdempotent=true` | off | Also retry POST/PATCH after the request may have reached the server |
 | `proxy=http://host:port` | environment (`HTTPS_PROXY`, ...) | Proxy for this client |
 | `maxIdlePerHost=N` | `64` | Idle connections kept per host |
@@ -47,10 +47,27 @@ As a dependency field: `Users *dephttp.HTTP` with `users: http://users.svc:8080?
 
 A retry happens when attempts remain and:
 
-- the connection could not be established (dial error): always, because the request was never sent;
+- no connection came about (dial, TLS handshake, proxy): always, because the request was never sent;
 - another transport error, or a `502`, `503` or `504` response: only if the request is safe to repeat, meaning the method is idempotent (GET, HEAD, OPTIONS, TRACE, PUT, DELETE), or the request has an `Idempotency-Key` header, or `retryNonIdempotent=true`.
 
-Retries wait with jittered exponential backoff and stop as soon as the context is done.
+Before a retry the client waits: the backoff, or the `Retry-After` of the answer (seconds or a date) when that is longer. It does not wait in vain. When the context would end first, or `Retry-After` is longer than `timeout` or than 30s, the answer that is there is the result, at once. The end of the context ends the wait.
+
+A timeout of the client or of the context is not retried. The body of an answer that is dropped is closed; the transport reads what is left of a short one, so that the connection is used again.
+
+### Retries for an `http.Client` of your own
+
+`dephttp.Retry(next, tries, backoff)` is the same for any `http.RoundTripper`, for an SDK that takes an `*http.Client` for example:
+
+```go
+client := &http.Client{
+	Timeout:   10 * time.Second, // for all attempts together
+	Transport: dephttp.Retry(http.DefaultTransport, 2, 0), // up to 2 retries, backoff 100ms
+}
+```
+
+- `Timeout` of the `http.Client` spans all attempts and the waits between them; with `try=N` it is the time of one attempt. Leave room for a second one.
+- A request with a body is sent again only if it has a `GetBody`, which `http.NewRequest` sets for a `bytes.Reader`, a `bytes.Buffer` and a `strings.Reader`. Any other body can be read once: such a request is repeated only when it was not sent.
+- Use one of the two. A client with `try=N` on a transport with `Retry` multiplies the attempts.
 
 ## Connection pooling and proxies
 
