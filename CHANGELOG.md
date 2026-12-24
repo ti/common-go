@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [The limit for answers of an issuer](#the-limit-for-answers-of-an-issuer-unreleased) | unreleased | 2026-12-23 |
 | [The mock reads like the servers](#the-mock-reads-like-the-servers-unreleased) | unreleased | 2026-12-23 |
 | [A limit for answers over HTTP](#a-limit-for-answers-over-http-unreleased) | unreleased | 2026-12-23 |
 | [Retries over HTTP](#retries-over-http-unreleased) | unreleased | 2026-12-23 |
@@ -34,6 +35,12 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## The limit for answers of an issuer (unreleased)
+
+### Changed
+
+- **`dependencies/oidc` reads at most 1 MiB of a discovery document and of a JWKS**, the limit that the answer with a token has. More is an error (Y1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#18-the-limit-for-answers-of-an-issuer)).
 
 ## The mock reads like the servers (unreleased)
 
