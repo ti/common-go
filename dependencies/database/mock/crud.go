@@ -4,9 +4,13 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/ti/common-go/dependencies/database"
 )
@@ -16,7 +20,10 @@ func (m *Mock) Insert(ctx context.Context, tableName string, docs any) (count in
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	table := m.getOrCreateTable(tableName)
+	table, err := m.getOrCreateTable(tableName)
+	if err != nil {
+		return 0, err
+	}
 
 	// Check if docs is a slice
 	v := reflect.ValueOf(docs)
@@ -60,80 +67,61 @@ func (m *Mock) InsertOne(ctx context.Context, tableName string, data any) error 
 	return err
 }
 
-// Update updates documents matching the condition
-func (m *Mock) Update(ctx context.Context, tableName string, condition database.C, doc any) (count int, err error) {
+// Update sets the fields of doc on every record that matches: all of them, or
+// none when a unique index refuses one.
+func (m *Mock) Update(_ context.Context, tableName string, condition database.C, doc any) (count int, err error) {
+	return m.update(tableName, condition, doc, math.MaxInt)
+}
+
+// UpdateOne sets the fields of doc on the first record that matches.
+func (m *Mock) UpdateOne(_ context.Context, tableName string, condition database.C, doc any) (count int, err error) {
+	return m.update(tableName, condition, doc, 1)
+}
+
+func (m *Mock) update(tableName string, condition database.C, doc any, limit int) (int, error) {
+	if err := database.CheckUpdate(doc); err != nil {
+		return 0, err
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	table := m.getOrCreateTable(tableName)
+	set, err := setOf(doc)
+	if err != nil {
+		return 0, err
+	}
 
-	// Convert doc to map
-	var updates map[string]any
-	switch v := doc.(type) {
-	case database.D:
-		updates = make(map[string]any)
-		for _, e := range v {
-			// Normalize key to snake_case
-			normalizedKey := normalizeKey(e.Key)
-			updates[normalizedKey] = e.Value
+	count := 0
+	current, err := m.getOrCreateTable(tableName)
+	if err != nil {
+		return 0, err
+	}
+	changed := &table{data: slices.Clone(current.data)}
+	for i, row := range changed.data {
+		if count == limit {
+			break
 		}
-	default:
-		updates, err = structToMap(doc)
-		if err != nil {
+		if !matchConditions(row, condition) {
+			continue
+		}
+		row = maps.Clone(row)
+		if err := apply(row, set); err != nil {
 			return 0, err
 		}
-	}
-
-	// Update matching rows
-	for i := range table.data {
-		if matchConditions(table.data[i], condition) {
-			maps.Copy(table.data[i], updates)
-			count++
+		if err := m.checkUnique(tableName, changed, row, i); err != nil {
+			return 0, err
 		}
+		changed.data[i] = row
+		count++
 	}
+	current.data = changed.data
 
 	return count, nil
 }
 
-// UpdateOne updates a single document matching the condition
-func (m *Mock) UpdateOne(ctx context.Context, tableName string, condition database.C, doc any) (count int, err error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	table := m.getOrCreateTable(tableName)
-
-	// Convert doc to map
-	var updates map[string]any
-	switch v := doc.(type) {
-	case database.D:
-		updates = make(map[string]any)
-		for _, e := range v {
-			// Normalize key to snake_case
-			normalizedKey := normalizeKey(e.Key)
-			updates[normalizedKey] = e.Value
-		}
-	default:
-		updates, err = structToMap(doc)
-		if err != nil {
-			return 0, err
-		}
-	}
-
-	// Update first matching row
-	for i := range table.data {
-		if matchConditions(table.data[i], condition) {
-			maps.Copy(table.data[i], updates)
-			return 1, nil
-		}
-	}
-
-	return 0, nil
-}
-
-// Replace replaces documents by index keys (upsert semantics: replace if found, insert if not).
-// indexKeys specifies which fields to use as the match condition.
-// If indexKeys is empty, "_id" / "id" is used as default.
-func (m *Mock) Replace(ctx context.Context, tableName string, indexKeys []string, docs any) (count int, err error) {
+// Replace writes each document over the record with the same values in the index
+// keys ("id" when there are none). One that is not there is not inserted.
+func (m *Mock) Replace(_ context.Context, tableName string, indexKeys []string, docs any) (count int, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -141,54 +129,53 @@ func (m *Mock) Replace(ctx context.Context, tableName string, indexKeys []string
 		indexKeys = []string{"id"}
 	}
 
-	table := m.getOrCreateTable(tableName)
-
-	v := reflect.ValueOf(docs)
-	if v.Kind() == reflect.Pointer {
-		v = v.Elem()
+	table, err := m.getOrCreateTable(tableName)
+	if err != nil {
+		return 0, err
 	}
 
-	var items []any
-	if v.Kind() == reflect.Slice {
-		if v.Len() == 0 {
-			return 0, fmt.Errorf("no insert data found")
+	replace := func(doc any) error {
+		newRow, err := structToMap(doc)
+		if err != nil {
+			return err
 		}
-		items = make([]any, v.Len())
-		for i := range v.Len() {
-			items[i] = v.Index(i).Interface()
-		}
-	} else {
-		items = []any{docs}
-	}
-
-	for _, item := range items {
-		newRow, convErr := structToMap(item)
-		if convErr != nil {
-			return count, convErr
-		}
-
-		// Build condition from index keys
-		cond := make(database.C, 0, len(indexKeys))
-		for _, key := range indexKeys {
-			normalizedKey := normalizeKey(key)
-			if val, ok := newRow[normalizedKey]; ok {
-				cond = append(cond, database.CE{Key: normalizedKey, Value: val})
+		cond := make(database.C, len(indexKeys))
+		for i, key := range indexKeys {
+			value, ok := newRow[normalizeKey(key)]
+			if !ok {
+				return status.Errorf(codes.InvalidArgument, "replace %s: the record has no %s", tableName, key)
 			}
+			cond[i] = database.CE{Key: key, Value: value}
 		}
-
-		// Find and replace, or insert if not found
-		replaced := false
-		for i := range table.data {
-			if matchConditions(table.data[i], cond) {
-				table.data[i] = newRow
-				replaced = true
-				break
-			}
+		i := slices.IndexFunc(table.data, func(row map[string]any) bool { return matchConditions(row, cond) })
+		if i < 0 {
+			return nil
 		}
-		if !replaced {
-			table.data = append(table.data, newRow)
+		if err := m.checkUnique(tableName, table, newRow, i); err != nil {
+			return err
 		}
+		table.data[i] = newRow
 		count++
+		return nil
+	}
+
+	v := reflect.Indirect(reflect.ValueOf(docs))
+	if v.Kind() != reflect.Slice {
+		err = replace(docs)
+		return count, err
+	}
+	if v.Len() == 0 {
+		return 0, fmt.Errorf("no insert data found")
+	}
+
+	failed := &database.BulkError{}
+	for i := range v.Len() {
+		if err := replace(v.Index(i).Interface()); err != nil {
+			failed.Elements = append(failed.Elements, &database.BulkElement{Index: i, Message: err.Error()})
+		}
+	}
+	if len(failed.Elements) > 0 {
+		return count, failed
 	}
 
 	return count, nil
@@ -199,7 +186,10 @@ func (m *Mock) ReplaceOne(ctx context.Context, tableName string, condition datab
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	table := m.getOrCreateTable(tableName)
+	table, err := m.getOrCreateTable(tableName)
+	if err != nil {
+		return 0, err
+	}
 
 	newRow, err := structToMap(data)
 	if err != nil {
@@ -209,6 +199,9 @@ func (m *Mock) ReplaceOne(ctx context.Context, tableName string, condition datab
 	// Replace first matching row
 	for i := range table.data {
 		if matchConditions(table.data[i], condition) {
+			if err := m.checkUnique(tableName, table, newRow, i); err != nil {
+				return 0, err
+			}
 			table.data[i] = newRow
 			return 1, nil
 		}
@@ -227,7 +220,10 @@ func (m *Mock) Delete(ctx context.Context, tableName string, condition database.
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	table := m.getOrCreateTable(tableName)
+	table, err := m.getOrCreateTable(tableName)
+	if err != nil {
+		return 0, err
+	}
 
 	// Filter out matching rows
 	newData := make([]map[string]any, 0, len(table.data))
@@ -248,7 +244,10 @@ func (m *Mock) DeleteOne(ctx context.Context, tableName string, condition databa
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	table := m.getOrCreateTable(tableName)
+	table, err := m.getOrCreateTable(tableName)
+	if err != nil {
+		return 0, err
+	}
 
 	// Find and delete first matching row
 	for i, row := range table.data {
@@ -266,7 +265,10 @@ func (m *Mock) Find(ctx context.Context, tableName string, condition database.C,
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	table := m.readTable(tableName)
+	table, err := m.readTable(tableName)
+	if err != nil {
+		return err
+	}
 
 	// Collect matching rows
 	var matches []map[string]any
@@ -298,7 +300,10 @@ func (m *Mock) FindOne(ctx context.Context, tableName string, condition database
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	table := m.readTable(tableName)
+	table, err := m.readTable(tableName)
+	if err != nil {
+		return err
+	}
 
 	for _, row := range table.data {
 		if matchConditions(row, condition) {
@@ -314,7 +319,10 @@ func (m *Mock) FindRows(ctx context.Context, tableName string, condition databas
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	table := m.readTable(tableName)
+	table, err := m.readTable(tableName)
+	if err != nil {
+		return nil, err
+	}
 
 	// Collect matching rows
 	var matches []map[string]any
@@ -348,7 +356,10 @@ func (m *Mock) Exist(ctx context.Context, tableName string, condition database.C
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	table := m.readTable(tableName)
+	table, err := m.readTable(tableName)
+	if err != nil {
+		return false, err
+	}
 
 	for _, row := range table.data {
 		if matchConditions(row, condition) {
@@ -364,7 +375,10 @@ func (m *Mock) Count(ctx context.Context, tableName string, condition database.C
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	table := m.readTable(tableName)
+	table, err := m.readTable(tableName)
+	if err != nil {
+		return 0, err
+	}
 
 	count := int64(0)
 	for _, row := range table.data {

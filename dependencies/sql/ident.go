@@ -39,6 +39,14 @@ func checkTable(table string) error {
 
 func checkConds(conds database.C) error {
 	for _, c := range conds {
+		if alternatives, ok := c.Alternatives(); ok {
+			for _, alternative := range alternatives {
+				if err := checkConds(alternative); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		if !condKeyRE.MatchString(c.Key) {
 			return invalidIdent("condition field", c.Key)
 		}

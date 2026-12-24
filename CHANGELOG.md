@@ -9,6 +9,22 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | Section | Commits | Dates |
 |---|---|---|
 | [Kafka: an authority of one's own, a client of one's own](#kafka-an-authority-of-ones-own-a-client-of-ones-own-unreleased) | unreleased | 2026-12-23 |
+| [A small request body has to arrive in time too](#a-small-request-body-has-to-arrive-in-time-too-unreleased) | unreleased | 2026-12-23 |
+| [An interceptor's error is the one that is sent](#an-interceptors-error-is-the-one-that-is-sent-unreleased) | unreleased | 2026-12-24 |
+| [An outage of Redis costs one wait](#an-outage-of-redis-costs-one-wait-unreleased) | unreleased | 2026-12-23 |
+| [The limit for answers of an issuer](#the-limit-for-answers-of-an-issuer-unreleased) | unreleased | 2026-12-23 |
+| [The mock reads like the servers](#the-mock-reads-like-the-servers-unreleased) | unreleased | 2026-12-23 |
+| [A limit for answers over HTTP](#a-limit-for-answers-over-http-unreleased) | unreleased | 2026-12-23 |
+| [Retries over HTTP](#retries-over-http-unreleased) | unreleased | 2026-12-23 |
+| [Changes in one step](#changes-in-one-step-unreleased) | unreleased | 2026-12-23 |
+| [When Redis does not answer](#when-redis-does-not-answer-unreleased) | unreleased | 2026-12-23 |
+| [A caller that has gone](#a-caller-that-has-gone-unreleased) | unreleased | 2026-12-23 |
+| [Closing a database](#closing-a-database-unreleased) | unreleased | 2026-12-23 |
+| [Connections in the PRE_STOP wait](#connections-in-the-pre_stop-wait-unreleased) | unreleased | 2026-12-23 |
+| [Replacements](#replacements-unreleased) | unreleased | 2026-12-23 |
+| [The mock writes like the servers](#the-mock-writes-like-the-servers-unreleased) | unreleased | 2026-12-23 |
+| [Alternatives in conditions](#alternatives-in-conditions-unreleased) | unreleased | 2026-12-23 |
+| [The mock compares like the servers](#the-mock-compares-like-the-servers-unreleased) | unreleased | 2026-12-23 |
 | [The value of a panic stays in the log](#the-value-of-a-panic-stays-in-the-log-unreleased) | unreleased | 2026-12-22 |
 | [Limits for request bodies](#limits-for-request-bodies-unreleased) | unreleased | 2026-12-22 |
 | [Redis database in the path, no credentials in errors](#redis-database-in-the-path-no-credentials-in-errors-unreleased) | unreleased | 2026-12-22 |
@@ -32,6 +48,156 @@ Only added. A Kafka URL without `ca` works as before.
 
 - **`ca=/path/ca.crt` in a Kafka URL** names the authorities that may have signed the certificates of the brokers, in place of those of the system. A cluster with certificates of its own could be reached only by adding its authority to the image. It needs `tls=true`: without it the URL is refused, so that no password goes over the network in clear because one word is missing.
 - **`kafka.Config(u)`**: the addresses and the sarama configuration that a Kafka URL describes, for a client of one's own. `broker.MQ` does not have the partition, offset, key and time of a message, and a service that needs them had to read the URL itself. The guide has [an example](docs/guides/dependencies.md#a-kafka-client-of-your-own).
+
+## A small request body has to arrive in time too (unreleased)
+
+### Changed
+
+- **`inFlight.receiveTimeout` (default `1m`) holds for every request body on the HTTP port that a limit applies to, not only for one above `freeBytes`.** A body that takes longer fails with `DEADLINE_EXCEEDED`, as a large one did. In a stream of requests the time is for each message, from its first byte: a stream that is quiet between two messages is not cut. **What to do:** nothing, unless clients send small bodies over more than a minute; then set `receiveTimeout`. Without `inFlight` nothing changes. The guide is [docs/guides/request-bodies.md](docs/guides/request-bodies.md).
+
+## An interceptor's error is the one that is sent (unreleased)
+
+### Security
+
+- **On the HTTP port the caller of a unary method on `Server.ConnectServer` gets the error an interceptor made of the handler's.** Where the interceptor kept the code and changed only the message or the details, the handler's own error was sent, with whatever it was wrapped in for the log. Native gRPC, REST and streams did not do that. An error the chain passes through unchanged is sent as before, with its details. **What to do:** nothing, unless a test compares the longer message.
+
+## An outage of Redis costs one wait (unreleased)
+
+### Fixed
+
+- **With `timeout=` in the URI of a `*redis.Redis`, or `redis.WithTimeout`, a caller no longer waits twice in an outage.** The driver can keep the `PING` that finds out whether Redis answers for longer than it is given: one that needs a connection which another command is making waits for the end of that. The client learned of the outage too late, and the next command waited for the whole timeout again. The client goes by the clock now, whatever the driver does (Z1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#19-an-outage-of-redis-costs-one-wait)).
+
+## The limit for answers of an issuer (unreleased)
+
+### Changed
+
+- **`dependencies/oidc` reads at most 1 MiB of a discovery document and of a JWKS**, the limit that the answer with a token has. More is an error (Y1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#18-the-limit-for-answers-of-an-issuer)).
+
+## The mock reads like the servers (unreleased)
+
+### Fixed
+
+- **The mock refuses a stored value that does not fit the field it is read into**, as every server does. The field stayed empty and nobody was told, or it got another value: 300 in an `int8` was 44, -1 in a `uint64` a large number, 7 in a `string` the character with that number. The error names the field and both types. **A test that was green by mistake can fail** (X1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#17-the-mock-reads-like-the-servers)).
+- **The mock reads what every server reads**: a `*float64` into a `float64`, 2.0 into an integer, 1 into a `bool`, a `time.Time` into a `*timestamppb.Timestamp` and the other way round, a struct or a map into another struct. These fields stayed empty too (X2).
+
+### Added
+
+- `dbtest` has the test `Reads`: a field that is read into another type than it was written with, on every backend.
+
+## A limit for answers over HTTP (unreleased)
+
+### Added
+
+- **`maxResponse=N` in the URI of a `*dephttp.HTTP`, or `dephttp.WithMaxResponse(n)`: the most bytes that `Request` reads of an answer.** One with more fails with the new `dephttp.ErrResponseTooLarge`, and its rest is not read. Off until it is set (W1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#16-a-limit-for-answers-over-http) recommends a value, [guide](docs/guides/http-client.md#large-answers)).
+
+## Retries over HTTP (unreleased)
+
+### Added
+
+- **`dephttp.Retry(next, tries, backoff)`: the retries of `try=N` for an `http.Client` of your own.** It wraps any `http.RoundTripper` ([guide](docs/guides/http-client.md#retries-for-an-httpclient-of-your-own)).
+- **`Retry-After` is respected** in a 502, 503 or 504 that is retried. When it is longer than the context, the `timeout` or 30s, the answer is returned at once (V2 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#15-retries-over-http)).
+- `Download` is retried with `try=N`, like `Request`.
+
+### Fixed
+
+- **With `try=N`, a TLS handshake that fails, a proxy that cannot be reached and the timeout of a dialer are retried for every method.** Nothing was sent; only other dial errors counted as that (V1).
+- **A POST is no longer sent again when the target of its redirect cannot be reached.** The request before the redirect was handled (V1).
+- An answer that is dropped no longer holds up the retry when the rest of its body does not come.
+- With a cookie jar, each retry sends the cookies once.
+
+### Changed
+
+- **`try=N` is at most 10, and `backoff` at least 1ms** (V3).
+
+## Changes in one step (unreleased)
+
+### Added
+
+- **`database.AddToSet`, `database.Pull` and `database.Inc`: the server changes one member of a list, or a number.** They are values for `Update`, `UpdateOne` and `Repo.Patch` on every backend. Two replicas that each read a record, changed its list and wrote the list back lost one of the changes; these are part of the one statement of the update, so both are kept, also where the field has no value yet. The guide is [docs/guides/database.md](docs/guides/database.md#changes-in-one-step), and U1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#14-changes-in-one-step) says what to look for. With the option `compact` (MariaDB) the two for lists are refused.
+
+### Fixed
+
+- **A text in a list is stored as it is on PostgreSQL.** One with `&`, `<`, `>`, a line break or a tab was stored damaged (`R&D` as `Ru0026D`), and `Contains` did not find it. What is stored stays so until it is written again (U2).
+- **The mock reads what an update has written with another type of number**: an `[]int` for an `[]int64`, a `1.5` for a `*float64`. The field read as empty.
+
+### Changed
+
+- **An update on SQL with a value that cannot be written fails**, and writes nothing. The field was left out, and the others were written (U3).
+
+`dbtest` tests it on every backend (`Changes` and the four after it).
+
+## When Redis does not answer (unreleased)
+
+### Added
+
+- **`timeout=3s` in the URI of a `*redis.Redis`** ends the wait for an answer with the new `redis.ErrNoAnswer`. A command waited for as long as its context lives, and for ever in one that has no end. An outage costs one wait, not one for each command: while Redis does not answer a `PING`, every other command fails at once. `redis.WithTimeout(client, d)` does the same for a client that is made in another way. Off until it is set (T1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#13-when-redis-does-not-answer), [guide](docs/guides/dependencies.md#when-redis-does-not-answer)).
+
+## A caller that has gone (unreleased)
+
+### Fixed
+
+- **A call whose caller has gone is no longer logged as an ERROR.** A client that closes its page or gives up cancels the call, and the handler fails with whatever it makes of that: often `INTERNAL`, a 500, a 502 from a proxy. It ends as `CANCELED` now, on both ports and every protocol: INFO in the log, status 499 on the HTTP port, `Canceled` in the metrics, with the message of the handler's error (G1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#12-a-caller-that-has-gone)). Refusals and panics stay what they are.
+- **A deadline that the caller has set is `DEADLINE_EXCEEDED` and a WARN**, whatever the handler makes of it. On the HTTP port it was an ERROR, on the gRPC port mostly `CANCELED` (G2).
+
+## Closing a database (unreleased)
+
+### Fixed
+
+- **Closing a MongoDB database no longer races with the calls that are under way.** `Close` set the client to nil that every call reads. When a shutdown waits no longer for its handlers, a late query was a panic in place of an error, and so was a second `Close`. The client stays now, and the driver answers both (E1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#11-closing-a-database)).
+- **A second `Close` of the Redis client does nothing**; it panicked. A service that closes a client itself closes it twice, because `dependencies.Init` registers the `Close` of every dependency for the shutdown (E2).
+- **After `Close` every call on the mock fails**, as on a server. A write panicked, and a read found nothing (E3).
+
+`dbtest` tests it on every backend (`Close`). One outside this module sets the new `Options.Open` for it.
+
+## Connections in the PRE_STOP wait (unreleased)
+
+### Fixed
+
+- **A rolling update no longer loses requests on connections that clients keep.** When the `PRE_STOP` wait began, the server closed every HTTP/1.1 connection that was waiting for its next request. A request on its way to one of them failed although the server went on answering for the whole wait, and a client does not repeat a POST; a proxy in front answered 502 or 503. Such a connection stays open now, and the answer to its next request ends it (S1, S2 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#10-connections-while-the-server-stops)).
+
+## Replacements (unreleased)
+
+### Fixed
+
+- **`Replace` on MongoDB replaces.** With one record it matched nothing and reported success, with a slice it panicked, and a failed write was reported as success. The record keeps its `project` now, and an index key that the record does not have is `InvalidArgument`.
+- **A record with an empty list can be replaced on PostgreSQL.** A nil slice for an array column was sent as `null`, which PostgreSQL refuses (`malformed array literal`), so `Repo.Replace`, `ReplaceOne` and `Replace` failed for every record without labels, tags or the like. It is an empty array now. An empty slice of structs in a `jsonb` column stays a list; it became an object, which could not be read back.
+- **The text of a `BulkError` of SQL**: `Error()` panicked, because only MongoDB sets `Err`. It says how many records failed and why the first did.
+
+### Changed
+
+- **`Replace` inserts nothing on the mock either**, as on SQL and MongoDB, and its count is that of an update on every backend: the records that were there. SQL counted every record it was given (R1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#9-replacements)).
+
+`dbtest` tests replacements on every backend (`Replace`).
+
+## The mock writes like the servers (unreleased)
+
+### Fixed
+
+- **An update on the mock with a struct no longer empties the fields it does not mean.** An empty field whose tag says `omitempty` was written as empty; PostgreSQL, MySQL, SQLite and MongoDB leave it as it is, and structs for partial updates are written for that. On an insert or a replacement such a field is not stored, as in a document of MongoDB: `Eq` with `""` or 0 does not find the record, `nil` does, and so do `Ne` and `Nin` with another value. Fields without the option are stored empty, as before. A field with the tag `json:"-"` is not stored; it was, and read back (M2 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#7-the-mock)).
+- **A unique index on the mock holds for `Update`, `UpdateOne`, `Replace` and `ReplaceOne`**, not only for inserts: `AlreadyExists`, and nothing is changed (M3).
+- **`Update` and `UpdateOne` on the mock take a `map[string]any`**, as the other backends do; they refused it (M4).
+
+`dbtest` tests updates on every backend (`Updates`). The guide says now what each engine stores of an empty field, and what the count of an update is that changes nothing: [docs/guides/database.md](docs/guides/database.md#conditions-and-portability).
+
+## Alternatives in conditions (unreleased)
+
+### Added
+
+- **`database.AnyOf(C{...}, C{...})`: at least one of the alternatives holds.** It is an element of a condition list like any other, on every backend and in every method, and in the filter of a `Repo`, where the fields of an alternative are checked and a page token belongs to it. Until now a service that needed OR left the interface: a statement of its own on SQL, a key `$or` on MongoDB, which neither the mock nor another engine knows. An alternative without a condition is left out and `AnyOf()` matches nothing, so a filter made of parts never becomes "every record". The guide is [docs/guides/database.md](docs/guides/database.md#conditions-and-portability); what to replace is C1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#8-conditions). A backend outside this module reads it with `CE.Alternatives`; `dbtest` has the test `AnyOf`.
+
+### Fixed
+
+- **Several conditions on one field are one condition for MongoDB** (`{rank: {$gt: 2, $lte: 5}}`, or `$and` where they cannot be joined). They were sent as a document that names the field twice, and what a server makes of that is not defined. The same holds for the position of `mongo.StreamQuery` beside a filter on the same field. `dbtest` tests it on every backend. Nothing to do (C2).
+
+## The mock compares like the servers (unreleased)
+
+### Fixed
+
+- **`Lte` and `Gte` on the mock no longer find a record without a value in the field.** What could not be compared counted as equal, so a NULL was in both ranges, and so was every `*timestamppb.Timestamp`, which was not compared with a `time.Time` at all: "due before now" found what is due next year and what has no date, and a `Delete` with that condition removed it. PostgreSQL, MySQL, SQLite and MongoDB were not affected. A Timestamp is a time now, a pointer is what it points to, a value that has no order with the one of the condition is in no range, and a NULL sorts first. **What to do:** a test that passed because the mock found too much fails now; give its records the value they are looked for (M1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#7-the-mock)).
+
+### Added
+
+- `dbtest`: every backend is tested on fields without a value (`NoValue`). A database that keeps the tables of the suite gets the column `due_time` with the next run (`0003_due_time`). A backend outside this module that creates `dbtest_items` itself has to add it: a time that can be NULL.
 
 ## The value of a panic stays in the log (unreleased)
 

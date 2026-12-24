@@ -90,9 +90,12 @@ type InFlightBodies struct {
 	// Wait is how long a call waits for a place, as a Go duration; empty
 	// means 5s, "0" not at all.
 	Wait string `yaml:"wait"`
-	// ReceiveTimeout is how long a body that has a place may take to arrive,
-	// as a Go duration; empty means 1m, "0" or "none" any time. It ends with
-	// the body: it does not limit the call.
+	// ReceiveTimeout is how long a body may take to arrive, as a Go duration;
+	// empty means 1m, "0" or "none" any time. It holds for small bodies too,
+	// and starts again when a large one gets its place. It ends with the body:
+	// it does not limit the call. In a stream of requests it is for each
+	// message, from its first byte: the next one may be as long in coming as it
+	// likes.
 	ReceiveTimeout string `yaml:"receiveTimeout"`
 }
 
@@ -292,21 +295,31 @@ func (c *bodyCall) arrive(size int64) error {
 		return http.ErrBodyReadAfterClose
 	}
 	c.receiving = leave
+	// Whoever has a place and sends no more must give it back.
+	c.expect()
+	return nil
+}
+
+// expect starts the time in which a message has to arrive.
+func (c *bodyCall) expect() {
 	if t := c.flight.receiveTimeout; t > 0 {
-		// Whoever has a place and sends no more must give it back.
 		_ = c.conn.SetReadDeadline(time.Now().Add(t))
 	}
-	return nil
+}
+
+// complete ends it. The deadline is for one message: the next one of a stream
+// may take as long to come as it likes, and so may the answer. After an error
+// it stays, because net/http reads what is left of a body before it answers.
+func (c *bodyCall) complete() {
+	if c.flight.receiveTimeout > 0 {
+		_ = c.conn.SetReadDeadline(time.Time{})
+	}
 }
 
 // arrived moves the message that is whole now to the room of the calls that
 // run.
 func (c *bodyCall) arrived(size int64) error {
-	if c.flight.receiveTimeout > 0 {
-		// The deadline is for this message. The next one of a stream may take
-		// as long to come as it likes.
-		_ = c.conn.SetReadDeadline(time.Time{})
-	}
+	c.complete()
 	var leave func()
 	if room := c.flight.handling; room != nil && !c.rule.Upload {
 		var err error
@@ -412,10 +425,10 @@ type messageBody struct {
 	call *bodyCall
 	// size is what the request says it has, else (exact is false) the most it
 	// may have.
-	size, read     int64
-	exact          bool
-	counted, whole bool
-	err            error // it stays: the bytes that came with it are lost
+	size, read               int64
+	exact                    bool
+	expected, counted, whole bool
+	err                      error // it stays: the bytes that came with it are lost
 }
 
 func (b *messageBody) Read(p []byte) (int, error) {
@@ -443,13 +456,23 @@ func (b *messageBody) receive(p []byte) (int, error) {
 	default:
 		p = p[:min(int64(len(p)), max(free-b.read, 1))]
 	}
+	if !b.expected {
+		b.expected = true
+		if !b.counted {
+			b.call.expect()
+		}
+	}
 	n, err := b.src.Read(p)
 	b.read += int64(n)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return n, b.call.readError(err)
 	}
-	if b.counted && !b.whole && (err != nil || b.exact && b.read >= b.size) {
+	if !b.whole && (err != nil || b.exact && b.read >= b.size) {
 		b.whole = true
+		if !b.counted {
+			b.call.complete()
+			return n, err
+		}
 		if err := b.call.arrived(b.read); err != nil {
 			return 0, err
 		}
@@ -470,6 +493,8 @@ type envelopedBody struct {
 	// single is set when the call has one message: nothing is asked for
 	// after it but the end, so its place is kept until the call ends.
 	single bool
+	// asked is set when the first message has been asked for.
+	asked bool
 
 	head    [envelopeSize]byte
 	headN   int
@@ -499,6 +524,9 @@ func (b *envelopedBody) receive(p []byte) (int, error) {
 	if err != nil && !errors.Is(err, io.EOF) {
 		return n, b.call.readError(err)
 	}
+	if b.rest == 0 && !b.counted {
+		b.call.complete()
+	}
 	if b.rest == 0 && b.counted {
 		b.counted = false
 		// Not with the last bytes: an error beside them is not looked at.
@@ -513,7 +541,14 @@ func (b *envelopedBody) receiveHead(p []byte) (int, error) {
 	if b.headN == 0 && !b.single {
 		b.call.handled() // the next message is asked for
 	}
+	if b.single && !b.asked {
+		b.call.expect() // nobody has a reason to open the call and wait
+	}
+	b.asked = true
 	n, err := b.ReadCloser.Read(p[:min(len(p), envelopeSize-b.headN)])
+	if b.headN == 0 && n > 0 {
+		b.call.expect() // a message has begun
+	}
 	copy(b.head[b.headN:], p[:n])
 	b.headN += n
 	if err != nil && !errors.Is(err, io.EOF) {
@@ -532,7 +567,10 @@ func (b *envelopedBody) receiveHead(p []byte) (int, error) {
 	if b.head[0]&1 != 0 {
 		b.size = min(limit, b.rest*maxInflate)
 	}
-	if b.size > b.call.flight.free && b.rest > 0 {
+	switch {
+	case b.rest == 0:
+		b.call.complete()
+	case b.size > b.call.flight.free:
 		if err := b.call.arrive(b.size); err != nil {
 			return 0, err
 		}

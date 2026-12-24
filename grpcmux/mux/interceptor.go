@@ -11,6 +11,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/ti/common-go/grpcmux/internal/caller"
 	"github.com/ti/common-go/tools/stacktrace"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
@@ -81,8 +82,9 @@ func defaultInterceptor(opts *options) func(http.Handler) http.Handler {
 			if opts.routeResolver != nil {
 				r, rpcMethod = opts.routeResolver(r)
 			}
+			r = caller.NewRequest(r)
 			logger := log.Default(false)
-			var responseStatus int
+			var end answer
 			defer func() {
 				if opts.recovery {
 					if rec := recover(); rec != nil {
@@ -91,14 +93,15 @@ func defaultInterceptor(opts *options) func(http.Handler) http.Handler {
 						return
 					}
 				}
-				logRequest(logger, responseStatus, logMethod)
+				logRequest(logger, end, logMethod)
 			}()
 			// reject answers a request the middleware itself refuses (in
 			// practice: authentication) and records what the access log shows.
 			reject := func(err error) {
+				err = caller.Outcome(r.Context(), err)
 				st := convertErrorToStatus(err)
 				logger.Inject(map[string]any{"code": int(st.Code()), "error": st.Message()})
-				responseStatus = opts.writeError(w, r, err)
+				end = answerOf(r, opts.writeError(w, r, err))
 			}
 			var err error
 			ctx := log.NewContextWithLogger(r.Context(), logger)
@@ -118,7 +121,7 @@ func defaultInterceptor(opts *options) func(http.Handler) http.Handler {
 			ctx = injectRequestInfo(ctx, r, logger, rpcMethod, opts.clientIPOf(r))
 			if opts.preAuth != nil {
 				if st := opts.preAuth(w, r.WithContext(ctx)); st != 0 {
-					responseStatus = st
+					end = answerOf(r, st)
 					return
 				}
 			}
@@ -144,7 +147,7 @@ func defaultInterceptor(opts *options) func(http.Handler) http.Handler {
 				RequestID:         r.Header.Get(requestIDHeader),
 			}
 			h.ServeHTTP(writer, r.WithContext(ctx))
-			responseStatus = writer.status
+			end = writer.end
 		})
 	}
 }
@@ -411,27 +414,38 @@ func (o *options) recoverRequest(l log.Logger, rec any, method string) error {
 	return status.Error(codes.Internal, "internal error")
 }
 
-func logRequest(l log.Logger, statusCode int, msg string) {
-	if statusCode == 0 {
-		statusCode = 200
-	}
-	var level logging.Level
+// answer is what the access log says of an answer. The zero value is a handler
+// that wrote no status: 200.
+type answer struct {
+	status int
+	level  logging.Level
+}
+
+// answerOf returns how the log puts it that r is answered with a status. For a
+// caller that no longer waits it is the caller's doing (see package caller).
+func answerOf(r *http.Request, status int) answer {
+	status, theirs := caller.HTTPStatus(r.Context(), status)
+	level := logging.LevelInfo
 	switch {
-	case statusCode >= http.StatusInternalServerError:
-		if statusCode == http.StatusNotImplemented {
-			level = logging.LevelWarn
-		} else {
-			level = logging.LevelError
-		}
-	case statusCode >= http.StatusBadRequest && statusCode < http.StatusInternalServerError:
+	case theirs && status == caller.StatusGone:
+	case theirs, status == http.StatusNotImplemented:
 		level = logging.LevelWarn
-	default:
-		level = logging.LevelInfo
+	case status >= http.StatusInternalServerError:
+		level = logging.LevelError
+	case status >= http.StatusBadRequest:
+		level = logging.LevelWarn
+	}
+	return answer{status, level}
+}
+
+func logRequest(l log.Logger, end answer, msg string) {
+	if end.status == 0 {
+		end.status = http.StatusOK
 	}
 	logger := l.With(map[string]any{
-		"status": statusCode,
+		"status": end.status,
 	})
-	switch level {
+	switch end.level {
 	case logging.LevelInfo:
 		logger.Info(msg)
 	case logging.LevelWarn:

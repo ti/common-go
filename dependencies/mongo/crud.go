@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,7 +72,7 @@ func convertToStatusError(table string, err error) error {
 	if ctxErr := database.ContextError(err); ctxErr != nil {
 		return status.Errorf(status.Code(ctxErr), "%s error for %s", table, err.Error())
 	}
-	if isTransientTransactionError(err) {
+	if isTransientTransactionError(err) || errors.Is(err, errOvertaken) {
 		return status.Errorf(codes.Aborted, "%s write conflict: %s", table, err.Error())
 	}
 	if IsConflictError(err) {
@@ -100,25 +101,24 @@ func (m *Mongo) InsertOne(ctx context.Context, table string, data any) error {
 
 // Update update data
 func (m *Mongo) Update(ctx context.Context, table string, conds database.C, data any) (int, error) {
-	ctx = m.sessionContext(ctx)
-	col := m.Collection(table)
-	filter := getCondition(m.project, conds)
-	doc := m.convertUpdateDoc(data)
-	ret, err := col.UpdateMany(ctx, filter, bson.M{"$set": doc})
+	u, err := m.newUpdate(data)
 	if err != nil {
-		err = convertToStatusError(table, err)
 		return 0, err
 	}
-	return int(ret.ModifiedCount), nil
+	modified, err := m.updateMany(m.sessionContext(ctx), table, getCondition(m.project, conds), u)
+	if err != nil {
+		return 0, convertToStatusError(table, err)
+	}
+	return int(modified), nil
 }
 
 // UpdateOne update one data
 func (m *Mongo) UpdateOne(ctx context.Context, table string, conds database.C, data any) (int, error) {
-	ctx = m.sessionContext(ctx)
-	col := m.Collection(table)
-	filter := getCondition(m.project, conds)
-	doc := m.convertUpdateDoc(data)
-	ret, err := col.UpdateOne(ctx, filter, bson.M{"$set": doc})
+	u, err := m.newUpdate(data)
+	if err != nil {
+		return 0, err
+	}
+	ret, err := m.updateOne(m.sessionContext(ctx), table, getCondition(m.project, conds), u)
 	if err != nil {
 		return 0, convertToStatusError(table, err)
 	}
@@ -126,27 +126,6 @@ func (m *Mongo) UpdateOne(ctx context.Context, table string, conds database.C, d
 		return 0, status.Errorf(codes.NotFound, "condition %s not found", conds)
 	}
 	return int(ret.ModifiedCount), nil
-}
-
-func (m *Mongo) convertUpdateDoc(d any) (doc any) {
-	if reflect.TypeOf(d) == databaseDocType {
-		doc = convertDocs(d.(database.D))
-	} else if reflect.TypeOf(d) == databaseMapType {
-		data := d.(map[string]any)
-		d := make(database.D, len(data))
-		var i int
-		for k, v := range data {
-			d[i] = database.E{
-				Key:   k,
-				Value: v,
-			}
-			i++
-		}
-		doc = convertDocs(d)
-	} else {
-		doc = m.transformData(d, true)
-	}
-	return doc
 }
 
 // ReplaceOne replace one data
@@ -165,56 +144,60 @@ func (m *Mongo) ReplaceOne(ctx context.Context, table string, conds database.C, 
 // Replace update data in bulk
 func (m *Mongo) Replace(ctx context.Context, table string, indexKeys []string, docs any) (count int, err error) {
 	ctx = m.sessionContext(ctx)
-	data := reflect.ValueOf(docs)
-	isSlice := data.Kind() == reflect.Slice
 	col := m.Collection(table)
-	if !isSlice {
-		filter, doc := m.getFilterByIndexKeys(indexKeys, docs)
-		ret, errReplace := col.ReplaceOne(ctx, filter, doc)
-		if errReplace != nil {
+	if len(indexKeys) == 0 {
+		indexKeys = []string{"_id"}
+	}
+	data := reflect.ValueOf(docs)
+	if data.Kind() != reflect.Slice {
+		filter, doc, err := m.getFilterByIndexKeys(table, indexKeys, docs)
+		if err != nil {
+			return 0, err
+		}
+		ret, err := col.ReplaceOne(ctx, filter, doc)
+		if err != nil {
 			return 0, convertToStatusError(table, err)
 		}
 		return int(ret.ModifiedCount), nil
 	}
-	dataLen := data.Len()
-	if dataLen == 0 {
+	if data.Len() == 0 {
 		return 0, errors.New("no insert data found")
 	}
-	if len(indexKeys) == 0 {
-		indexKeys = []string{"_id"}
+	bulkModels := make([]mongo.WriteModel, data.Len())
+	for i := range bulkModels {
+		filter, doc, err := m.getFilterByIndexKeys(table, indexKeys, data.Index(i).Interface())
+		if err != nil {
+			return 0, err
+		}
+		bulkModels[i] = mongo.NewReplaceOneModel().SetFilter(filter).SetReplacement(doc)
 	}
-	bulkModels := make([]mongo.WriteModel, dataLen)
-	for i := range dataLen {
-		filter, doc := m.getFilterByIndexKeys(indexKeys, docs)
-		model := mongo.NewReplaceOneModel().SetFilter(filter).SetReplacement(doc)
-		bulkModels[i] = model
+	ret, err := col.BulkWrite(ctx, bulkModels, options.BulkWrite().SetOrdered(false))
+	if ret != nil {
+		count = int(ret.ModifiedCount)
 	}
-	_, err = col.BulkWrite(ctx, bulkModels, options.BulkWrite().SetOrdered(false))
 	if err != nil {
-		_, errResp := getBulkError(err)
-		return dataLen - len(errResp.Elements), errResp
+		if ok, errResp := getBulkError(err); ok {
+			return count, errResp
+		}
+		return count, convertToStatusError(table, err)
 	}
-	return dataLen, nil
+	return count, nil
 }
 
-func (m *Mongo) getFilterByIndexKeys(indexKeys []string, data any) (bson.D, bson.D) {
-	conds := make(database.C, len(indexKeys))
+// getFilterByIndexKeys is the document that data becomes, and the filter for the
+// one with the same values in the index keys.
+func (m *Mongo) getFilterByIndexKeys(table string, indexKeys []string, data any) (filter, doc bson.D, err error) {
 	hasAnonymous := reflect.ValueOf(data).Elem().Type().Field(0).Anonymous
-	doc := transformDocument(data, "", hasAnonymous)
-	docMap := make(map[string]bson.E)
-	for _, v := range doc {
-		docMap[v.Key] = v
-	}
-	for index, key := range indexKeys {
-		if docValue, ok := docMap[key]; ok {
-			conds[index] = database.CE{
-				Key:   key,
-				Value: docValue,
-			}
+	doc = transformDocument(data, m.project, hasAnonymous)
+	conds := make(database.C, len(indexKeys))
+	for i, key := range indexKeys {
+		at := slices.IndexFunc(doc, func(e bson.E) bool { return e.Key == key })
+		if at < 0 {
+			return nil, nil, status.Errorf(codes.InvalidArgument, "replace %s: the record has no %s", table, key)
 		}
+		conds[i] = database.CE{Key: key, Value: doc[at].Value}
 	}
-	filter := getCondition(m.project, conds)
-	return filter, doc
+	return getCondition(m.project, conds), doc, nil
 }
 
 func getBulkError(err error) (ok bool, errorBulk *database.BulkError) {
@@ -580,41 +563,70 @@ func (m *Mongo) WithTransaction(_ context.Context, tx database.Transaction) data
 
 const fieldProject = "project"
 
+// getCondition is the filter for the conditions within a project. A document
+// names a field once: what a server makes of a second one with the same name is
+// not defined. Several conditions on one field are therefore one document of
+// operators, {a: {$gt: x, $lte: y}}, and what has no place in it goes into $and.
 func getCondition(projectID string, conds database.C) bson.D {
-	var cond bson.D
+	var (
+		filter bson.D
+		rest   bson.A
+	)
 	if projectID != "" {
-		cond = append(cond, bson.E{
-			Key:   fieldProject,
-			Value: projectID,
-		})
+		filter = append(filter, bson.E{Key: fieldProject, Value: projectID})
 	}
+	operators := map[string]bool{} // the fields of filter whose value is a document of operators
 	for _, v := range conds {
-		key := fixQueryKey(v.Key)
-		value := v.Value
-		switch v.C {
-		case database.In:
-			value = bson.D{{Key: "$in", Value: value}}
-		case database.Nin:
-			value = bson.D{{Key: "$nin", Value: value}}
-		case database.Ne:
-			value = bson.D{{Key: "$ne", Value: value}}
-		case database.Lt:
-			value = bson.D{{Key: "$lt", Value: value}}
-		case database.Lte:
-			value = bson.D{{Key: "$lte", Value: value}}
-		case database.Gt:
-			value = bson.D{{Key: "$gt", Value: value}}
-		case database.Gte:
-			value = bson.D{{Key: "$gte", Value: value}}
-		case database.Contains:
-			// Equality on an array field matches when any element equals the value.
+		e, operator := conditionElement(v)
+		i := slices.IndexFunc(filter, func(have bson.E) bool { return have.Key == e.Key })
+		switch {
+		case i < 0:
+			filter = append(filter, e)
+			operators[e.Key] = operator
+		case operator && operators[e.Key] && !slices.ContainsFunc(filter[i].Value.(bson.D),
+			func(have bson.E) bool { return have.Key == e.Value.(bson.D)[0].Key }):
+			filter[i].Value = append(filter[i].Value.(bson.D), e.Value.(bson.D)...)
+		default:
+			rest = append(rest, bson.D{e})
 		}
-		cond = append(cond, bson.E{
-			Key:   key,
-			Value: value,
-		})
 	}
-	return cond
+	if len(rest) > 0 {
+		filter = bson.D{{Key: "$and", Value: append(bson.A{filter}, rest...)}}
+	}
+	return filter
+}
+
+var conditionOperators = map[database.Condition]string{
+	database.Ne:  "$ne",
+	database.Lt:  "$lt",
+	database.Lte: "$lte",
+	database.Gt:  "$gt",
+	database.Gte: "$gte",
+	database.In:  "$in",
+	database.Nin: "$nin",
+}
+
+// conditionElement is one condition, and whether its value is a document with
+// an operator.
+func conditionElement(v database.CE) (e bson.E, operator bool) {
+	if alternatives, ok := v.Alternatives(); ok {
+		// $or needs an alternative; "in the empty set" is false for every document.
+		if len(alternatives) == 0 {
+			alternatives = []database.C{{{Key: "_id", Value: bson.A{}, C: database.In}}}
+		}
+		filters := make(bson.A, len(alternatives))
+		for i, alternative := range alternatives {
+			filters[i] = getCondition("", alternative)
+		}
+		return bson.E{Key: "$or", Value: filters}, false
+	}
+	key := fixQueryKey(v.Key)
+	if name, ok := conditionOperators[v.C]; ok {
+		return bson.E{Key: key, Value: bson.D{{Key: name, Value: v.Value}}}, true
+	}
+	// Eq; and Contains, because equality with an array field holds when any of
+	// its elements equals the value.
+	return bson.E{Key: key, Value: v.Value}, false
 }
 
 func convertDocs(src database.D) bson.D {

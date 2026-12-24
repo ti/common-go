@@ -10,9 +10,13 @@ import (
 
 // The mock must behave like the real engines: it passes the same suite.
 func TestConformance(t *testing.T) {
-	db, err := database.New(t.Context(), "mock://local/dbtest")
-	if err != nil {
-		t.Fatal(err)
+	open := func(t *testing.T) database.Database {
+		t.Helper()
+		db, err := database.New(t.Context(), "mock://local/dbtest")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db
 	}
-	dbtest.Run(t, db, dbtest.Options{})
+	dbtest.Run(t, open(t), dbtest.Options{Open: open})
 }

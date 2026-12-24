@@ -25,6 +25,7 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
 
+	"github.com/ti/common-go/grpcmux/internal/caller"
 	muxlogging "github.com/ti/common-go/grpcmux/logging"
 	"github.com/ti/common-go/log"
 	"github.com/ti/common-go/tools/ratelimit"
@@ -108,6 +109,9 @@ func buildInterceptors(o *options) interceptorChains {
 	}
 	grpcOnly(muxlogging.UnaryServerInterceptor(interceptorLogger(), o.loggingOpts...),
 		muxlogging.StreamServerInterceptor(interceptorLogger(), o.loggingOpts...))
+	// Inside metrics and logging, so both record how the call ended for its
+	// caller, and outside everything that gives a call another context.
+	both(callerInterceptors())
 	if o.limiter != nil {
 		// gRPC only: HTTP traffic is limited by the routerlimit HTTP middleware
 		// (routerlimit.NewHandler). Running both on an HTTP bridge would count
@@ -142,7 +146,7 @@ func buildInterceptors(o *options) interceptorChains {
 				panicsTotal.Inc()
 			}
 			log.Inject(ctx, map[string]any{"stack": stacktrace.Callers(5), "panic": fmt.Sprint(p)})
-			return o.panicked(p)
+			return o.panicked(ctx, p)
 		}
 		both(recovery.UnaryServerInterceptor(recovery.WithRecoveryHandlerContext(handler)),
 			recovery.StreamServerInterceptor(recovery.WithRecoveryHandlerContext(handler)))
@@ -151,11 +155,25 @@ func buildInterceptors(o *options) interceptorChains {
 }
 
 // panicked is the answer to a call whose handler panicked with p.
-func (o *options) panicked(p any) error {
+func (o *options) panicked(ctx context.Context, p any) error {
+	caller.Panicked(ctx)
 	if o.panicDetails {
 		return status.Error(codes.Internal, fmt.Sprint(p))
 	}
 	return status.Error(codes.Internal, "internal error")
+}
+
+// callerInterceptors give a call whose caller no longer waits the end that this
+// is for the caller (see package caller).
+func callerInterceptors() (grpc.UnaryServerInterceptor, grpc.StreamServerInterceptor) {
+	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			ctx = caller.NewContext(ctx)
+			resp, err := handler(ctx, req)
+			return resp, caller.Outcome(ctx, err)
+		}, func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+			ctx := caller.NewContext(ss.Context())
+			return caller.Outcome(ctx, handler(srv, &contextStream{ServerStream: ss, ctx: ctx}))
+		}
 }
 
 // Prometheus collectors are process-wide: create and register them once, so

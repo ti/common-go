@@ -78,7 +78,7 @@ type Database interface {
 
 Optional capabilities are separate interfaces, implemented by all four backends and reached through package functions: `database.FindAfter` (keyset query), `database.EnsureIndexes`, `database.HealthCheck`, `database.Transact`. The typed layer for entities is `database.Collection[T]` / `database.Repo[T]`, see [Repositories](#repositories).
 
-Documents are Go structs; field names come from `json` tags. Conditions are `database.C`, a list of `database.CE{Key, Value, C}` where `C` is `database.Eq` (default), `Ne`, `Lt`, `Lte`, `Gt`, `Gte`, `In` or `Nin`. `sortBy` entries are field names, with a `-` prefix for descending. Partial updates use `database.D{{Key: "name", Value: "Ada"}}`.
+Documents are Go structs; field names come from `json` tags. Conditions are `database.C`, a list of `database.CE{Key, Value, C}` where `C` is `database.Eq` (default), `Ne`, `Lt`, `Lte`, `Gt`, `Gte`, `In`, `Nin` or `Contains`. All of them must hold; `database.AnyOf` makes one of alternatives. `sortBy` entries are field names, with a `-` prefix for descending. Partial updates use `database.D{{Key: "name", Value: "Ada"}}`; a list or a number that several writers change is changed [in one step](#changes-in-one-step).
 
 ```go
 var u User
@@ -87,6 +87,15 @@ if status.Code(err) == codes.NotFound { ... }
 
 var adults []User
 err = db.Find(ctx, "users", database.C{{Key: "age", Value: 18, C: database.Gte}}, []string{"-created_at"}, 100, &adults)
+
+// status = 'open' AND (assignee = me OR (team IN (...) AND shared = true))
+mine := database.C{
+	{Key: "status", Value: "open"},
+	database.AnyOf(
+		database.C{{Key: "assignee", Value: me}},
+		database.C{{Key: "team", Value: teams, C: database.In}, {Key: "shared", Value: true}},
+	),
+}
 
 _, err = db.UpdateOne(ctx, "users", database.C{{Key: "user_id", Value: id}}, database.D{{Key: "name", Value: "Ada"}})
 ```
@@ -101,8 +110,9 @@ Errors are gRPC status errors (for example `NotFound` when `FindOne` matches not
 | `Lt`, `Lte`, `Gt`, `Gte` | range | all backends; MongoDB used to treat these as equality, see [upgrades](../upgrades/2026-Q4.md) |
 | `In`, `Nin` | value in / not in a slice | |
 | `Contains` | the array field holds the value | `text[]`/`bigint[]` on PostgreSQL, a JSON column on MySQL 8.0.17+, JSON text on SQLite, an array in MongoDB |
+| `AnyOf(C{...}, C{...})` | at least one of the alternatives holds, each a list of conditions that hold together | it never comes to mean "every record": an alternative without a condition is left out, and without an alternative nothing matches. Alternatives can contain `AnyOf` |
 
-Conditions are combined with AND. What is the same on every backend, and what is not:
+Conditions are combined with AND, also several on one field (`rank > 2`, `rank <= 5`). What is the same on every backend, and what is not:
 
 | Topic | Portable | Engine-specific |
 |---|---|---|
@@ -112,12 +122,51 @@ Conditions are combined with AND. What is the same on every backend, and what is
 | Slices of scalars (`[]string`) | read and written as a Go slice | PostgreSQL column type is an array (`text[]`), MySQL `json`, SQLite `text` (JSON) |
 | Structs, maps, slices of structs | stored as JSON (`jsonb`/`json`) or a sub-document | querying inside them (`a.b`, `a[*].b`) is MySQL/SQLite/MongoDB only |
 | String comparison | case-sensitive, bytewise order on PostgreSQL (with `COLLATE "C"` for ordered ids), SQLite, MongoDB and the mock | MySQL's default collation is case-insensitive: declare id, owner and version columns `COLLATE utf8mb4_bin`, or `Alice` reads `alice`'s records |
-| Empty values | `InsertOne` omits empty fields (column default / absent field); they read back as zero values | |
+| Empty values | They read back as zero values. An empty field whose tag says `omitempty` is left out: an insert does not store it, an update with a struct leaves it as it is | A field without `omitempty`: on SQL an insert and an update with a struct leave it out as well (an insert gives the default of the column), MongoDB and the mock store it empty. To set a field to empty everywhere, name it in a `database.D` |
+| An update that matches and changes nothing (`AddToSet` of a member that is there) | no error | the count is 1 on PostgreSQL, SQLite and the mock, 0 on MySQL and MongoDB: do not take 0 for "not there" or "too late" unless the update always changes a field. `Repo` does not depend on it |
+| A field without a value (NULL, or absent) | is in no range: `Lt`, `Lte`, `Gt` and `Gte` do not find the record, so "due before now" leaves out what has no date | `Ne` and `Nin` find it on MongoDB and the mock, not on SQL. Ascending order puts it first, on PostgreSQL last |
 | `UpdateOne` when nothing matches | | SQL and the mock return `0, nil`; MongoDB returns `NotFound`. `Repo` hides the difference |
 | `ReplaceOne` | | upserts on MongoDB and the mock; use `Repo.Replace` for a replace that never inserts |
+| `Replace` (in bulk, by index keys) | writes whole records over those with the same values in `indexKeys`, empty fields too, and inserts none; the count is that of an update | an error for some of them is a `*database.BulkError`; the others are written |
 | `Update`/`Delete` with an empty condition | | SQL refuses it (`InvalidArgument`); MongoDB and the mock affect every record |
-| OR, regex/LIKE, `$inc`, upsert | not in the interface | use the engine handle (`*sql.SQL`, `*mongo.Mongo`) behind your store interface |
+| `Close` | may come while calls are under way: each of them ends, with its result or an error, a later call fails, and a second `Close` does nothing | the error is the driver's (`client is disconnected`, `sql: database is closed`), `Unavailable` on the mock |
+| regex/LIKE, upsert | not in the interface | use the engine handle (`*sql.SQL`, `*mongo.Mongo`) behind your store interface |
 | Field names from a request | `Repo` accepts only declared fields | On the raw interface SQL checks every identifier against a strict grammar (`InvalidArgument` otherwise); MongoDB passes keys through, including operators such as `$or` and `$where`, so never hand it a request-supplied key unchecked |
+
+## Changes in one step
+
+Two replicas that each read a record, change its list and write the list back lose one of the two changes. `database.AddToSet`, `database.Pull` and `database.Inc` are values that the server works out from what the record holds, in the one statement of the update. Of two changes at the same time both are kept:
+
+```go
+_, err := db.UpdateOne(ctx, "projects", database.C{{Key: "id", Value: id}}, database.D{
+	{Key: "members", Value: database.AddToSet("ada")}, // at the end, unless the list holds it
+	{Key: "invited", Value: database.Pull("ada")},     // each time the list holds it
+	{Key: "revision", Value: database.Inc(1)},         // Inc(-1) subtracts
+	{Key: "changed_by", Value: me},                    // beside them, other fields
+})
+```
+
+- They are values for `Update`, `UpdateOne` and `Repo.Patch`, one for each field, in a `database.D` or a `map[string]any`. In a struct, or twice for one field, they are `InvalidArgument`, and nothing is written. An insert or a replacement takes none.
+- A field without a value (NULL, absent) counts as an empty list, or as 0.
+- The members of a list are strings or numbers, as for `Contains`, with the same column types: `text[]`/`bigint[]` on PostgreSQL, `json` on MySQL, `text` on SQLite.
+- `Repo.Patch` compares the change with the declared field: `Inc` is for a number, and a list takes members of its type. The raw interface leaves that to the engine, and SQLite adds 1 to a text.
+- A limit belongs into the condition, not into a read before it. This takes one of the places that are left, and never one too many:
+
+  ```go
+  n, err := db.UpdateOne(ctx, "projects",
+  	database.C{{Key: "id", Value: id}, {Key: "places", Value: 0, C: database.Gt}},
+  	database.D{{Key: "places", Value: database.Inc(-1)}}) // nothing left: n is 0, on MongoDB the error is NotFound
+  ```
+
+- When what you write depends on more than that, read the record and write it with its version: [Optimistic concurrency](#optimistic-concurrency).
+
+| | What it does | Not supported (`InvalidArgument`) |
+|---|---|---|
+| MongoDB | `$addToSet`, `$pull`, `$inc`, also inside a document (`profile.tags`). These operators refuse a field that is null. There the backend sets what comes out, and the filter says that the field is null, so it is one step as well; when other writers were faster ten times it is `Aborted` | |
+| PostgreSQL | `array_append`, `array_remove`, `COALESCE(n, 0) + ?` | a path inside a column |
+| MySQL | JSON functions, `COALESCE(n, 0) + ?` | a path inside a column; lists with the option `compact` (MariaDB) |
+| SQLite | JSON functions, `COALESCE(n, 0) + ?` | a path inside a column |
+| Mock | the same under its lock | a path inside a field; a change that does not fit the value |
 
 ## Errors
 
@@ -205,7 +254,7 @@ A `Collection` has no data methods. Every call site chooses `Scope(owner)` or, v
 
 - The comparison and the write are one atomic statement (`UPDATE ... WHERE id = ? AND owner = ? AND etag = ?`, the equivalent filter on MongoDB), so two writers cannot both win.
 - A stale `expected` is a conflict: `database.IsConflict(err)`, gRPC `ABORTED`. A missing or foreign record is `NotFound`. A conditional write is reported as done only when the engine counted it.
-- The write must carry a new version (`database.NewVersion()` returns a random one; an incrementing integer works too). Writing the same version is `InvalidArgument`.
+- The write must carry a new version (`database.NewVersion()` returns a random one; an incrementing integer works too, with `Patch` it is `database.Inc(1)`). Writing the same version is `InvalidArgument`.
 - A nil or zero `expected` writes unconditionally.
 - `Replace` writes every field, so empty values overwrite stored ones; `Patch` writes only the fields in `set`.
 
@@ -261,7 +310,7 @@ For exports and batch jobs, iterate with `FindRows` to keep memory flat.
 
 ## Counters
 
-`IncrCounter`, `DecrCounter` and `GetCounter` keep named integers in a table of their own, for sequence numbers, quotas and statistics. The contract is the same on every backend and is part of the conformance suite:
+`IncrCounter`, `DecrCounter` and `GetCounter` keep named integers in a table of their own, for sequence numbers, quotas and statistics; a number that belongs to a record is a field of it, for `database.Inc` ([Changes in one step](#changes-in-one-step)). The contract is the same on every backend and is part of the conformance suite:
 
 ```go
 err := db.IncrCounter(ctx, "counters", "orders", 1000, 1) // 1000, then 1001, 1002, ...
@@ -338,8 +387,8 @@ Every `Repo` operation runs in an OpenTelemetry client span named `<operation> <
 
 ## Testing
 
-- Unit-test services against the mock: `database.New(ctx, "mock://local/"+t.Name())`. It implements unique indexes (after `EnsureIndexes`), range and `Contains` conditions, keyset queries and rollback, and returns the same error codes as the real engines.
-- [`dependencies/database/dbtest`](../../dependencies/database/dbtest/dbtest.go) is the conformance suite every backend of this module passes: CRUD and error codes, conditions, scoping, compare-and-swap under concurrent writers, keyset paging and tokens, transactions. Run it against real engines with
+- Unit-test services against the mock: `database.New(ctx, "mock://local/"+t.Name())`. It implements unique indexes (after `EnsureIndexes`), range and `Contains` conditions, changes in one step, keyset queries and rollback, and returns the same error codes as the real engines.
+- [`dependencies/database/dbtest`](../../dependencies/database/dbtest/dbtest.go) is the conformance suite every backend of this module passes: CRUD and error codes, conditions, changes in one step, scoping, compare-and-swap under concurrent writers, keyset paging and tokens, transactions, closing (for a backend of your own, set `Options.Open`). Run it against real engines with
 
   ```bash
   TEST_POSTGRES_URI='postgres://user:pass@host:5432/db?sslmode=disable' \

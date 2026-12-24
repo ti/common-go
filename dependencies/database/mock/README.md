@@ -7,8 +7,9 @@ Mock Database is an in-memory database implementation for testing and developmen
 - Complete implementation of database.Database interface
 - In-memory storage, no external dependencies required
 - Supports all CRUD operations
-- Supports conditional queries (Eq, Ne, Gt, Gte, Lt, Lte, In, Nin)
+- Supports conditional queries (Eq, Ne, Gt, Gte, Lt, Lte, In, Nin, Contains) and alternatives (AnyOf)
 - Supports sorting and limits
+- Supports changes in one step (AddToSet, Pull, Inc)
 - Supports counter operations
 - Supports transactions (simulated)
 - Thread-safe
@@ -461,11 +462,14 @@ Although the system supports mixed naming styles, it is recommended to stay cons
 The mock passes the same conformance suite (`dependencies/database/dbtest`) as PostgreSQL, MySQL and MongoDB:
 
 - `Find` fills `*[]T` and `*[]*T`.
-- `Eq`/`Ne`/`In` compare times as instants and numbers by value; `Lt`/`Lte`/`Gt`/`Gte` and sorting work for strings, numbers, bools and `time.Time`; `Contains` matches an element of a slice field.
-- `database.EnsureIndexes(ctx, db, table, database.Index{Fields: ..., Unique: true})` makes duplicate inserts fail with `AlreadyExists`. Without it the mock has no unique constraints.
+- `Eq`/`Ne`/`In` compare times as instants and numbers by value; `Lt`/`Lte`/`Gt`/`Gte` and sorting work for strings, numbers, bools and times (`time.Time`, `*timestamppb.Timestamp`), a pointer stands for what it points to; a NULL is in no range and sorts first; `Contains` matches an element of a slice field.
+- What is stored is what MongoDB stores: an empty field whose tag says `omitempty` is not in the record (it is a NULL), and an update with a struct leaves it as it is; an empty field without the option is stored empty. A field with the tag `json:"-"` is not stored.
+- A stored value that does not fit the field it is read into is an error, as on the servers, and names the field and both types: a text for an `int64`, 300 for an `int8`, 1.5 for an integer, also inside a list or a nested struct. What every server reads is read: a number of another type with the same value, a `time.Time` for a `*timestamppb.Timestamp` and the other way round, a NULL as the zero value. Where the servers disagree the mock mostly follows MongoDB: SQL reads the text `"12"` into a number and a number into a text, the mock does not.
+- `Update` and `UpdateOne` take a `database.D`, a `map[string]any` or a struct, and in the first two `database.AddToSet`, `Pull` and `Inc` for a whole field. A change that does not fit the stored value is `InvalidArgument`.
+- `database.EnsureIndexes(ctx, db, table, database.Index{Fields: ..., Unique: true})` makes inserts, updates and replacements that would give two records the same value fail with `AlreadyExists`. Without it the mock has no unique constraints.
 - `FindAfter` / `Repo.List` keyset paging.
 - `Rollback` restores the state at `StartTransaction` (one transaction at a time; concurrent transactions are not isolated).
-- `HealthCheck` fails after `Close`.
+- After `Close` every call fails (`Unavailable`), `HealthCheck` too; a second `Close` does nothing.
 
 Not modelled: the `project` of `GetDatabase` (the handle is returned unchanged), `UpdateOne` returning `NotFound` like MongoDB (it returns `0, nil` like SQL; `database.Repo` hides the difference), JSON sub-field conditions.
 

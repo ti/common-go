@@ -153,7 +153,7 @@ func (h *connectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Reached only with WithoutHTTPInterceptors (otherwise the
 			// recovery interceptor handles it); keep the Connect error format.
 			log.Inject(r.Context(), map[string]any{"panic": fmt.Sprint(rec)})
-			writeConnectError(w, status.Convert(h.s.opts.panicked(rec)))
+			writeConnectError(w, status.Convert(h.s.opts.panicked(r.Context(), rec)))
 		}
 	}()
 
@@ -219,10 +219,7 @@ func (h *connectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header, trailer := stream.metadata()
 	writeConnectMetadata(w.Header(), header, trailer)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil && status.Code(err) == codes.Unknown {
-			err = status.FromContextError(ctxErr).Err()
-		}
-		st, _ := status.FromError(err)
+		st, _ := status.FromError(contextError(ctx, err))
 		writeConnectError(w, st)
 		return
 	}
@@ -604,8 +601,10 @@ func statusErrorInterceptor(next connect.ServerFunc) connect.ServerFunc {
 // connect-go v2 unary handlers. The request is received first (its type comes
 // from the method's protobuf schema) so interceptors see it, then replayed to
 // the handler. gRPC status errors from interceptors become *connect.Error
-// (connect-go v2 only sends a message for *connect.Error), and handler errors
-// pass through unchanged.
+// (connect-go v2 only sends a message for *connect.Error). A handler error the
+// chain passed through unchanged is returned as the handler made it, with its
+// details; one an interceptor made, or whose words or details it changed, is
+// the interceptor's.
 func connectUnaryInterceptor(chain grpc.UnaryServerInterceptor) connect.ServerInterceptor {
 	return func(next connect.ServerFunc) connect.ServerFunc {
 		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
@@ -628,19 +627,20 @@ func connectUnaryInterceptor(chain grpc.UnaryServerInterceptor) connect.ServerIn
 			// grpc.SetHeader / grpc.SetTrailer write the response metadata.
 			ctx = grpc.NewContextWithServerTransportStream(ctx, ts)
 			replay := &replayStream{ServerStream: stream, first: req}
-			var handlerErr error
+			var handlerErr, passed error
 			_, err = chain(ctx, req, &grpc.UnaryServerInfo{FullMethod: spec.Procedure},
 				func(ctx context.Context, _ any) (any, error) {
 					handlerErr = next(ctx, spec, replay)
+					passed = connectToStatus(handlerErr)
 					if handlerErr != nil {
-						return nil, connectToStatus(handlerErr)
+						return nil, passed
 					}
 					return replay.sent, nil
 				})
 			switch {
 			case err == nil:
 				return nil
-			case handlerErr != nil && status.Code(err) == status.Code(connectToStatus(handlerErr)):
+			case passed != nil && errors.Is(err, passed):
 				return handlerErr
 			default:
 				return statusToConnect(err)

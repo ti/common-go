@@ -2,8 +2,12 @@ package mock_test
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/ti/common-go/dependencies/database"
 	_ "github.com/ti/common-go/dependencies/database/mock"
@@ -353,17 +357,17 @@ func TestReplace(t *testing.T) {
 		}
 	})
 
-	t.Run("Replace bulk with upsert for new doc", func(t *testing.T) {
+	t.Run("Replace bulk inserts nothing", func(t *testing.T) {
 		users := []*TestUser{
 			{ID: 2, Name: "Bob v2", Email: "bob2@example.com", Age: 31},
-			{ID: 3, Name: "Charlie", Email: "charlie@example.com", Age: 35}, // new
+			{ID: 3, Name: "Charlie", Email: "charlie@example.com", Age: 35}, // not there
 		}
 		count, err := db.Replace(ctx, "users", []string{"id"}, users)
 		if err != nil {
 			t.Fatal("Replace bulk failed:", err)
 		}
-		if count != 2 {
-			t.Errorf("Expected count 2, got %d", count)
+		if count != 1 {
+			t.Errorf("Expected count 1, got %d", count)
 		}
 
 		// Bob should be updated
@@ -373,17 +377,9 @@ func TestReplace(t *testing.T) {
 			t.Errorf("Expected 'Bob v2', got '%s'", bob.Name)
 		}
 
-		// Charlie should be inserted
-		var charlie TestUser
-		err = db.FindOne(ctx, "users", database.C{{Key: "id", Value: int64(3)}}, &charlie)
-		if err != nil {
-			t.Fatal("Charlie not found after Replace upsert:", err)
-		}
-
-		// Total should now be 3
 		total, _ := db.Count(ctx, "users", database.C{})
-		if total != 3 {
-			t.Errorf("Expected 3 documents after bulk replace, got %d", total)
+		if total != 2 {
+			t.Errorf("Expected 2 documents after bulk replace, got %d", total)
 		}
 	})
 }
@@ -547,4 +543,132 @@ func TestConcurrentReadsOfUntouchedTables(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+// A NULL sorts before every value, as in MongoDB, MySQL and SQLite, and is
+// equal to another NULL alone, whatever pointer it was stored as.
+func TestNull(t *testing.T) {
+	type task struct {
+		ID   string                 `json:"id"`
+		Due  *timestamppb.Timestamp `json:"due"`
+		Rank *int64                 `json:"rank"`
+	}
+	ctx := t.Context()
+	db, err := database.New(ctx, "mock://local/null")
+	if err != nil {
+		t.Fatal(err)
+	}
+	due := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	for id, rank := range map[string]*int64{"a": new(int64(2)), "b": nil, "c": new(int64(1)), "d": nil} {
+		if err := db.InsertOne(ctx, "tasks", &task{ID: id, Rank: rank}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.InsertOne(ctx, "tasks", &task{ID: "e", Due: timestamppb.New(due), Rank: new(int64(3))}); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := func(cond database.C, sortBy ...string) string {
+		t.Helper()
+		var rows []*task
+		if err := db.Find(ctx, "tasks", cond, sortBy, 0, &rows); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		for _, r := range rows {
+			out.WriteString(r.ID)
+		}
+		return out.String()
+	}
+	for what, got := range map[string][2]string{
+		"by rank":            {ids(nil, "rank", "id"), "bdcae"},
+		"by rank, backwards": {ids(nil, "-rank", "id"), "eacbd"},
+		"rank is NULL":       {ids(database.C{{Key: "rank", Value: nil}}, "id"), "bd"},
+		"rank is not NULL":   {ids(database.C{{Key: "rank", Value: nil, C: database.Ne}}, "id"), "ace"},
+		"rank up to 2":       {ids(database.C{{Key: "rank", Value: 2, C: database.Lte}}, "id"), "ac"},
+		"due then":           {ids(database.C{{Key: "due", Value: due.In(time.FixedZone("", 3600))}}, "id"), "e"},
+		"due from then on":   {ids(database.C{{Key: "due", Value: timestamppb.New(due), C: database.Gte}}, "id"), "e"},
+	} {
+		if got[0] != got[1] {
+			t.Errorf("%s: %q, want %q", what, got[0], got[1])
+		}
+	}
+}
+
+// An empty field with the option omitempty is not stored, as in a document of
+// MongoDB: nothing but nil equals it, and an update with such a field leaves the
+// record as it is. One without the option is stored empty. A field with the tag
+// "-" is not stored either.
+func TestEmptyFields(t *testing.T) {
+	type task struct {
+		ID     string     `json:"id"`
+		State  string     `json:"state"`
+		Team   string     `json:"team,omitempty"`
+		Labels []string   `json:"labels,omitempty"`
+		Due    *time.Time `json:"due,omitempty"`
+		At     time.Time  `bson:"at,omitempty"`
+		Secret string     `json:"-"`
+	}
+	ctx := t.Context()
+	db, err := database.New(ctx, "mock://local/empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for _, in := range []*task{{ID: "a", Secret: "s"}, {ID: "b", State: "open", Team: "x", Labels: []string{"l"}, Due: &now, At: now}} {
+		if err := db.InsertOne(ctx, "tasks", in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	find := func(cond ...database.CE) string {
+		t.Helper()
+		var rows []*task
+		if err := db.Find(ctx, "tasks", cond, []string{"id"}, 0, &rows); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		for _, r := range rows {
+			out.WriteString(r.ID)
+			if r.Secret != "" {
+				t.Errorf("%s has its secret %q", r.ID, r.Secret)
+			}
+		}
+		return out.String()
+	}
+	for _, field := range []string{"team", "labels", "due", "at"} {
+		if got := find(database.CE{Key: field, Value: nil}); got != "a" {
+			t.Errorf("%s is NULL in %q, want a", field, got)
+		}
+	}
+	for what, got := range map[string][2]string{
+		"state is empty":          {find(database.CE{Key: "state", Value: ""}), "a"},
+		"team is empty":           {find(database.CE{Key: "team", Value: ""}), ""},
+		"team is empty or NULL":   {find(database.CE{Key: "team", Value: []any{nil, ""}, C: database.In}), "a"},
+		"team is not x":           {find(database.CE{Key: "team", Value: "x", C: database.Ne}), "a"},
+		"team is none of x":       {find(database.CE{Key: "team", Value: []string{"x"}, C: database.Nin}), "a"},
+		"team is before y":        {find(database.CE{Key: "team", Value: "y", C: database.Lt}), "b"},
+		"a field nobody has is 1": {find(database.CE{Key: "nothing", Value: 1}), ""},
+	} {
+		if got[0] != got[1] {
+			t.Errorf("%s: %q, want %q", what, got[0], got[1])
+		}
+	}
+
+	b := database.C{{Key: "id", Value: "b"}}
+	if n, err := db.UpdateOne(ctx, "tasks", b, &task{ID: "b"}); err != nil || n != 1 {
+		t.Fatalf("UpdateOne = %d, %v", n, err)
+	}
+	var got task
+	if err := db.FindOne(ctx, "tasks", b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "" || got.Team != "x" || len(got.Labels) != 1 || got.Due == nil || got.At.IsZero() {
+		t.Errorf("after the update: %+v; want state alone to be empty", got)
+	}
+	if _, err := db.ReplaceOne(ctx, "tasks", b, &task{ID: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := find(database.CE{Key: "team", Value: nil}); got != "ab" {
+		t.Errorf("after the replacement, team is NULL in %q, want ab", got)
+	}
 }

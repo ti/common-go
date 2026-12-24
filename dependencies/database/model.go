@@ -60,7 +60,46 @@ const (
 	// {Key: "labels", Value: "work", C: Contains}. Arrays are native arrays
 	// on PostgreSQL (text[], ...), JSON on MySQL, arrays in MongoDB.
 	Contains
+	// anyOf: at least one of the alternatives holds. AnyOf makes it, and
+	// Alternatives reads it.
+	anyOf
 )
+
+// alternatives is the value of an anyOf element. The type is not exported, so
+// that only AnyOf makes such an element and no filter from outside is one.
+type alternatives []C
+
+// AnyOf is the condition that at least one of the alternatives holds. Each of
+// them is a list of conditions, which must hold together:
+//
+//	database.C{
+//		{Key: "status", Value: "open"},
+//		database.AnyOf(
+//			database.C{{Key: "assignee", Value: me}},
+//			database.C{{Key: "team", Value: teams, C: database.In}, {Key: "assignee", Value: "nobody"}},
+//		),
+//	}
+//
+// It never comes to mean "every record": an alternative without a condition is
+// left out, and without an alternative nothing matches, as for In with an empty
+// list. A filter made of parts, of which one turns out empty, stays a filter.
+func AnyOf(alternative ...C) CE {
+	kept := make(alternatives, 0, len(alternative))
+	for _, c := range alternative {
+		if len(c) > 0 {
+			kept = append(kept, c)
+		}
+	}
+	return CE{Value: kept, C: anyOf}
+}
+
+// Alternatives returns the alternatives of an element made by AnyOf, and false
+// for every other element. It is for backends: none of the lists is empty, and
+// when there is no list, nothing matches.
+func (e CE) Alternatives() ([]C, bool) {
+	list, ok := e.Value.(alternatives)
+	return list, ok && e.C == anyOf
+}
 
 // BulkError error for bulk update
 type BulkError struct {
@@ -70,7 +109,13 @@ type BulkError struct {
 
 // Error the implement for error
 func (e *BulkError) Error() string {
-	return e.Err.Error()
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	if len(e.Elements) == 0 {
+		return "bulk write failed"
+	}
+	return fmt.Sprintf("%d records failed, the first at index %d: %s", len(e.Elements), e.Elements[0].Index, e.Elements[0].Message)
 }
 
 // BulkElement bulk element for insert

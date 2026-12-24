@@ -15,7 +15,7 @@ It plugs into grpcmux, where one auth function covers gRPC, REST and Connect, an
 oidc://<client_id>:<client_secret>@<issuer host>[/<issuer path>]?scope=...&oidc_logout=false&<claim>=<v1 v2>
 ```
 
-- **Issuer:** `https://<host><path>`. Discovery (`/.well-known/openid-configuration`) and the JWKS are fetched at startup, and startup fails if either is unreachable, so authentication never fails open.
+- **Issuer:** `https://<host><path>`. Discovery (`/.well-known/openid-configuration`) and the JWKS are fetched at startup, and startup fails if either is unreachable, so authentication never fails open. Of each answer of the issuer at most 1 MiB is read; a discovery document or a JWKS with more is an error.
 - **Client secret:** may be empty for a public client using PKCE. Keep the `:`.
 - **`scope`:** defaults to `openid profile email`.
 - **`oidc_logout=false`:** selects the Cognito-style `logout_uri` logout instead of OIDC RP-initiated logout.

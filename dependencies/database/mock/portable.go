@@ -34,8 +34,12 @@ func (m *Mock) FindAfter(_ context.Context, tableName string, condition database
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	table, err := m.readTable(tableName)
+	if err != nil {
+		return err
+	}
 	var matches []map[string]any
-	for _, row := range m.readTable(tableName).data {
+	for _, row := range table.data {
 		if matchConditions(row, condition) && (len(after) == 0 || comesAfter(row, orderBy, after)) {
 			matches = append(matches, maps.Clone(row))
 		}
@@ -47,11 +51,15 @@ func (m *Mock) FindAfter(_ context.Context, tableName string, condition database
 	return sliceToArray(matches, arrayPtr)
 }
 
-// comesAfter reports whether row sorts strictly after the cursor position.
+// comesAfter reports whether row sorts strictly after the cursor position. A
+// NULL is after no position: the position is a range of the order field.
 func comesAfter(row map[string]any, orderBy []string, after []any) bool {
 	for i, field := range orderBy {
 		desc := strings.HasPrefix(field, "-")
-		cmp := compareValues(row[normalizeKey(strings.TrimPrefix(field, "-"))], after[i])
+		cmp, ok := compareOrdered(row[normalizeKey(strings.TrimPrefix(field, "-"))], after[i])
+		if !ok {
+			return false
+		}
 		if cmp == 0 {
 			continue
 		}
@@ -66,6 +74,9 @@ func comesAfter(row map[string]any, orderBy []string, after []any) bool {
 func (m *Mock) EnsureIndexes(_ context.Context, tableName string, indexes ...database.Index) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.tables == nil {
+		return errClosed
+	}
 	if m.unique == nil {
 		m.unique = make(map[string][][]string)
 	}
@@ -117,7 +128,7 @@ func (m *Mock) HealthCheck(context.Context) error {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.tables == nil {
-		return status.Error(codes.Unavailable, "mock database is closed")
+		return errClosed
 	}
 	return nil
 }

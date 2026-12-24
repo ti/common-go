@@ -130,6 +130,9 @@ func (s *SQL) Update(ctx context.Context, table string, conds database.C, d any)
 func (s *SQL) update(ctx context.Context, table string, conds database.C, d any,
 	keepEmpty bool,
 ) (int, error) {
+	if err := database.CheckUpdate(d); err != nil {
+		return 0, err
+	}
 	query := fmt.Sprintf("UPDATE `%s` SET ", table)
 	var doc database.D
 	if reflect.TypeOf(d) == databaseDocType {
@@ -147,7 +150,10 @@ func (s *SQL) update(ctx context.Context, table string, conds database.C, d any,
 	if err := errors.Join(checkTable(table), checkSet(doc)); err != nil {
 		return 0, err
 	}
-	querySet, args := convertDocsToSet(s.scheme, doc)
+	querySet, args, err := convertDocsToSet(s.scheme, s.compactMode, doc)
+	if err != nil {
+		return 0, err
+	}
 	if querySet == "" {
 		return 0, status.Errorf(codes.InvalidArgument, "update %s: nothing to set", table)
 	}
@@ -198,11 +204,7 @@ func (s *SQL) Replace(ctx context.Context, table string, indexKeys []string, doc
 	isSlice := data.Kind() == reflect.Slice
 	if !isSlice {
 		conds, doc := s.getFilterByIndexKeys(indexKeysMap, docs)
-		_, err = s.update(ctx, table, conds, doc, true)
-		if err != nil {
-			return 0, err
-		}
-		return 1, nil
+		return s.update(ctx, table, conds, doc, true)
 	}
 	errResp := &database.BulkError{}
 	dataLen := data.Len()
@@ -212,15 +214,14 @@ func (s *SQL) Replace(ctx context.Context, table string, indexKeys []string, doc
 	for i := range dataLen {
 		conds, doc := s.getFilterByIndexKeys(indexKeysMap, data.Index(i).Interface())
 		// TODO: performance optimization
-		_, err = s.update(ctx, table, conds, doc, true)
+		n, err := s.update(ctx, table, conds, doc, true)
 		if err != nil {
 			errResp.Elements = append(errResp.Elements, &database.BulkElement{
 				Index:   i,
 				Message: err.Error(),
 			})
-		} else {
-			count++
 		}
+		count += n
 	}
 	if len(errResp.Elements) > 0 {
 		return count, errResp

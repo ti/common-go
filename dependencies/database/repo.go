@@ -204,8 +204,51 @@ func (c *Collection[T]) checkFields(what string, names ...string) error {
 	return nil
 }
 
+// checkChange refuses a change that does not fit the declared field. Engines
+// differ in what they make of one: SQLite adds 1 to a text and stores 1.
+func (c *Collection[T]) checkChange(e E) error {
+	change, ok := e.Value.(Change)
+	if !ok {
+		return nil
+	}
+	t := indirect(c.typ.FieldByIndex(c.fields[e.Key]).Type)
+	if change.op != OpInc {
+		if t.Kind() != reflect.Slice && t.Kind() != reflect.Array {
+			return status.Errorf(codes.InvalidArgument, "%s: %s is no list: %s", c.schema.Table, e.Key, change)
+		}
+		t = indirect(t.Elem())
+	}
+	if kindOf(t) != kindOf(reflect.TypeOf(change.operand)) {
+		return status.Errorf(codes.InvalidArgument, "%s: %s has another type: %s", c.schema.Table, e.Key, change)
+	}
+	return nil
+}
+
+func indirect(t reflect.Type) reflect.Type {
+	if t.Kind() == reflect.Pointer {
+		return t.Elem()
+	}
+	return t
+}
+
+// kindOf is the kind of a type, one for all numbers.
+func kindOf(t reflect.Type) reflect.Kind {
+	if t.ConvertibleTo(reflect.TypeFor[float64]()) {
+		return reflect.Float64
+	}
+	return t.Kind()
+}
+
 func (c *Collection[T]) checkFilter(filter C) error {
 	for _, ce := range filter {
+		if alternatives, ok := ce.Alternatives(); ok {
+			for _, alternative := range alternatives {
+				if err := c.checkFilter(alternative); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		if err := c.checkFields("filter", ce.Key); err != nil {
 			return err
 		}
@@ -419,6 +462,9 @@ func (r *Repo[T]) Patch(ctx context.Context, id, expected any, set D) error {
 			if err := r.c.checkFields("patch", e.Key); err != nil {
 				return err
 			}
+			if err := r.c.checkChange(e); err != nil {
+				return err
+			}
 		}
 		return r.write(ctx, id, expected, set)
 	})
@@ -437,7 +483,7 @@ func (r *Repo[T]) write(ctx context.Context, id, expected any, set D) error {
 		// the next writer's comparison meaningful, and it guarantees that at
 		// least one column changes (MySQL reports unchanged rows as 0).
 		i := slices.IndexFunc(set, func(e E) bool { return e.Key == r.c.schema.Version })
-		if i < 0 || isZero(set[i].Value) || reflect.DeepEqual(set[i].Value, expected) {
+		if i < 0 || !isNew(set[i].Value, expected) {
 			return status.Errorf(codes.InvalidArgument,
 				"%s: a conditional write must set a new %s", r.c.schema.Table, r.c.schema.Version)
 		}
@@ -698,6 +744,14 @@ func isEmptyContainer(v reflect.Value) bool {
 		}
 	}
 	return false
+}
+
+// isNew reports whether a write of version ends the one that is expected.
+func isNew(version, expected any) bool {
+	if c, ok := version.(Change); ok {
+		return c.op == OpInc && !isZero(c.operand)
+	}
+	return !isZero(version) && !reflect.DeepEqual(version, expected)
 }
 
 func isZero(v any) bool {

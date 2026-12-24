@@ -5,7 +5,8 @@ import (
 )
 
 type options struct {
-	client *http.Client
+	client      *http.Client
+	maxResponse int64
 }
 
 // Option the Option of http
@@ -23,5 +24,13 @@ func evaluateOptions(opts []Option) *options {
 func WithHTTPClient(client *http.Client) Option {
 	return func(o *options) {
 		o.client = client
+	}
+}
+
+// WithMaxResponse is maxResponse=N of the URI, which comes before it: the most
+// bytes that Request reads of an answer. 0 is no limit.
+func WithMaxResponse(bytes int64) Option {
+	return func(o *options) {
+		o.maxResponse = bytes
 	}
 }

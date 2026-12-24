@@ -33,14 +33,21 @@ type env struct {
 	connect  userv1connect.UserServiceClient
 }
 
-func freeAddr(t *testing.T) string {
+// freeAddrs returns two loopback addresses with free ports. Both ports are held
+// until both are known: the system may give a port that was just released
+// again, and the server cannot have both its listeners there.
+func freeAddrs(t *testing.T) (httpAddr, grpcAddr string) {
 	t.Helper()
-	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	var addrs [2]string
+	for i := range addrs {
+		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = l.Close() }()
+		addrs[i] = l.Addr().String()
 	}
-	defer func() { _ = l.Close() }()
-	return l.Addr().String()
+	return addrs[0], addrs[1]
 }
 
 func waitHTTP(t *testing.T, url string) {
@@ -73,7 +80,8 @@ func startWith(t *testing.T, configure func(*app.Config), opts ...grpcmux.Option
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &app.Config{Apis: grpcmux.Config{HTTPAddr: freeAddr(t), GrpcAddr: freeAddr(t)}}
+	httpAddr, grpcAddr := freeAddrs(t)
+	cfg := &app.Config{Apis: grpcmux.Config{HTTPAddr: httpAddr, GrpcAddr: grpcAddr}}
 	cfg.Dependencies.DB = db
 	if configure != nil {
 		configure(cfg)
