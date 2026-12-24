@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [The mock reads like the servers](#the-mock-reads-like-the-servers-unreleased) | unreleased | 2026-12-23 |
 | [A limit for answers over HTTP](#a-limit-for-answers-over-http-unreleased) | unreleased | 2026-12-23 |
 | [Retries over HTTP](#retries-over-http-unreleased) | unreleased | 2026-12-23 |
 | [Changes in one step](#changes-in-one-step-unreleased) | unreleased | 2026-12-23 |
@@ -33,6 +34,17 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## The mock reads like the servers (unreleased)
+
+### Fixed
+
+- **The mock refuses a stored value that does not fit the field it is read into**, as every server does. The field stayed empty and nobody was told, or it got another value: 300 in an `int8` was 44, -1 in a `uint64` a large number, 7 in a `string` the character with that number. The error names the field and both types. **A test that was green by mistake can fail** (X1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#17-the-mock-reads-like-the-servers)).
+- **The mock reads what every server reads**: a `*float64` into a `float64`, 2.0 into an integer, 1 into a `bool`, a `time.Time` into a `*timestamppb.Timestamp` and the other way round, a struct or a map into another struct. These fields stayed empty too (X2).
+
+### Added
+
+- `dbtest` has the test `Reads`: a field that is read into another type than it was written with, on every backend.
 
 ## A limit for answers over HTTP (unreleased)
 
