@@ -27,12 +27,14 @@ func TestLazyFirstUseInHandlerWithRealServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	addr := l.Addr().String()
-	_ = l.Close()
+	// l stays open until g has its port: the system may give a port that was
+	// just released again.
 	g, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	grpcAddr := g.Addr().String()
+	_ = l.Close()
 	_ = g.Close()
 
 	var (
