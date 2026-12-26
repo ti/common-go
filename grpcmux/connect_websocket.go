@@ -116,7 +116,6 @@ func (c *webSocketCalls) wait(ctx context.Context) error {
 // handshake's, overridden by the ones the client sent in the first message;
 // the AuthFunc reads them as incoming metadata, as it does for every call.
 func (s *Server) deferredAuthInterceptor() connect.ServerInterceptor {
-	authFunc := s.opts.authFunction
 	return func(next connect.ServerFunc) connect.ServerFunc {
 		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
 			if !mux.AuthDeferred(ctx) {
@@ -134,7 +133,7 @@ func (s *Server) deferredAuthInterceptor() connect.ServerInterceptor {
 			if md, ok := metadata.FromIncomingContext(ctx); ok && len(md.Get("host")) > 0 {
 				host = md.Get("host")[0] // the handshake's, set by the middleware
 			}
-			authCtx, err := authFunc(mux.IncomingMetadataContext(ctx, header, host))
+			authCtx, err := s.opts.authenticate(mux.IncomingMetadataContext(ctx, header, host))
 			if err != nil {
 				return err
 			}

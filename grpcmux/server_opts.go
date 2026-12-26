@@ -27,6 +27,7 @@ import (
 
 	"github.com/ti/common-go/grpcmux/internal/caller"
 	muxlogging "github.com/ti/common-go/grpcmux/logging"
+	"github.com/ti/common-go/grpcmux/mux"
 	"github.com/ti/common-go/log"
 	"github.com/ti/common-go/tools/ratelimit"
 	"github.com/ti/common-go/tools/routerlimit"
@@ -97,7 +98,7 @@ func buildInterceptors(o *options) interceptorChains {
 	// Authentication and authorization come before validation: a caller that is
 	// not allowed to make the call must not learn whether its request was valid.
 	if o.authFunction != nil {
-		grpcOnly(authInterceptors(o.authFunction, o.noAuth))
+		grpcOnly(authInterceptors(o.authenticate, o.noAuth))
 	}
 	if o.authzPolicy != "" {
 		muxlogging.RegisterAuditLogger(o.logger)
@@ -221,6 +222,17 @@ func metricsInterceptors(tracing bool, logMeta []string) (grpc.UnaryServerInterc
 	}
 	return srvMetrics.UnaryServerInterceptor(grpcprom.WithExemplarFromContext(samplerFromContext)),
 		srvMetrics.StreamServerInterceptor(grpcprom.WithExemplarFromContext(samplerFromContext))
+}
+
+// authenticate runs the AuthFunc and puts who makes the call on its log line, as
+// the HTTP middleware does.
+func (o *options) authenticate(ctx context.Context) (context.Context, error) {
+	authCtx, err := o.authFunction(ctx)
+	if err != nil {
+		return nil, err
+	}
+	log.Inject(ctx, mux.AuthFields(authCtx))
+	return authCtx, nil
 }
 
 func authInterceptors(grpcAuthFunction auth.AuthFunc, noAuth func(fullMethod string) bool) (grpc.UnaryServerInterceptor,

@@ -240,8 +240,8 @@ var webSocketHeaders = []string{"Authorization", "X-Project-Id", "X-Device-Id"}
 // call, and before any interceptor or the handler runs; a call without valid
 // credentials ends with UNAUTHENTICATED. The rest of the HTTP middleware
 // (request ID, client-IP rate limits, access log) sees the handshake only:
-// the access log line of a WebSocket call has no user fields and its status
-// is the handshake's, and subject-keyed rate-limit rules do not apply.
+// the status on the access log line of a WebSocket call is the handshake's, and
+// subject-keyed rate-limit rules do not apply.
 //
 // Off by default.
 func WithConnectWebSocket(cfg WebSocketConfig) Option {

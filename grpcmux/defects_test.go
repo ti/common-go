@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/ti/common-go/grpcmux/mux"
 	"github.com/ti/common-go/log"
 )
 
@@ -260,6 +261,54 @@ func TestRefusedCallsAreLoggedAndCounted(t *testing.T) {
 			t.Errorf("counted %v times as InvalidArgument, want once", got)
 		}
 	})
+}
+
+// somebody is an AuthInfo with every ID but the client's.
+type somebody struct{ mux.UnimplementedAuthInfo }
+
+func (somebody) GetProjectID() string      { return "p-1" }
+func (somebody) GetUserID() string         { return "u-1" }
+func (somebody) GetDeviceID() string       { return "d-1" }
+func (somebody) GetOrganizationID() string { return "o-1" }
+
+// The access log says who makes a call, on both ports and over WebSocket, where
+// the call is authenticated after the middleware is done.
+func TestLogSaysWhoCalls(t *testing.T) {
+	s, _ := streamServer(t, WithConnectWebSocket(WebSocketConfig{}), WithAuthFunc(func(ctx context.Context) (context.Context, error) {
+		return mux.NewAuthInfoContext(ctx, somebody{}), nil
+	}))
+	for _, tt := range []struct {
+		name, action string
+		call         func(t *testing.T) error
+	}{
+		{"gRPC", testCheckPath, func(t *testing.T) error {
+			return dial(t, s.opts.grpcAddr).Invoke(t.Context(), testCheckPath, &pbhealth.HealthCheckRequest{}, &pbhealth.HealthCheckResponse{})
+		}},
+		{"gRPC stream", streamWatchPath, func(t *testing.T) error {
+			_, err := streamProtocols[0].open(t, s, t.Context(), streamWatchPath, false, &pbhealth.HealthCheckRequest{Service: "header"}).Recv()
+			return err
+		}},
+		{"Connect stream", streamWatchPath, func(t *testing.T) error {
+			_, err := streamProtocols[2].open(t, s, t.Context(), streamWatchPath, false, &pbhealth.HealthCheckRequest{Service: "header"}).Recv()
+			return err
+		}},
+		{"WebSocket", streamChatPath, func(t *testing.T) error { return wsChat(t, s, http.DefaultClient, nil) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			lines := captureLogs(t)
+			if err := tt.call(t); err != nil {
+				t.Fatal(err)
+			}
+			l := findLog(t, lines, tt.action)
+			for field, want := range map[string]any{
+				"project_id": "p-1", "user_id": "u-1", "device_id": "d-1", "organization_id": "o-1", "client_id": nil,
+			} {
+				if l[field] != want {
+					t.Errorf("%s is %v, want %v", field, l[field], want)
+				}
+			}
+		})
+	}
 }
 
 // A cross-origin gRPC-Web or Connect browser client needs X-Grpc-Web and

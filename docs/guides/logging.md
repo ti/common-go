@@ -13,7 +13,7 @@
 | `request_id` | `x-request-id` from the request, or generated; propagated as gRPC metadata |
 | `ip`, `peer`, `protocol`, `status`, `method` | Added to access logs. `peer` is the connection's remote address; `ip` is the client address: the peer, or what a peer listed in `rateLimit.trustedProxies` says in `X-Forwarded-For` ([rate-limiting.md](rate-limiting.md#client-ip)). A caller cannot set either with a header. `status` is the HTTP status the client received (an auth rejection logs `401` or `403`, with `code` and `error`); it is `499`, at INFO, when the client had gone before it was answered ([server.md](server.md#a-caller-that-has-gone)) |
 | `trace_id`, `span_id` | The OpenTelemetry server span of the request, when the server runs with tracing ([tracing.md](tracing.md)); on the access log line and on everything logged through `log.Extract(ctx)` |
-| `project_id`, `client_id`, `user_id`, `device_id`, `organization_id` | From the `mux.AuthInfo` your auth function stored |
+| `project_id`, `client_id`, `user_id`, `device_id`, `organization_id` | From the `mux.AuthInfo` your auth function stored, on both ports and for a call over WebSocket. An empty one is left out. A route that authenticates its requests itself (`gs.HandleWebSocket`) gets them with `mux.AuthFields(ctx)` |
 | `request`, `response` | Bodies, when `logBody` is enabled |
 
 ## API
