@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [A block of the configuration keeps its defaults](#a-block-of-the-configuration-keeps-its-defaults-unreleased) | unreleased | 2026-12-26 |
 | [Conditions on the claims of a token](#conditions-on-the-claims-of-a-token-unreleased) | unreleased | 2026-12-26 |
 | [Several audiences](#several-audiences-unreleased) | unreleased | 2026-12-26 |
 | [Indexes of a collection that is not there](#indexes-of-a-collection-that-is-not-there-unreleased) | unreleased | 2026-12-26 |
@@ -44,6 +45,22 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## A block of the configuration keeps its defaults (unreleased)
+
+Rows Q1 to Q4 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#28-a-block-of-the-configuration-keeps-its-defaults).
+
+### Fixed
+
+- **`config.Init` reads a block over its defaults.** The values in the struct before `Init` are the defaults for the keys the source does not have. Inside a block (a top-level struct, or a pointer to one) that was not so: a block that was in the source at all set every key it did not have to zero. **What to do:** compare the defaults that the code sets before `Init` with the blocks of the source; they count now. Code that sets them again after `Init` can go ([guide](docs/guides/configuration.md#configinit)).
+- A block of the source with nothing but zero values (`cache: {enabled: false}`) is no longer ignored, and a zero value of a field with `omitempty` in its JSON tag counts.
+- An entry of a list in the source no longer takes the fields it does not have from the entry at that place of the default list.
+- A reload that removes a key from a block, or the block, brings the default back.
+- A JSON source that is not there, and is written with the defaults, can be read again. A field without a value in the middle of an object left the comma out.
+
+### Changed
+
+- `gopkg.in/yaml.v3` is a direct requirement of the module. It was in every build before, through `objectbind`, in the same version.
 
 ## Conditions on the claims of a token (unreleased)
 
