@@ -48,6 +48,7 @@ var (
 	errTokenNotYetValid  = errors.New("token not yet valid")
 	errTokenIssuedFuture = errors.New("token issued in the future")
 	errInvalidTokenUse   = errors.New("invalid token_use")
+	errBoundToken        = errors.New("token bound to a key (cnf)")
 )
 
 // invalidTokenError marks a validation failure as ErrInvalidToken without
@@ -168,7 +169,8 @@ func (c *Claims) Lookup[T any](path string) (T, bool) { //nolint:ireturn // T is
 
 // ValidateToken checks a compact RS256 JWT — signature against the JWKS,
 // header markers, issuer, aud = client id (or one of Config.Audiences),
-// exp / nbf / iat — and returns its claims. Errors match [ErrInvalidToken].
+// exp / nbf / iat, and the conditions of [Provider.Require] — and returns its
+// claims. Errors match [ErrInvalidToken].
 func (p *Provider) ValidateToken(ctx context.Context, token string) (*Claims, error) {
 	claims, err := p.validate(ctx, token)
 	if err != nil {
@@ -246,7 +248,32 @@ func (p *Provider) validate(ctx context.Context, token string) (*Claims, error) 
 		return nil, err
 	}
 
-	return parseClaims(parts[1], discovery.Issuer, p.cfg.audiences(), p.opts.now(), p.opts.clockSkew)
+	claims, err := parseClaims(parts[1], discovery.Issuer, p.cfg.audiences(), p.opts.now(), p.opts.clockSkew)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, condition := range p.conditions {
+		err = condition(claims)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return claims, nil
+}
+
+// Unbound is a condition for [Provider.Require]: it refuses a token that is
+// bound to a key, which is one with a cnf claim (RFC 7800), as issuers make for
+// DPoP and for mutual TLS. Such a token is good only together with a proof that
+// the caller has the key. This package does not check the proof: without the
+// condition it accepts the token from whoever holds it, as any other.
+func Unbound(claims *Claims) error {
+	if claims.Raw["cnf"] != nil {
+		return errBoundToken
+	}
+
+	return nil
 }
 
 type jwtHeader struct {

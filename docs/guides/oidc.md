@@ -84,6 +84,25 @@ role, _ := claims.Lookup[string]("user.role")   // any claim, dotted paths reach
 groups := claims.Strings("groups")                // any claim flattened to strings, like the access rules
 ```
 
+## Conditions in code
+
+The access rules of the URI say what a claim has to contain; a token that fails one is valid, but not allowed in (403). What they cannot say, such as a claim that must not be there, is a condition in code. A token that fails it is not valid for this service (401):
+
+```go
+auth := cfg.Dependencies.Auth
+auth.Require(oidc.Unbound)
+auth.Require(func(c *oidc.Claims) error {
+	if c.Sub == "" {
+		return errors.New("no subject")
+	}
+	return nil
+})
+```
+
+The caller reads the error: `invalid token: no subject`. A condition holds for `ValidateToken`, `Authenticate`, `Middleware` and `AuthFunc`, so also for an ID token that a service validates. Add conditions at the start, before the provider is used. On a nil `*Provider`, `Require` does nothing.
+
+`oidc.Unbound` refuses a token that is bound to a key: one with a `cnf` claim (RFC 7800), as issuers make for clients that use DPoP (RFC 9449) or mutual TLS (RFC 8705). Such a token is good only together with a proof that the caller has the key, so that nobody else can use it. `dependencies/oidc` does not check the proof, and without the condition it accepts the token from whoever holds it, like any other: what the binding was meant for is lost. Require `oidc.Unbound`, unless the service checks the proof itself or takes bound tokens as plain ones on purpose, for example while its clients move to DPoP.
+
 ## When the issuer is not reachable at startup
 
 By default `Init`/`New` fetch discovery and the JWKS and fail when the issuer is down. That is the right default for a relying party, because it fails closed. Some services can't start that way, for example a service whose issuer is the service itself: its port isn't listening yet while dependencies initialize. Build those providers with `oidc.WithLazyDiscovery(ttl)`:

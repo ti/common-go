@@ -28,10 +28,10 @@ func HTTPStatus(err error) int {
 	switch {
 	case err == nil:
 		return http.StatusOK
-	case errors.Is(err, ErrAccessDenied):
-		return http.StatusForbidden
 	case errors.Is(err, ErrMissingToken), errors.Is(err, ErrNotBearer), errors.Is(err, ErrInvalidToken):
 		return http.StatusUnauthorized
+	case errors.Is(err, ErrAccessDenied):
+		return http.StatusForbidden
 	default:
 		return http.StatusInternalServerError
 	}

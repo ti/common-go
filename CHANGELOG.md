@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Conditions on the claims of a token](#conditions-on-the-claims-of-a-token-unreleased) | unreleased | 2026-12-26 |
 | [Several audiences](#several-audiences-unreleased) | unreleased | 2026-12-26 |
 | [Indexes of a collection that is not there](#indexes-of-a-collection-that-is-not-there-unreleased) | unreleased | 2026-12-26 |
 | [Limits for streams](#limits-for-streams-unreleased) | unreleased | 2026-12-26 |
@@ -43,6 +44,15 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Conditions on the claims of a token (unreleased)
+
+Row N1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#27-conditions-on-the-claims-of-a-token).
+
+### Added
+
+- **`oidc.Provider.Require` adds a condition on the claims of a token**, for what the access rules of the auth URI cannot say, such as a claim that must not be there. A token that fails it is not valid (401), and its error is the reason the caller reads. It holds for `ValidateToken`, `Authenticate`, `Middleware` and `AuthFunc`, also of a provider that `config.Init` built ([guide](docs/guides/oidc.md#conditions-in-code)).
+- **`oidc.Unbound` is a condition that refuses tokens bound to a key** (the claim `cnf`: DPoP, mutual TLS). `dependencies/oidc` does not check the proof that belongs to such a token, and without the condition it accepts it like any other. **What to do:** `provider.Require(oidc.Unbound)`, unless the service checks the proof itself or takes bound tokens as plain ones on purpose.
 
 ## Several audiences (unreleased)
 
