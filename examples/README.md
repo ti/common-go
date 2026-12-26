@@ -79,7 +79,7 @@ userv1connect.RegisterUserServiceHandler(gs.ConnectServer(), userservice.Connect
 - Methods return gRPC status errors everywhere. grpcmux converts them for Connect and maps them to HTTP statuses and a JSON error body for REST; the `google.rpc.ErrorInfo` reason reaches the client on every protocol.
 - Rate limits and deadlines come from the `rateLimit` and `timeouts` blocks of `configs/config.yaml` ([guide](../docs/guides/rate-limiting.md)). With `dependencies.redis` set, the buckets live in Redis and the limits hold across replicas.
 
-`configs/config.yaml` also turns on what a production service wants from the server ([server guide](../docs/guides/server.md)): `drainStreams` (open streams end with `UNAVAILABLE` right after `PRE_STOP` instead of holding the shutdown), `protocolErrors` (auth failures on streams in the client's protocol), `reflection`, and `tracing` (spans are exported by `tracing.Init` in `cmd/server` when `OTEL_EXPORTER_OTLP_ENDPOINT` is set; request logs then carry `trace_id`).
+`configs/config.yaml` also turns on what a production service wants from the server ([server guide](../docs/guides/server.md)): `drainStreams` (open streams end with `UNAVAILABLE` right after `PRE_STOP` instead of holding the shutdown), `protocolErrors` (auth failures in the client's protocol), `reflection`, and `tracing` (spans are exported by `tracing.Init` in `cmd/server` when `OTEL_EXPORTER_OTLP_ENDPOINT` is set; request logs then carry `trace_id`).
 
 See [docs/guides](../docs/guides/) for each building block.
 

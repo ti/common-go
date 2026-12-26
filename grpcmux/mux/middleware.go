@@ -2,6 +2,8 @@ package mux
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/json/v2"
 	"io"
 	"net/http"
 	"strings"
@@ -94,14 +96,47 @@ func newErrorBytes(s *status.Status, marshaler runtime.Marshaler,
 	return buf, nil
 }
 
+// connectError is the body of an error of a unary call in the Connect protocol.
+// https://connectrpc.com/docs/protocol/#error-end-stream
+type connectError struct {
+	Code    string               `json:"code"`
+	Message string               `json:"message,omitempty"`
+	Details []connectErrorDetail `json:"details,omitempty"`
+}
+
+type connectErrorDetail struct {
+	Type  string `json:"type"`
+	Value string `json:"value"` // base64 (standard, unpadded) of the serialized message
+}
+
+// WriteConnectError answers a unary Connect call with an error. The body is
+// always JSON, also for binary requests. The code and the HTTP status come from
+// [CodeToError] and [CodeToHTTPStatus], so codes registered with
+// [RegisterErrorCodes] keep their names and statuses.
+func WriteConnectError(w http.ResponseWriter, st *status.Status) {
+	body := connectError{Code: codeToError(st.Code()), Message: st.Message()}
+	for _, d := range st.Proto().GetDetails() {
+		body.Details = append(body.Details, connectErrorDetail{
+			Type:  strings.TrimPrefix(d.GetTypeUrl(), "type.googleapis.com/"),
+			Value: base64.RawStdEncoding.EncodeToString(d.GetValue()),
+		})
+	}
+	b, err := json.Marshal(body)
+	if err != nil {
+		b = []byte(`{"code":"internal","message":"failed to marshal error"}`)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(codeToStatus(st.Code()))
+	_, _ = w.Write(b)
+}
+
 // protocolErrorWriter writes errors in the Connect streaming, gRPC and
 // gRPC-Web wire formats.
 var protocolErrorWriter = connecthttp.NewErrorWriter()
 
 // isRPCProtocolRequest reports whether r is unambiguously an RPC protocol
 // request that cannot read a plain HTTP error: a Connect stream, gRPC or
-// gRPC-Web. Connect unary requests are plain JSON/proto POSTs and are not
-// distinguishable from REST, so they are not included.
+// gRPC-Web. For a unary Connect call see isConnectUnary.
 func isRPCProtocolRequest(r *http.Request) bool {
 	if r.Method != http.MethodPost {
 		return false
@@ -110,17 +145,33 @@ func isRPCProtocolRequest(r *http.Request) bool {
 	return strings.HasPrefix(ct, "application/grpc") || strings.HasPrefix(ct, "application/connect+")
 }
 
+// isConnectUnary reports whether the client of a unary call says that it speaks
+// Connect, as generated clients do: with a header on a POST, in the query of a
+// GET. The body and the path of such a call are those of any other request with
+// JSON or protobuf, so a client that does not say it may read either form.
+func isConnectUnary(r *http.Request) bool {
+	if r.Method == http.MethodGet {
+		return r.URL.Query().Get("connect") == "v1"
+	}
+	return r.Method == http.MethodPost && r.Header.Get("Connect-Protocol-Version") != ""
+}
+
 // writeError answers a request the middleware rejects and returns the HTTP
 // status it wrote.
 func (o *options) writeError(w http.ResponseWriter, r *http.Request, err error) int {
-	if o.protocolErrors && isRPCProtocolRequest(r) {
+	st := convertErrorToStatus(err)
+	switch {
+	case o.protocolErrors && isRPCProtocolRequest(r):
 		if werr := protocolErrorWriter.Write(w, r, toConnectError(err)); werr != nil {
 			grpclog.Infof("Failed to write response: %v", werr)
 		}
 		return http.StatusOK
+	case o.protocolErrors && isConnectUnary(r):
+		WriteConnectError(w, st)
+	default:
+		writeHTTPError(w, err, o.errorMarshaler, o.newErrorBody, o.typedErrorDetails)
 	}
-	writeHTTPError(w, err, o.errorMarshaler, o.newErrorBody, o.typedErrorDetails)
-	return codeToStatus(convertErrorToStatus(err).Code())
+	return codeToStatus(st.Code())
 }
 
 // toConnectError converts a gRPC status error into a *connect.Error with the

@@ -379,8 +379,9 @@ func TestHealthUnknownService(t *testing.T) {
 
 // With WithProtocolErrors an auth failure on a Connect stream, a gRPC call
 // or a gRPC-Web call on the HTTP port is answered in that protocol (HTTP 200
-// and an end-of-stream error with the real message), while REST and Connect
-// unary clients keep the JSON body with its HTTP status.
+// and an end-of-stream error with the real message), while a request that does
+// not say it comes from an RPC client keeps the JSON body with its HTTP status.
+// For the unary calls of Connect clients see TestConnectUnaryRefused.
 func TestProtocolErrors(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -419,7 +420,7 @@ func TestProtocolErrors(t *testing.T) {
 		}
 	}
 
-	// REST and Connect unary are untouched by the option.
+	// A POST of plain JSON is untouched by the option.
 	for _, s := range []*Server{on, off} {
 		resp, body := post(t, "http://"+s.opts.httpAddr+testCheckPath, nil, "{}")
 		if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(body, `"error":"unauthenticated"`) ||

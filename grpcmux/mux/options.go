@@ -190,17 +190,19 @@ func WithoutMethodOverride() Option {
 
 // WithProtocolErrors makes the middleware answer the requests it rejects
 // itself (authentication failures, recovered panics) in the wire format of
-// the RPC protocol the client speaks, when the request is unambiguously an
-// RPC stream or gRPC call:
+// the RPC protocol the client speaks, when the request says which one:
 //
 //	Content-Type application/connect+*   HTTP 200 + Connect end-of-stream error
 //	Content-Type application/grpc*       HTTP 200 + grpc-status trailers
 //	Content-Type application/grpc-web*   HTTP 200 + grpc-status headers
+//	POST with Connect-Protocol-Version   HTTP status of the code + Connect error
+//	GET with connect=v1 in the query     HTTP status of the code + Connect error
 //
-// Every other request (REST, Connect unary, plain HTTP) keeps the JSON error
-// body with its HTTP status, so existing clients are not affected. Without
-// this option all rejections use that JSON body, which protocol clients can
-// only map back to a code through the HTTP status.
+// The last two are the unary calls of Connect clients ([WriteConnectError]).
+// Every other request (REST, plain HTTP) keeps the JSON error body with its HTTP
+// status, so existing clients are not affected. Without this option all
+// rejections use that JSON body, which protocol clients can only map back to a
+// code through the HTTP status.
 func WithProtocolErrors() Option {
 	return func(o *options) {
 		o.protocolErrors = true

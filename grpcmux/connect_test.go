@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	pbhealth "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/reflect/protoregistry"
@@ -152,6 +154,89 @@ func TestConnectErrorDetails(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("ErrorInfo detail missing: %v", cerr.Details())
+	}
+}
+
+// With WithProtocolErrors a Connect client reads of a refusal what it reads of an
+// error of the handler: the code, the message and the details. Without it, it has
+// only the HTTP status to go by.
+func TestConnectUnaryRefused(t *testing.T) {
+	expired, err := status.New(codes.Unauthenticated, "the login has expired").
+		WithDetails(&errdetails.ErrorInfo{Reason: "LOGIN_EXPIRED", Domain: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := WithAuthFunc(func(ctx context.Context) (context.Context, error) {
+		md, _ := metadata.FromIncomingContext(ctx)
+		switch first(md.Get("x-test")) {
+		case "panic":
+			panic("boom")
+		case "custom code":
+			return ctx, status.Error(4001, "captcha required")
+		}
+		return ctx, expired.Err()
+	})
+	on, _ := connectServer(t, auth, WithProtocolErrors())
+	off, _ := connectServer(t, auth)
+
+	read := func(err error) string {
+		cerr, ok := errors.AsType[*connect.Error](err)
+		if !ok {
+			return fmt.Sprint(err)
+		}
+		var reasons []string
+		for _, d := range cerr.Details() {
+			// The JSON body of REST has details too, but none a client can decode.
+			if v, err := connectproto.UnmarshalErrorDetail(d); err == nil {
+				reasons = append(reasons, v.(*errdetails.ErrorInfo).GetReason())
+			}
+		}
+		return fmt.Sprintf("%v %q %v", cerr.Code(), cerr.Message(), reasons)
+	}
+	for name, client := range map[string][]clientOpt{
+		"proto": nil,
+		"json":  {withTransport(connecthttp.WithProtoJSON())},
+		"get":   {withGET()},
+	} {
+		for _, tt := range []struct {
+			name, test string
+			s          *Server
+			want       string
+		}{
+			{"refused", "", on, `unauthenticated "the login has expired" [LOGIN_EXPIRED]`},
+			{"refused, off", "", off, `unauthenticated "" []`},
+			{"panic", "panic", on, `internal "internal error" []`},
+			{"panic, off", "panic", off, `unknown "" []`},
+		} {
+			t.Run(name+" "+tt.name, func(t *testing.T) {
+				opts := slices.Concat(client, []clientOpt{withHeader("X-Test", tt.test)})
+				_, _, err := connectClient(tt.s, testCheckPath, opts...).call(t.Context(), &pbhealth.HealthCheckRequest{})
+				if got := read(err); got != tt.want {
+					t.Errorf("the client reads %s, want %s", got, tt.want)
+				}
+			})
+		}
+	}
+
+	// On the wire the HTTP status stays the one of the code, and the log has it.
+	for _, tt := range []struct {
+		test   string
+		status int
+		body   string
+		log    string
+	}{
+		{"", http.StatusUnauthorized, `{"code":"unauthenticated","message":"the login has expired","details":[{"type":"google.rpc.ErrorInfo",`, "WARN status=401 code=16"},
+		{"custom code", http.StatusBadRequest, `{"code":"4001","message":"captcha required"}`, "WARN status=400 code=4001"},
+	} {
+		lines := captureLogs(t)
+		resp, body := post(t, "http://"+on.opts.httpAddr+testCheckPath,
+			map[string]string{"Connect-Protocol-Version": "1", "X-Test": tt.test}, "{}")
+		if resp.StatusCode != tt.status || resp.Header.Get("Content-Type") != "application/json" || !strings.HasPrefix(body, tt.body) {
+			t.Errorf("HTTP %d %s %s, want %d and %s", resp.StatusCode, resp.Header.Get("Content-Type"), body, tt.status, tt.body)
+		}
+		if got := logged(findLog(t, lines, testCheckPath)); got != tt.log {
+			t.Errorf("logged as %s, want %s", got, tt.log)
+		}
 	}
 }
 

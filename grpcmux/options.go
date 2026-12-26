@@ -251,11 +251,12 @@ func WithConnectWebSocket(cfg WebSocketConfig) Option {
 }
 
 // WithProtocolErrors answers requests the HTTP middleware rejects itself
-// (authentication failures, recovered panics) in the client's RPC wire format
-// when the request is a Connect stream, gRPC or gRPC-Web call: HTTP 200 with
-// the error in the end-of-stream envelope or the grpc-status trailers, as the
-// handlers themselves answer. Other requests (REST, Connect unary, plain
-// HTTP) keep the JSON error body and HTTP status. See mux.WithProtocolErrors.
+// (authentication failures, recovered panics) in the client's RPC wire format,
+// as the handlers themselves answer: a Connect stream, a gRPC and a gRPC-Web call
+// with HTTP 200 and the error in the end-of-stream envelope or the grpc-status
+// trailers, a unary call of a Connect client with the Connect error body and its
+// HTTP status. Other requests (REST, plain HTTP) keep the JSON error body and
+// HTTP status. See mux.WithProtocolErrors.
 func WithProtocolErrors() Option {
 	return func(o *options) {
 		o.protocolErrors = true
