@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,15 +34,19 @@ const (
 	thingWatchPath = "/" + restTestService + "/Watch"
 )
 
-// outlasted is a service whose calls last until their context ends. What they
-// return then is up to the test.
+// outlasted is a service whose calls last until their context ends, or not at
+// all when running is nil. What they return then is up to the test.
 type outlasted struct {
 	running chan struct{} // gets a value when a call has begun
 	end     func(ctx context.Context) error
+	begins  bool // a stream sends a message first
 }
 
 func (o *outlasted) wait(ctx context.Context) error {
 	end := o.end // before the test goes on, and with it the next one
+	if o.running == nil {
+		return end(ctx)
+	}
 	o.running <- struct{}{}
 	<-ctx.Done()
 	return end(ctx)
@@ -55,6 +60,11 @@ func (o *outlasted) unary(ctx context.Context, _ *pbhealth.HealthCheckRequest) (
 }
 
 func (o *outlasted) watch(_ *pbhealth.HealthCheckRequest, ss grpc.ServerStream) error {
+	if o.begins {
+		if err := ss.SendMsg(serving); err != nil {
+			return err
+		}
+	}
 	return o.wait(ss.Context())
 }
 
@@ -137,6 +147,7 @@ func httpCallOf(method, path, contentType, body string) func(*testing.T, context
 			req.Header.Set("Content-Type", contentType)
 		}
 		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 		}
 	}
@@ -162,6 +173,9 @@ var (
 		{"a route", "/plain/route", httpCall(http.MethodGet, "/plain/route"), "", ""},
 		{"a proxy", "/plain/proxy", httpCall(http.MethodGet, "/plain/proxy"), "", ""},
 	}
+	connectStream = away{"Connect stream", thingWatchPath,
+		httpCallOf(http.MethodPost, thingWatchPath, "application/connect+json", "\x00\x00\x00\x00\x02{}"), restTestService, "Watch"}
+	webSocketStream = away{"WebSocket", streamChatPath, webSocketCall, streamServiceName, "Chat"}
 )
 
 // giveUp makes the call, cancels it once it runs, and returns its log line.
@@ -264,16 +278,12 @@ func TestCallerHasGone(t *testing.T) {
 		{awayOnRoutes, "INFO status=499 code=-1"},
 	} {
 		for _, a := range group.calls {
-			want := group.want
-			if a.name == "Connect" {
-				want = "INFO status=499 code=-1" // its lines have no code
-			}
 			for name, end := range failures {
 				t.Run(a.name+", "+name, func(t *testing.T) {
 					o.end = end
 					before := handled(t, a.service, a.method)
-					if got := logged(giveUp(t, s, o, a)); got != want {
-						t.Errorf("logged as %s, want %s", got, want)
+					if got := logged(giveUp(t, s, o, a)); got != group.want {
+						t.Errorf("logged as %s, want %s", got, group.want)
 					}
 					if a.service != "" {
 						countedAsCanceled(t, before, handled(t, a.service, a.method))
@@ -283,19 +293,18 @@ func TestCallerHasGone(t *testing.T) {
 		}
 	}
 
-	// The status of a stream over Connect is in its last message. The log has
-	// the one that the answer began with; the metrics know how it ended.
-	for _, a := range []away{
-		{"Connect stream", thingWatchPath, httpCallOf(http.MethodPost, thingWatchPath, "application/connect+json", "\x00\x00\x00\x00\x02{}"),
-			restTestService, "Watch"},
-		{"WebSocket", streamChatPath, webSocketCall, streamServiceName, "Chat"},
+	// The status of a stream over Connect is in its last message. The one in the
+	// log is that which the answer began with.
+	for a, want := range map[*away]string{
+		&connectStream:   "INFO status=200 code=1",
+		&webSocketStream: "INFO status=101 code=1",
 	} {
 		for name, end := range failures {
 			t.Run(a.name+", "+name, func(t *testing.T) {
 				o.end = end
 				before := handled(t, a.service, a.method)
-				if got := logged(giveUp(t, s, o, a)); got != "INFO status=200 code=-1" && got != "INFO status=101 code=-1" {
-					t.Errorf("logged as %s, want INFO", got)
+				if got := logged(giveUp(t, s, o, *a)); got != want {
+					t.Errorf("logged as %s, want %s", got, want)
 				}
 				countedAsCanceled(t, before, handled(t, a.service, a.method))
 			})
@@ -320,13 +329,20 @@ func webSocketCall(_ *testing.T, ctx context.Context, s *Server) {
 // same way.
 func TestCallerHasGoneWithoutInterceptors(t *testing.T) {
 	o := &outlasted{running: make(chan struct{})}
-	s := outlastedServer(t, o, WithoutHTTPInterceptors())
-	for _, a := range awayOnRPC {
+	s := outlastedServer(t, o, WithoutHTTPInterceptors(), WithConnectWebSocket(WebSocketConfig{}))
+	for _, a := range append(slices.Clone(awayOnRPC), connectStream, webSocketStream) {
+		want := "INFO status=499 code=1"
+		switch a.name {
+		case connectStream.name:
+			want = "INFO status=200 code=1"
+		case webSocketStream.name:
+			want = "INFO status=101 code=1"
+		}
 		for name, end := range failures {
 			t.Run(a.name+", "+name, func(t *testing.T) {
 				o.end = end
-				if got := logged(giveUp(t, s, o, a)); !strings.HasPrefix(got, "INFO status=499 ") || strings.Contains(got, "code=13") {
-					t.Errorf("logged as %s, want INFO and 499", got)
+				if got := logged(giveUp(t, s, o, a)); got != want {
+					t.Errorf("logged as %s, want %s", got, want)
 				}
 			})
 		}
@@ -360,7 +376,7 @@ func TestCallersDeadline(t *testing.T) {
 		want                       string
 	}{
 		{"Connect", http.MethodPost, testCheckPath, testCheckPath,
-			map[string]string{connectTimeout: "20"}, "WARN status=504 code=-1"},
+			map[string]string{connectTimeout: "20"}, "WARN status=504 code=4"},
 		{"REST", http.MethodPost, "/rt/v1/things/a:act", thingActPath,
 			map[string]string{grpcTimeout: "20m"}, "WARN status=504 code=4"},
 		{"REST stream", http.MethodGet, "/rt/v1/things/a:watch", thingWatchPath,
@@ -435,9 +451,6 @@ func TestCallerHasGoneAfterTheFact(t *testing.T) {
 	} {
 		check := func(s *Server, a away, want string) {
 			t.Run(tt.name+", "+a.name, func(t *testing.T) {
-				if a.name == "Connect" { // its lines have no code
-					want = want[:strings.Index(want, "code=")] + "code=-1"
-				}
 				o.end = tt.end
 				if got := logged(giveUp(t, s, o, a)); got != want {
 					t.Errorf("logged as %s, want %s", got, want)
@@ -458,11 +471,7 @@ func TestCallerHasGoneAfterTheFact(t *testing.T) {
 		for _, a := range onRPC {
 			if a.name == "Connect" || a.name == "REST stream" {
 				a.name += " without interceptors"
-				want := tt.onRPC
-				if a.action == testCheckPath {
-					want = "ERROR status=500 code=-1"
-				}
-				check(bare, a, want)
+				check(bare, a, tt.onRPC)
 			}
 		}
 	}
@@ -486,6 +495,94 @@ func TestCallerLeavesWithItsAnswer(t *testing.T) {
 	cancel()
 	if got, want := logged(findLog(t, lines, "/plain/answered")), "ERROR status=500 code=-1"; got != want {
 		t.Errorf("logged as %s, want %s", got, want)
+	}
+}
+
+// The log of the HTTP port says how a call ended. That is not in the status of a
+// stream, which its answer began with, so its line has the level of the code.
+func TestLogSaysHowACallEnds(t *testing.T) {
+	o := &outlasted{}
+	s := outlastedServer(t, o, WithConnectWebSocket(WebSocketConfig{}))
+	generated := newTestServer(t) // with a handler of connect-go
+	generated.ConnectServer().Register(connect.Method{
+		Spec: connect.Spec{Procedure: testCheckPath, StreamType: connect.StreamTypeUnary, Schema: methodDescriptor(testServiceName, "Check")},
+		Handler: func(ctx context.Context, _ connect.Spec, stream connect.ServerStream) error {
+			if err := o.wait(ctx); err != nil {
+				return err
+			}
+			return stream.Send(serving)
+		},
+	})
+	runTestServer(t, generated)
+
+	for _, tt := range []struct {
+		code          codes.Code
+		unary, stream string
+	}{
+		{codes.OK, "INFO status=200 code=-1", "INFO status=200 code=-1"},
+		{codes.NotFound, "WARN status=404 code=5", "INFO status=200 code=5"},
+		{codes.Aborted, "WARN status=409 code=10", "INFO status=200 code=10"},
+		{codes.Unavailable, "ERROR status=503 code=14", "WARN status=200 code=14"},
+		{codes.Internal, "ERROR status=500 code=13", "ERROR status=200 code=13"},
+	} {
+		check := func(s *Server, name string, a away, want string) {
+			t.Run(name+", "+tt.code.String(), func(t *testing.T) {
+				o.end = func(context.Context) error { return status.Error(tt.code, "the reason") }
+				lines := captureLogs(t)
+				a.call(t, t.Context(), s)
+				l := findLog(t, lines, a.action)
+				if got := logged(l); got != want {
+					t.Errorf("logged as %s, want %s", got, want)
+				}
+				if text, _ := l["error"].(string); (text == "the reason") != (tt.code != codes.OK) {
+					t.Errorf("logged with the error %q", text)
+				}
+			})
+		}
+		for _, a := range awayOnRPC[:4] { // see TestCallerHasGoneAfterTheFact
+			check(s, a.name, a, tt.unary)
+		}
+		check(generated, "connect-go", awayOnRPC[0], tt.unary)
+		for _, p := range streamProtocols[1:] { // all that the HTTP port has
+			check(s, "stream over "+p.name, away{action: thingWatchPath, call: func(t *testing.T, ctx context.Context, s *Server) {
+				_, _ = p.open(t, s, ctx, thingWatchPath, false, &pbhealth.HealthCheckRequest{}).Recv()
+			}}, tt.stream)
+		}
+		check(s, "WebSocket", webSocketStream, strings.Replace(tt.stream, "200", "101", 1))
+		o.begins = true
+		check(s, "REST stream that has begun", awayOnRPC[2], tt.stream)
+		o.begins = false
+	}
+
+	// Also of a call that does not come to its handler.
+	line := func(s *Server, path string, header map[string]string, body string) string {
+		lines := captureLogs(t)
+		_, _ = post(t, "http://"+s.opts.httpAddr+path, header, body)
+		return logged(findLog(t, lines, path))
+	}
+	if got, want := line(s, testCheckPath, nil, "{"), "WARN status=400 code=3"; got != want {
+		t.Errorf("a request that is no JSON is logged as %s, want %s", got, want)
+	}
+	unavailable := func(ctx context.Context) (context.Context, error) {
+		return ctx, status.Error(codes.Unavailable, "the issuer does not answer")
+	}
+	for _, tt := range []struct {
+		opts []Option
+		want string
+	}{
+		{nil, "ERROR status=503 code=14"},
+		{[]Option{WithProtocolErrors()}, "WARN status=200 code=14"},
+	} {
+		s, _ := streamServer(t, append(tt.opts, WithAuthFunc(unavailable))...)
+		if got := line(s, streamWatchPath, map[string]string{"Content-Type": "application/connect+json"}, ""); got != tt.want {
+			t.Errorf("a stream that cannot be authenticated is logged as %s, want %s", got, tt.want)
+		}
+	}
+	refused, _ := streamServer(t, WithConnectWebSocket(WebSocketConfig{}), WithAuthFunc(denyAll))
+	lines := captureLogs(t)
+	webSocketCall(t, t.Context(), refused)
+	if got, want := logged(findLog(t, lines, streamChatPath)), "INFO status=101 code=16"; got != want {
+		t.Errorf("a WebSocket without credentials is logged as %s, want %s", got, want)
 	}
 }
 

@@ -42,12 +42,12 @@ func (c *reporter) PostCall(err error, duration time.Duration) {
 			"error", errStatus.Message(),
 		)
 	}
-	c.logger.Log(c.ctx, codeToLevel(errStatus.Code()), "finished call", fields...)
+	c.logger.Log(c.ctx, CodeToLevel(errStatus.Code()), "finished call", fields...)
 }
 
 // PostMsgSend the implement for send
 func (c *reporter) PostMsgSend(payload any, err error, duration time.Duration) {
-	logLvl := codeToLevel(status.Code(err))
+	logLvl := CodeToLevel(status.Code(err))
 	if c.IsClient {
 		if c.decision.Start {
 			fields := c.fields
@@ -64,7 +64,7 @@ func (c *reporter) PostMsgSend(payload any, err error, duration time.Duration) {
 
 // PostMsgReceive the implement for receive
 func (c *reporter) PostMsgReceive(payload any, err error, duration time.Duration) {
-	logLvl := codeToLevel(status.Code(err))
+	logLvl := CodeToLevel(status.Code(err))
 	if !c.IsClient {
 		if c.decision.Request {
 			c.fields = append(c.fields, keyRequest, c.opts.bodyEncoder.Encode(payload, c.decision.ClearData))
@@ -126,8 +126,8 @@ func reportable(logger logging.Logger, opts *options) interceptors.CommonReporta
 	}
 }
 
-// codeToLevel the default grpc status code to log level
-func codeToLevel(code codes.Code) logging.Level {
+// CodeToLevel is the level of the access log line of a call that ends with a code.
+func CodeToLevel(code codes.Code) logging.Level {
 	if code < 100 {
 		switch code {
 		case codes.OK, codes.Canceled, codes.InvalidArgument, codes.NotFound, codes.AlreadyExists, codes.ResourceExhausted,

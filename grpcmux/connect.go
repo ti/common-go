@@ -32,6 +32,7 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/known/anypb"
 
+	"github.com/ti/common-go/grpcmux/internal/caller"
 	"github.com/ti/common-go/grpcmux/mux"
 	"github.com/ti/common-go/log"
 )
@@ -154,7 +155,7 @@ func (h *connectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Reached only with WithoutHTTPInterceptors (otherwise the
 			// recovery interceptor handles it); keep the Connect error format.
 			log.Inject(r.Context(), map[string]any{"panic": fmt.Sprint(rec)})
-			writeConnectError(w, status.Convert(h.s.opts.panicked(r.Context(), rec)))
+			writeConnectError(w, r, status.Convert(h.s.opts.panicked(r.Context(), rec)))
 		}
 	}()
 
@@ -172,7 +173,7 @@ func (h *connectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		writeConnectError(w, st)
+		writeConnectError(w, r, st)
 		return
 	}
 
@@ -180,7 +181,7 @@ func (h *connectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if v := r.Header.Get("Connect-Timeout-Ms"); v != "" {
 		ms, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || ms <= 0 || len(v) > 10 {
-			writeConnectError(w, status.Newf(codes.InvalidArgument, "invalid Connect-Timeout-Ms %q", v))
+			writeConnectError(w, r, status.Newf(codes.InvalidArgument, "invalid Connect-Timeout-Ms %q", v))
 			return
 		}
 		var cancel context.CancelFunc
@@ -221,7 +222,7 @@ func (h *connectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeConnectMetadata(w.Header(), header, trailer)
 	if err != nil {
 		st, _ := status.FromError(contextError(ctx, err))
-		writeConnectError(w, st)
+		writeConnectError(w, r, st)
 		return
 	}
 
@@ -234,7 +235,7 @@ func (h *connectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out, err = opts.Marshal(resp)
 	}
 	if err != nil {
-		writeConnectError(w, status.New(codes.Internal, "failed to marshal response: "+err.Error()))
+		writeConnectError(w, r, status.New(codes.Internal, "failed to marshal response: "+err.Error()))
 		return
 	}
 	if h.s.opts.logBody {
@@ -415,12 +416,13 @@ type connectErrorDetail struct {
 // for binary requests. Codes and HTTP statuses come from mux.CodeToError and
 // mux.CodeToHTTPStatus, so codes registered with mux.RegisterErrorCodes keep
 // their names and statuses.
-func writeConnectError(w http.ResponseWriter, st *status.Status) {
+func writeConnectError(w http.ResponseWriter, r *http.Request, st *status.Status) {
 	if st.Code() == codes.Code(connectUnsupportedMediaType) {
 		w.Header().Set("Accept-Post", "application/json, application/proto")
 		w.WriteHeader(http.StatusUnsupportedMediaType)
 		return
 	}
+	mux.LogStatus(r.Context(), st)
 	body := connectError{Code: mux.CodeToError(st.Code()), Message: st.Message()}
 	for _, d := range st.Proto().GetDetails() {
 		body.Details = append(body.Details, connectErrorDetail{
@@ -587,13 +589,15 @@ func (c *protoJSONCodec) UnmarshalRead(_ context.Context, src io.Reader, msg any
 
 // statusErrorInterceptor converts gRPC status errors returned by connect-go
 // handlers (unary and streaming) into *connect.Error with the same code,
-// message and details.
+// message and details, and puts them on the access log line.
 func statusErrorInterceptor(next connect.ServerFunc) connect.ServerFunc {
 	return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {
+		ctx = caller.NewContext(ctx) // the middleware leaves that of a WebSocket out
 		err := next(ctx, spec, stream)
 		if err == nil {
 			return nil
 		}
+		mux.LogStatus(ctx, status.Convert(contextError(ctx, connectToStatus(err))))
 		if _, ok := errors.AsType[*connect.Error](err); ok {
 			return err
 		}

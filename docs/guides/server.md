@@ -98,7 +98,7 @@ A client that closes its page, gives up or loses its connection cancels the call
 | has gone | `CANCELED` | 499 | INFO |
 | has set a deadline (`grpc-timeout`, `Connect-Timeout-Ms`) that is over | `DEADLINE_EXCEEDED` | 504 | WARN |
 
-This holds on both ports and for every protocol, whatever error the handler returned. The message of that error stays, in the answer and in the field `error` of the log (lines of Connect calls have none). A route of `gs.Handle` writes its own answer, so there only the log changes. A stream that has begun, or one over Connect or gRPC on the HTTP port, is logged with the status 200 that its answer began with; the metrics have the code. Over HTTP/1.1 the server sees that a client has gone only once the body of the request is read.
+This holds on both ports and for every protocol, whatever error the handler returned. The message of that error stays, in the answer and in the field `error` of the log. A route of `gs.Handle` writes its own answer, so there only the log changes. A stream that has begun, or one over Connect or gRPC on the HTTP port, is logged with the status 200 that its answer began with, and with the code ([logging.md](logging.md#the-end-of-a-call)). Over HTTP/1.1 the server sees that a client has gone only once the body of the request is read.
 
 It is not applied to:
 
