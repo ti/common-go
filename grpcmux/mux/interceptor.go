@@ -12,6 +12,7 @@ import (
 	"uuid"
 
 	"github.com/ti/common-go/grpcmux/internal/caller"
+	muxlogging "github.com/ti/common-go/grpcmux/logging"
 	"github.com/ti/common-go/tools/stacktrace"
 
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
@@ -84,7 +85,10 @@ func defaultInterceptor(opts *options) func(http.Handler) http.Handler {
 			}
 			r = caller.NewRequest(r)
 			logger := log.Default(false)
-			var end answer
+			var (
+				end answer
+				rpc codes.Code // see LogStatus
+			)
 			defer func() {
 				if opts.recovery {
 					if rec := recover(); rec != nil {
@@ -93,18 +97,19 @@ func defaultInterceptor(opts *options) func(http.Handler) http.Handler {
 						return
 					}
 				}
-				logRequest(logger, end, logMethod)
+				logRequest(logger, end, rpc, logMethod)
 			}()
 			// reject answers a request the middleware itself refuses (in
 			// practice: authentication) and records what the access log shows.
 			reject := func(err error) {
 				err = caller.Outcome(r.Context(), err)
 				st := convertErrorToStatus(err)
-				logger.Inject(map[string]any{"code": int(st.Code()), "error": st.Message()})
+				rpc = st.Code()
+				logger.Inject(map[string]any{"code": int(rpc), "error": st.Message()})
 				end = answerOf(r, opts.writeError(w, r, err))
 			}
 			var err error
-			ctx := log.NewContextWithLogger(r.Context(), logger)
+			ctx := context.WithValue(log.NewContextWithLogger(r.Context(), logger), rpcCodeKey{}, &rpc)
 			queryHeaderAdapter(r, opts.queryAccessToken)
 			if opts.httpAuthFunc != nil {
 				ctx, err = opts.httpAuthFunc(ctx, r)
@@ -446,9 +451,32 @@ func answerOf(r *http.Request, status int) answer {
 	return answer{status, level}
 }
 
-func logRequest(l log.Logger, end answer, msg string) {
+type rpcCodeKey struct{}
+
+// LogStatus puts how the RPC of a request ended on its access log line: the code
+// and the message of st, if it is not OK. The handler of an RPC calls it once,
+// before it has written the end of the answer. The gateway, REST and Connect
+// handlers of this module do.
+//
+// The HTTP status of a stream says how its answer began, so a line with one that
+// is no error has the level of a gRPC call with that code.
+func LogStatus(ctx context.Context, st *status.Status) {
+	st = status.Convert(caller.Outcome(ctx, st.Err()))
+	if st.Code() == codes.OK {
+		return
+	}
+	log.Inject(ctx, map[string]any{"code": int(st.Code()), "error": st.Message()})
+	if rpc, ok := ctx.Value(rpcCodeKey{}).(*codes.Code); ok {
+		*rpc = st.Code()
+	}
+}
+
+func logRequest(l log.Logger, end answer, rpc codes.Code, msg string) {
 	if end.status == 0 {
 		end.status = http.StatusOK
+	}
+	if end.status < http.StatusBadRequest && end.status != codeToStatus(rpc) {
+		end.level = muxlogging.CodeToLevel(rpc)
 	}
 	logger := l.With(map[string]any{
 		"status": end.status,

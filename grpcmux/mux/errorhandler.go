@@ -77,11 +77,8 @@ func httpErrorHandler(opts *options) runtime.ErrorHandlerFunc {
 			handleForwardResponseTrailerHeader(w, md)
 			w.Header().Set("Transfer-Encoding", "chunked")
 		}
+		LogStatus(r.Context(), s)
 		w.WriteHeader(codeToStatus(s.Code()))
-		log.Inject(r.Context(), map[string]any{
-			"code":  int(s.Code()),
-			"error": s.Message(),
-		})
 		if _, err := w.Write(buf); err != nil {
 			grpclog.Infof("Failed to write response: %v", err)
 		}
@@ -89,6 +86,13 @@ func httpErrorHandler(opts *options) runtime.ErrorHandlerFunc {
 			handleForwardResponseTrailer(w, md)
 		}
 	}
+}
+
+// streamErrorHandler gives the status that ends a stream after its first message.
+func streamErrorHandler(ctx context.Context, err error) *status.Status {
+	s := runtime.DefaultStreamErrorHandler(ctx, err)
+	LogStatus(ctx, s)
+	return s
 }
 
 func routingErrorHandler(opts *options) runtime.RoutingErrorHandlerFunc {
@@ -116,11 +120,8 @@ func routingErrorHandler(opts *options) runtime.RoutingErrorHandlerFunc {
 			if _, err := w.Write(buf); err != nil {
 				grpclog.Infof("Failed to write response: %v", err)
 			}
-			log.Inject(r.Context(), map[string]any{
-				"action": rpcAction(r.URL.Path),
-				"code":   int(s.Code()),
-				"error":  s.Message(),
-			})
+			log.Inject(r.Context(), map[string]any{"action": rpcAction(r.URL.Path)})
+			LogStatus(r.Context(), s)
 			return
 		}
 		runtime.DefaultRoutingErrorHandler(ctx, mux, marshaler, w, r, httpStatus)

@@ -231,12 +231,11 @@ var rpcErrorWriter = connecthttp.NewErrorWriter()
 func (s *Server) writeRPCError(w http.ResponseWriter, r *http.Request, st *status.Status) int {
 	switch {
 	case r.Method == http.MethodPost && enveloped(r):
-		log.Inject(r.Context(), map[string]any{"code": int(st.Code()), "error": st.Message()})
+		mux.LogStatus(r.Context(), st)
 		_ = rpcErrorWriter.Write(w, r, statusToConnect(st.Err()))
 		return http.StatusOK
 	case s.isConnectProcedure(r):
-		log.Inject(r.Context(), map[string]any{"code": int(st.Code()), "error": st.Message()})
-		writeConnectError(w, st)
+		writeConnectError(w, r, st)
 	default:
 		gw := s.ServeMux()
 		_, outbound := runtime.MarshalerForRequest(gw, r)

@@ -11,10 +11,19 @@
 | `time`, `level`, `msg` | Standard slog fields (`DEBUG`, `INFO`, `WARN`, `ERROR`) |
 | `action` | What happened: for requests the RPC `/pkg.Service/Method` (HTTP paths are cut to their first two segments to keep cardinality low); for your own logs, the name you pass to `Action` |
 | `request_id` | `x-request-id` from the request, or generated; propagated as gRPC metadata |
-| `ip`, `peer`, `protocol`, `status`, `method` | Added to access logs. `peer` is the connection's remote address; `ip` is the client address: the peer, or what a peer listed in `rateLimit.trustedProxies` says in `X-Forwarded-For` ([rate-limiting.md](rate-limiting.md#client-ip)). A caller cannot set either with a header. `status` is the HTTP status the client received (an auth rejection logs `401` or `403`, with `code` and `error`); it is `499`, at INFO, when the client had gone before it was answered ([server.md](server.md#a-caller-that-has-gone)) |
+| `ip`, `peer`, `protocol`, `status`, `method` | Added to access logs. `peer` is the connection's remote address; `ip` is the client address: the peer, or what a peer listed in `rateLimit.trustedProxies` says in `X-Forwarded-For` ([rate-limiting.md](rate-limiting.md#client-ip)). A caller cannot set either with a header. `status` is the HTTP status the client received (an auth rejection logs `401` or `403`); it is `499`, at INFO, when the client had gone before it was answered ([server.md](server.md#a-caller-that-has-gone)) |
+| `code`, `error` | How a call failed: the gRPC code as a number, and the message. A call that succeeded has neither. See [below](#the-end-of-a-call) for streams and for handlers of your own |
 | `trace_id`, `span_id` | The OpenTelemetry server span of the request, when the server runs with tracing ([tracing.md](tracing.md)); on the access log line and on everything logged through `log.Extract(ctx)` |
 | `project_id`, `client_id`, `user_id`, `device_id`, `organization_id` | From the `mux.AuthInfo` your auth function stored, on both ports and for a call over WebSocket. An empty one is left out. A route that authenticates its requests itself (`gs.HandleWebSocket`) gets them with `mux.AuthFields(ctx)` |
 | `request`, `response` | Bodies, when `logBody` is enabled |
+
+## The end of a call
+
+The level of an access log line follows from how the call ended. On the gRPC port that is the code: ERROR for `UNKNOWN` and `INTERNAL`, WARN for `DEADLINE_EXCEEDED`, `UNAVAILABLE`, `DATA_LOSS` and `UNIMPLEMENTED`, INFO for the others. On the HTTP port it is the status: ERROR from 500, WARN from 400 and for 501, INFO below.
+
+The HTTP status of a stream says how its answer began, not how it ended: `200`, or `101` over WebSocket, also when the stream fails. The line of such a call has the `code`, and the level that the code has on the gRPC port. This holds for Connect, gRPC-Web and gRPC on the HTTP port, and for a REST stream that fails after its first message.
+
+A handler that is mounted with `gs.Handle` and answers calls in a protocol of its own (connect-go v1, for example) puts the end of a call on the line with `mux.LogStatus(ctx, st)`, where `ctx` is the context of the request.
 
 ## API
 

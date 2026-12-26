@@ -44,6 +44,7 @@ func NewServeMux(opts ...Option) *ServeMux {
 		}),
 		runtime.WithMetadata(medaGetter(o)),
 		runtime.WithErrorHandler(httpErrorHandler(o)),
+		runtime.WithStreamErrorHandler(streamErrorHandler),
 		runtime.WithRoutingErrorHandler(routingErrorHandler(o)),
 		runtime.WithMarshalerOption(runtime.MIMEWildcard, o.bodyMarshaler),
 		runtime.WithForwardResponseOption(forwardResponser(o)),
