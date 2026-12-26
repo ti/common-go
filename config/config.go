@@ -20,6 +20,11 @@ import (
 // etcd://127.0.0.1:6379/config consul://127.0.0.1:6379/config if configURI is
 // empty the configURI from flag c.
 //
+// Defaults. What *configPtr holds before Init are the defaults: a key that the
+// source does not have keeps its value, also inside a block (a struct, or a
+// pointer to one). In a block a zero value of the source counts like any
+// other; at the top level it counts as not there.
+//
 // Concurrency. The configuration source is watched, and a change is applied
 // to *configPtr while the process runs. The watcher never touches the struct
 // before Init has returned, and it never reads or writes the dependency
@@ -57,14 +62,17 @@ func Init(ctx context.Context, configURI string, configPtr any, opts ...dependen
 	// (and compares and clones it by walking every field), which must not
 	// happen to a struct that holds live dependency clients and is read by
 	// request handlers. The copy starts with the caller's values, so
-	// defaults set before Init survive for keys the source does not have.
+	// defaults set before Init survive for keys the source does not have,
+	// at the top level and, with the codec, inside a block.
 	shadow := reflect.New(configValue.Type())
 	synced := syncedFields(configValue.Type())
 	for _, i := range synced {
 		shadow.Elem().Field(i).Set(deepCopy(configValue.Field(i)))
 	}
+	source := newCodec(configURI, shadow.Elem(), synced)
 	var err error
-	binder, err = objectbind.Bind(ctx, shadow.Interface(), configURI)
+	binder, err = objectbind.Bind(ctx, shadow.Interface(), configURI,
+		objectbind.WithCodec(source), objectbind.WithLocker(&source.lock))
 	if err != nil {
 		return fmt.Errorf(" error for start config for %s is %w ", configURI, err)
 	}
@@ -149,8 +157,8 @@ func isDependencyStruct(t reflect.Type) bool {
 }
 
 // deepCopy returns a copy of v that shares no map, slice or pointer with it,
-// so that a later rewrite of the original does not reach the copy. A struct
-// with unexported fields (time.Time, for example) is copied as a value.
+// so that a later rewrite of the original does not reach the copy. Unexported
+// fields (those of time.Time, for example) are copied as they are.
 func deepCopy(v reflect.Value) reflect.Value {
 	out := reflect.New(v.Type()).Elem()
 	switch v.Kind() {
@@ -165,14 +173,11 @@ func deepCopy(v reflect.Value) reflect.Value {
 			out.Set(deepCopy(v.Elem()))
 		}
 	case reflect.Struct:
+		out.Set(v)
 		for i := range v.NumField() {
-			if !v.Type().Field(i).IsExported() {
-				out.Set(v)
-				return out
+			if v.Type().Field(i).IsExported() {
+				out.Field(i).Set(deepCopy(v.Field(i)))
 			}
-		}
-		for i := range v.NumField() {
-			out.Field(i).Set(deepCopy(v.Field(i)))
 		}
 	case reflect.Slice:
 		if !v.IsNil() {

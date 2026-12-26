@@ -29,7 +29,25 @@ greeting := cfg.Service.Greeting
 config.RUnlock()
 ```
 
-Fields that never change in the source need no lock. Values set in the struct before `Init` are kept for keys the source does not have.
+Fields that never change in the source need no lock.
+
+**Defaults.** The values in the struct before `Init` are the defaults: a key that the source does not have keeps its value. This holds inside a block too, which is a top-level field that is a struct, or a pointer to one that is not nil:
+
+```go
+cfg := Config{Service: ServiceConfig{Greeting: "hello", Timeout: 5 * time.Second, Cache: true}}
+err := config.Init(ctx, "", &cfg)
+```
+
+```yaml
+service:
+  greeting: hi
+  cache: false     # Timeout stays at 5s
+```
+
+- What a block of the source has counts, also a zero value (`false`, `0`, `""`). At the top level a zero value counts as not there, so a default that is not zero can be turned off only inside a block.
+- A list replaces the default list. A map adds its entries to those of the default.
+- A reload gives a block what a start would: a key that is gone from the source is the default again.
+- A block with a default that does not survive JSON, such as a function or a `map[string]any` with an `int` in it, is not read over its defaults: what the source does not have in it is zero.
 
 Use `config.Binder()` after `Init` to add your own hooks on fields (the returned `*objectbind.Binder` has `BindField(path, func(value, old any))`).
 
