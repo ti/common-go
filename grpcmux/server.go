@@ -8,6 +8,7 @@ package grpcmux
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -89,7 +90,7 @@ func NewServer(opts ...Option) *Server {
 		mux.WithClientIP(o.trustedProxies().FromRequest),
 	}
 	if o.webSocket != nil && o.authFunction != nil {
-		muxOpts = append(muxOpts, mux.WithDeferredAuth(s.deferWebSocketAuth))
+		muxOpts = append(muxOpts, mux.WithDeferredAuth(s.opensWebSocketCall))
 	}
 	if o.platform.rest {
 		muxOpts = append(muxOpts, mux.WithRouteResolver(s.resolveREST), mux.WithNotFoundStatus())
@@ -164,6 +165,7 @@ type Server struct {
 	// wsProcedures are the Connect procedures mounted with WebSocket support
 	// (mountConnect); written before the server starts.
 	wsProcedures map[string]bool
+	wsCalls      webSocketCalls
 	health       *simpleHealthServer
 	grpcServer   *grpc.Server
 	// httpUnary is the interceptor chain run by the HTTP bridges; nil when
@@ -481,6 +483,17 @@ func (s *Server) httpHandler() http.Handler {
 				inner.ServeHTTP(w, r.WithContext(ctx))
 			})
 		}
+		if s.opts.webSocket != nil {
+			// Outside every wrapper: a call is open until its last word is
+			// sent, its span has ended and its line is in the log.
+			inner := handler
+			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if s.opensWebSocketCall(r) {
+					defer s.wsCalls.begin(http.NewResponseController(w))()
+				}
+				inner.ServeHTTP(w, r)
+			})
+		}
 		s.handler = s.leave(handler)
 	})
 	return s.handler
@@ -637,7 +650,8 @@ func preStopDelay() time.Duration {
 //     end their streams, and with [WithDrainStreams] the streams still open
 //     after the grace are canceled and end with UNAVAILABLE;
 //  4. HTTP Shutdown and gRPC GracefulStop run in parallel and wait for
-//     in-flight requests and streams;
+//     in-flight requests and streams, also for the ones over WebSocket
+//     ([WithConnectWebSocket]; not for [Server.HandleWebSocket] routes);
 //  5. if ctx expires first, remaining connections are closed forcibly.
 //
 // Kubernetes' terminationGracePeriodSeconds must exceed PRE_STOP plus the
@@ -679,9 +693,13 @@ func (s *Server) Close(ctx context.Context) error {
 	var httpErr error
 	if httpServer != nil {
 		wg.Go(func() {
-			if err := httpServer.Shutdown(ctx); err != nil {
-				httpErr = fmt.Errorf("shutdown http: %w", err)
+			err := httpServer.Shutdown(ctx)
+			if err != nil {
 				_ = httpServer.Close()
+			}
+			// After Shutdown, when no handshake is under way any more.
+			if err = cmp.Or(err, s.wsCalls.wait(ctx)); err != nil {
+				httpErr = fmt.Errorf("shutdown http: %w", err)
 			}
 		})
 	}

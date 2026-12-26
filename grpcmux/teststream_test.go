@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
@@ -36,7 +38,13 @@ import (
 //	"header"  → sets response header and trailer metadata, then returns
 //	"invalid" → never reached: fails Validate() in the interceptor chain
 //
-// Chat answers every message with SERVING until the client half-closes.
+// Chat answers every message with SERVING until the client half-closes. The
+// "service" of the last one says what it does before that:
+//
+//	"polite"   → watches grpcmux.Draining: sends NOT_SERVING and returns nil
+//	"farewell" → takes 200ms when the stream ends without the client, sends
+//	             NOT_SERVING and returns the error
+//	"panic"    → panics in Validate()
 const (
 	streamServiceName = "grpcmux.test.v1.StreamService"
 	streamWatchPath   = "/" + streamServiceName + "/Watch"
@@ -114,16 +122,25 @@ func (s *streamService) watch(req *validatedRequest, stream grpc.ServerStream) e
 func (s *streamService) chat(stream grpc.ServerStream) error {
 	s.chatting.Add(1)
 	defer s.chatting.Add(-1)
+	var mode string
 	for {
 		in := &validatedRequest{HealthCheckRequest: &pbhealth.HealthCheckRequest{}}
 		if err := stream.RecvMsg(in); err != nil {
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
+			if mode == "farewell" {
+				time.Sleep(200 * time.Millisecond)
+				_ = stream.SendMsg(notServing)
+			}
 			return err
 		}
 		if err := stream.SendMsg(serving); err != nil {
 			return err
+		}
+		if mode = in.GetService(); mode == "polite" {
+			<-Draining(stream.Context())
+			return stream.SendMsg(notServing)
 		}
 	}
 }
@@ -314,6 +331,17 @@ var streamProtocols = []streamProtocol{
 	connectProtocol("grpc-web", connecthttp.WithGRPCWeb()),
 	// HTTP/1.1, which is what a browser behind an HTTP/1.1 proxy speaks.
 	connectProtocolOver("connect-http1", &http.Client{Transport: &http.Transport{}}),
+}
+
+// webSocketProtocol is Connect over WebSocket, which has client and
+// bidirectional streams only (WithConnectWebSocket).
+var webSocketProtocol = connectProtocolOver("websocket", http.DefaultClient, connecthttp.WithWebSocket())
+
+// bidiProtocols are the ways a client can have a bidirectional stream.
+func bidiProtocols() []streamProtocol {
+	return append(slices.DeleteFunc(slices.Clone(streamProtocols), func(p streamProtocol) bool {
+		return p.name == "grpc-web" || p.name == "connect-http1"
+	}), webSocketProtocol)
 }
 
 func connecthttpTransport(s *Server, opts ...connecthttp.Option) connect.Transport {

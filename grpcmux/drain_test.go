@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -71,7 +72,7 @@ func waitEnd(t *testing.T, name string, ch <-chan streamEnd) streamEnd {
 func TestDrainStreamsEndsOpenStreams(t *testing.T) {
 	const preStop = 300 * time.Millisecond
 	t.Setenv("PRE_STOP", preStop.String())
-	s, svc := streamServer(t, WithDrainStreams(0))
+	s, svc := streamServer(t, WithDrainStreams(0), WithConnectWebSocket(WebSocketConfig{}))
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -84,9 +85,8 @@ func TestDrainStreamsEndsOpenStreams(t *testing.T) {
 		watch := p.open(t, s, ctx, streamWatchPath, false, &pbhealth.HealthCheckRequest{})
 		mustRecv(t, p.name+"/watch", watch)
 		streams = append(streams, open{p.name + "/watch", readToEnd(watch)})
-		if p.name == "grpc-web" || p.name == "connect-http1" {
-			continue // no bidirectional streams over gRPC-Web or HTTP/1.1
-		}
+	}
+	for _, p := range bidiProtocols() {
 		// A bidi stream whose handler is blocked waiting for the next
 		// client message: the hard case, nothing on the wire wakes it.
 		chat := p.open(t, s, ctx, streamChatPath, true, &pbhealth.HealthCheckRequest{})
@@ -151,17 +151,72 @@ func TestDrainStreamsEndsOpenStreams(t *testing.T) {
 	}
 }
 
+// What a handler still sends when the drain has ended its context arrives,
+// and the status after it: the server waits for the handler, on every
+// protocol.
+func TestDrainWaitsForLastMessages(t *testing.T) {
+	t.Setenv("PRE_STOP", "")
+	s, svc := streamServer(t, WithDrainStreams(0), WithConnectWebSocket(WebSocketConfig{}))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	ends := map[string]<-chan streamEnd{}
+	for _, p := range bidiProtocols() {
+		st := p.open(t, s, ctx, streamChatPath, true, &pbhealth.HealthCheckRequest{Service: "farewell"})
+		mustRecv(t, p.name, st)
+		ends[p.name] = readToEnd(st)
+	}
+	if err := s.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if n := svc.chatting.Load(); n != 0 {
+		t.Errorf("%d stream handlers still running after Close", n)
+	}
+	for name, ch := range ends {
+		end := waitEnd(t, name, ch)
+		if len(end.msgs) != 1 || end.msgs[0] != pbhealth.HealthCheckResponse_NOT_SERVING {
+			t.Errorf("%s: final messages = %v, want the handler's last message", name, end.msgs)
+		}
+		if streamCode(end.err) != "Unavailable" || streamMessage(end.err) != drainingMessage {
+			t.Errorf("%s: ended with %v, want UNAVAILABLE %q", name, end.err, drainingMessage)
+		}
+	}
+}
+
+// A message whose Validate method panics costs its stream, not the process,
+// also where the server reads it in a goroutine of its own to end the read
+// when it drains.
+func TestPanicInValidateOfAStream(t *testing.T) {
+	lines := captureLogs(t)
+	s, _ := streamServer(t, WithDrainStreams(0), WithConnectWebSocket(WebSocketConfig{}))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for _, p := range bidiProtocols() {
+		st := p.open(t, s, ctx, streamChatPath, true, &pbhealth.HealthCheckRequest{Service: "panic in Validate"})
+		if _, err := st.Recv(); streamCode(err) != "Internal" {
+			t.Errorf("%s: ended with %v, want INTERNAL", p.name, err)
+		}
+	}
+	// The log says where it was.
+	if !eventually(func() bool { return strings.Contains(fmt.Sprint(lines()), "testsvc_test.go") }) {
+		t.Errorf("no line of the log has the place of the panic: %v", lines())
+	}
+}
+
 // Without WithDrainStreams nothing is canceled, but a handler that watches
 // grpcmux.Draining(ctx) ends its stream its own way: here a last message and
 // status OK, on every protocol.
 func TestDrainingSignalLetsHandlersFinish(t *testing.T) {
 	t.Setenv("PRE_STOP", "")
-	s, _ := streamServer(t)
+	s, _ := streamServer(t, WithConnectWebSocket(WebSocketConfig{}))
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	ends := map[string]<-chan streamEnd{}
-	for _, p := range streamProtocols {
-		st := p.open(t, s, ctx, streamWatchPath, false, &pbhealth.HealthCheckRequest{Service: "polite"})
+	for _, p := range append(slices.Clone(streamProtocols), webSocketProtocol) {
+		path, bidi := streamWatchPath, p.name == webSocketProtocol.name
+		if bidi {
+			path = streamChatPath
+		}
+		st := p.open(t, s, ctx, path, bidi, &pbhealth.HealthCheckRequest{Service: "polite"})
 		mustRecv(t, p.name, st)
 		ends[p.name] = readToEnd(st)
 	}
@@ -189,23 +244,27 @@ func TestDrainingSignalLetsHandlersFinish(t *testing.T) {
 // the shutdown until the deadline, and is then cut.
 func TestWithoutDrainStreamsOpenStreamHoldsShutdown(t *testing.T) {
 	t.Setenv("PRE_STOP", "")
-	s, _ := streamServer(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	st := streamProtocols[0].open(t, s, ctx, streamWatchPath, false, &pbhealth.HealthCheckRequest{})
-	mustRecv(t, "grpc", st)
-	end := readToEnd(st)
-	start := time.Now()
-	closeCtx, closeCancel := context.WithTimeout(context.Background(), time.Second)
-	defer closeCancel()
-	if err := s.Close(closeCtx); err == nil {
-		t.Error("Close returned nil; the open stream should have held it until the deadline")
-	}
-	if took := time.Since(start); took < 900*time.Millisecond {
-		t.Errorf("Close took %s, want the full 1s deadline", took)
-	}
-	if e := waitEnd(t, "grpc", end); strings.Contains(e.err.Error(), drainingMessage) {
-		t.Errorf("stream ended with %v without WithDrainStreams", e.err)
+	for _, p := range []streamProtocol{streamProtocols[0], webSocketProtocol} {
+		t.Run(p.name, func(t *testing.T) {
+			s, _ := streamServer(t, WithConnectWebSocket(WebSocketConfig{}))
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			st := p.open(t, s, ctx, streamChatPath, true, &pbhealth.HealthCheckRequest{})
+			mustRecv(t, p.name, st)
+			end := readToEnd(st)
+			start := time.Now()
+			closeCtx, closeCancel := context.WithTimeout(context.Background(), time.Second)
+			defer closeCancel()
+			if err := s.Close(closeCtx); err == nil {
+				t.Error("Close returned nil; the open stream should have held it until the deadline")
+			}
+			if took := time.Since(start); took < 900*time.Millisecond {
+				t.Errorf("Close took %s, want the full 1s deadline", took)
+			}
+			if e := waitEnd(t, p.name, end); strings.Contains(e.err.Error(), drainingMessage) {
+				t.Errorf("stream ended with %v without WithDrainStreams", e.err)
+			}
+		})
 	}
 }
 
@@ -214,31 +273,34 @@ func TestWithoutDrainStreamsOpenStreamHoldsShutdown(t *testing.T) {
 func TestDrainStreamsGrace(t *testing.T) {
 	t.Setenv("PRE_STOP", "")
 	const grace = 400 * time.Millisecond
-	s, _ := streamServer(t, WithDrainStreams(grace))
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	p := streamProtocols[2] // connect
-	polite := p.open(t, s, ctx, streamWatchPath, false, &pbhealth.HealthCheckRequest{Service: "polite"})
-	mustRecv(t, "polite", polite)
-	stubborn := p.open(t, s, ctx, streamWatchPath, false, &pbhealth.HealthCheckRequest{})
-	mustRecv(t, "stubborn", stubborn)
-	politeEnd, stubbornEnd := readToEnd(polite), readToEnd(stubborn)
+	for _, p := range []streamProtocol{streamProtocols[2], webSocketProtocol} { // connect
+		t.Run(p.name, func(t *testing.T) {
+			s, _ := streamServer(t, WithDrainStreams(grace), WithConnectWebSocket(WebSocketConfig{}))
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			polite := p.open(t, s, ctx, streamChatPath, true, &pbhealth.HealthCheckRequest{Service: "polite"})
+			mustRecv(t, "polite", polite)
+			stubborn := p.open(t, s, ctx, streamChatPath, true, &pbhealth.HealthCheckRequest{})
+			mustRecv(t, "stubborn", stubborn)
+			politeEnd, stubbornEnd := readToEnd(polite), readToEnd(stubborn)
 
-	start := time.Now()
-	closeCtx, closeCancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer closeCancel()
-	if err := s.Close(closeCtx); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	if e := waitEnd(t, "polite", politeEnd); !errors.Is(e.err, io.EOF) || e.at.Sub(start) > grace/2 {
-		t.Errorf("polite stream: ended with %v after %s, want OK at once", e.err, e.at.Sub(start))
-	}
-	e := waitEnd(t, "stubborn", stubbornEnd)
-	if streamCode(e.err) != "Unavailable" {
-		t.Errorf("stubborn stream: ended with %v, want UNAVAILABLE", e.err)
-	}
-	if d := e.at.Sub(start); d < grace-20*time.Millisecond || d > grace+time.Second {
-		t.Errorf("stubborn stream ended after %s, want after the %s grace", d, grace)
+			start := time.Now()
+			closeCtx, closeCancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer closeCancel()
+			if err := s.Close(closeCtx); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			if e := waitEnd(t, "polite", politeEnd); !errors.Is(e.err, io.EOF) || e.at.Sub(start) > grace/2 {
+				t.Errorf("polite stream: ended with %v after %s, want OK at once", e.err, e.at.Sub(start))
+			}
+			e := waitEnd(t, "stubborn", stubbornEnd)
+			if streamCode(e.err) != "Unavailable" {
+				t.Errorf("stubborn stream: ended with %v, want UNAVAILABLE", e.err)
+			}
+			if d := e.at.Sub(start); d < grace-20*time.Millisecond || d > grace+time.Second {
+				t.Errorf("stubborn stream ended after %s, want after the %s grace", d, grace)
+			}
+		})
 	}
 }
 
