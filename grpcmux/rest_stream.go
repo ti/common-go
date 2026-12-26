@@ -65,6 +65,13 @@ func (rt *restRoute) serveStream(w http.ResponseWriter, r *http.Request, params 
 		}()
 		info := &grpc.StreamServerInfo{FullMethod: rt.fullMethod, IsServerStream: true}
 		handler := rt.stream.Handler
+		if limits := s.opts.streamLimits(); limits != nil {
+			// Innermost, so that the metrics have the status it ends with.
+			inner := handler
+			handler = func(srv any, ss grpc.ServerStream) error {
+				return limitStreamInterceptor(limits)(srv, ss, info, inner)
+			}
+		}
 		if chain := s.httpStream; chain != nil {
 			inner := handler
 			handler = func(srv any, ss grpc.ServerStream) error { return chain(srv, ss, info, inner) }

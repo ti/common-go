@@ -128,7 +128,7 @@ Requests the HTTP middleware rejects itself (an auth failure, a recovered panic)
 | `WithConfig(*Config)` | | Apply a [`grpcmux.Config`](configuration.md#grpcmuxconfig) |
 | `WithHTTPAddr`, `WithGrpcAddr`, `WithMetricsAddr` | `:8080`, `:8081`, `:9090` | Listen addresses |
 | `WithTLS(cert, key)` | h2c | HTTPS on the HTTP port |
-| `WithHTTPTimeouts(readHeader, idle)` | 10s, 5m | HTTP header and idle timeouts. There is no read/write timeout on purpose: it would cut streaming RPCs; use deadlines |
+| `WithHTTPTimeouts(readHeader, idle)` | 10s, 5m | HTTP header and idle timeouts. There is no read/write timeout on purpose: it would cut streaming RPCs; use `WithTimeouts` and `WithStreamLimits` |
 | `WithMaxConcurrentStreams(n)` | 1000 | HTTP/2 streams per connection on the HTTP port |
 | `WithMaxRequestBodyBytes(n)` | 4 MiB | Largest request body of an RPC on the HTTP port, see [request-bodies.md](request-bodies.md) |
 | `WithBodyLimits(BodyLimitConfig)` | none | Body limits per method, for methods without authentication, and for the bodies of all calls together, see [request-bodies.md](request-bodies.md) |
@@ -148,6 +148,7 @@ Requests the HTTP middleware rejects itself (an auth failure, a recovered panic)
 | `WithTypedErrorDetails()` | off; on with `WithREST` | `"@type"` on the `details` of JSON error bodies, see [rest.md](rest.md#errors) |
 | `WithRateLimit(ratelimit.Config)`, `WithRateLimitStore(store)`, `WithRateLimitSubject(fn)` | off, in memory | Declarative rate limiting on every protocol, see [rate-limiting.md](rate-limiting.md) |
 | `WithTimeouts(TimeoutConfig)` | none | Server-side deadlines for unary calls, see [rate-limiting.md](rate-limiting.md#server-side-deadlines) |
+| `WithStreamLimits(StreamLimitConfig)` | none | A maximum age for streams, and an end for one whose client does not read, see [rate-limiting.md](rate-limiting.md#limits-for-streams) |
 | `WithLimiter(*routerlimit.Limiter)` | | The older header-keyed limiter (with `routerlimit.NewHandler` for the HTTP port) |
 | `WithGRPCUnaryServerInterceptor`, `WithGRPCStreamServerInterceptors` | | Your interceptors |
 | `WithoutHTTPInterceptors()` | chain on | Do not run the chain on HTTP bridges |
@@ -260,7 +261,7 @@ What a client observes, with `PRE_STOP=10s` and `WithDrainStreams(2*time.Second)
 | 10s (`PRE_STOP` over) | `Draining` fires; listeners close; HTTP/2 GOAWAY | completes normally | handlers that watch `Draining` end it (OK, or whatever they return) |
 | 12s (grace over) | remaining stream contexts canceled | completes normally | ends with `UNAVAILABLE "server is draining"` |
 | when the last call is done (HTTP/2 connections are closed up to a second later) | closers run, process exits | | |
-| `GRACEFUL_TIMEOUT` | whatever is left is cut | cut | cut (a handler blocked in `Send` to a client that does not read) |
+| `GRACEFUL_TIMEOUT` | whatever is left is cut | cut | cut (a handler blocked in `Send` to a client that does not read; [`WithStreamLimits`](rate-limiting.md#limits-for-streams) ends it before) |
 
 The gRPC health `Watch` stream is ended when draining begins in any case, so health-checking clients never hold a shutdown.
 

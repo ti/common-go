@@ -360,6 +360,8 @@ type Config struct {
 	RateLimit *ratelimit.Config `yaml:"rateLimit"`
 	// Timeouts are server-side deadlines for unary calls; see [WithTimeouts].
 	Timeouts *TimeoutConfig `yaml:"timeouts"`
+	// StreamLimits are bounds for streaming calls; see [WithStreamLimits].
+	StreamLimits *StreamLimitConfig `yaml:"streamLimits"`
 	// NoAuthMethods are exact or whole-segment auth exemptions; see
 	// [WithNoAuthMethods].
 	NoAuthMethods []string `yaml:"noAuthMethods"`

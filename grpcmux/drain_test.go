@@ -153,32 +153,39 @@ func TestDrainStreamsEndsOpenStreams(t *testing.T) {
 
 // What a handler still sends when the drain has ended its context arrives,
 // and the status after it: the server waits for the handler, on every
-// protocol.
+// protocol, also when the stream has limits.
 func TestDrainWaitsForLastMessages(t *testing.T) {
 	t.Setenv("PRE_STOP", "")
-	s, svc := streamServer(t, WithDrainStreams(0), WithConnectWebSocket(WebSocketConfig{}))
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	ends := map[string]<-chan streamEnd{}
-	for _, p := range bidiProtocols() {
-		st := p.open(t, s, ctx, streamChatPath, true, &pbhealth.HealthCheckRequest{Service: "farewell"})
-		mustRecv(t, p.name, st)
-		ends[p.name] = readToEnd(st)
-	}
-	if err := s.Close(ctx); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	if n := svc.chatting.Load(); n != 0 {
-		t.Errorf("%d stream handlers still running after Close", n)
-	}
-	for name, ch := range ends {
-		end := waitEnd(t, name, ch)
-		if len(end.msgs) != 1 || end.msgs[0] != pbhealth.HealthCheckResponse_NOT_SERVING {
-			t.Errorf("%s: final messages = %v, want the handler's last message", name, end.msgs)
-		}
-		if streamCode(end.err) != "Unavailable" || streamMessage(end.err) != drainingMessage {
-			t.Errorf("%s: ended with %v, want UNAVAILABLE %q", name, end.err, drainingMessage)
-		}
+	for name, opts := range map[string][]Option{
+		"without limits": nil,
+		"with limits":    {WithStreamLimits(StreamLimitConfig{MaxAge: "1m", SendTimeout: "10s"})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, svc := streamServer(t, append(opts, WithDrainStreams(0), WithConnectWebSocket(WebSocketConfig{}))...)
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			ends := map[string]<-chan streamEnd{}
+			for _, p := range bidiProtocols() {
+				st := p.open(t, s, ctx, streamChatPath, true, &pbhealth.HealthCheckRequest{Service: "farewell"})
+				mustRecv(t, p.name, st)
+				ends[p.name] = readToEnd(st)
+			}
+			if err := s.Close(ctx); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			if n := svc.chatting.Load(); n != 0 {
+				t.Errorf("%d stream handlers still running after Close", n)
+			}
+			for name, ch := range ends {
+				end := waitEnd(t, name, ch)
+				if len(end.msgs) != 1 || end.msgs[0] != pbhealth.HealthCheckResponse_NOT_SERVING {
+					t.Errorf("%s: final messages = %v, want the handler's last message", name, end.msgs)
+				}
+				if streamCode(end.err) != "Unavailable" || streamMessage(end.err) != drainingMessage {
+					t.Errorf("%s: ended with %v, want UNAVAILABLE %q", name, end.err, drainingMessage)
+				}
+			}
+		})
 	}
 }
 

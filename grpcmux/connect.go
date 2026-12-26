@@ -30,6 +30,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
+	"google.golang.org/protobuf/types/known/anypb"
 
 	"github.com/ti/common-go/grpcmux/mux"
 	"github.com/ti/common-go/log"
@@ -423,7 +424,7 @@ func writeConnectError(w http.ResponseWriter, st *status.Status) {
 	body := connectError{Code: mux.CodeToError(st.Code()), Message: st.Message()}
 	for _, d := range st.Proto().GetDetails() {
 		body.Details = append(body.Details, connectErrorDetail{
-			Type:  strings.TrimPrefix(d.GetTypeUrl(), "type.googleapis.com/"),
+			Type:  strings.TrimPrefix(d.GetTypeUrl(), anyPrefix),
 			Value: base64.RawStdEncoding.EncodeToString(d.GetValue()),
 		})
 	}
@@ -485,6 +486,9 @@ func (s *Server) ConnectServer() *connect.Server {
 		}
 		if s.httpStream != nil {
 			interceptors = append(interceptors, connectStreamInterceptor(s.httpStream))
+		}
+		if limits := s.opts.streamLimits(); limits != nil {
+			interceptors = append(interceptors, limitConnectInterceptor(limits))
 		}
 		if s.opts.drainStreams {
 			// Innermost, as on the gRPC port: metrics and custom interceptors
@@ -677,11 +681,20 @@ func (r *replayStream) Send(msg any) error {
 	return r.ServerStream.Send(msg)
 }
 
+// anyPrefix is what the type of an error detail has before its name in gRPC, and
+// not in Connect.
+const anyPrefix = "type.googleapis.com/"
+
 func connectToStatus(err error) error {
-	if cerr, ok := errors.AsType[*connect.Error](err); ok {
-		return status.Error(codes.Code(cerr.Code()), cerr.Message())
+	cerr, ok := errors.AsType[*connect.Error](err)
+	if !ok {
+		return err
 	}
-	return err
+	st := status.New(codes.Code(cerr.Code()), cerr.Message()).Proto()
+	for _, d := range cerr.Details() {
+		st.Details = append(st.Details, &anypb.Any{TypeUrl: anyPrefix + d.Type, Value: d.Value})
+	}
+	return status.ErrorProto(st)
 }
 
 func statusToConnect(err error) error {
@@ -692,7 +705,7 @@ func statusToConnect(err error) error {
 	cerr := connect.NewError(connect.Code(st.Code()), st.Message()).WithCause(err)
 	for _, d := range st.Proto().GetDetails() {
 		cerr = cerr.WithDetail(&connect.ErrorDetail{
-			Type:  strings.TrimPrefix(d.GetTypeUrl(), "type.googleapis.com/"),
+			Type:  strings.TrimPrefix(d.GetTypeUrl(), anyPrefix),
 			Value: d.GetValue(),
 		})
 	}

@@ -50,7 +50,7 @@ type TimeoutRule struct {
 // fails with DEADLINE_EXCEEDED, provided the handler honours its context.
 //
 // Streaming calls are never bounded by it: a deadline would cut a healthy
-// stream. Bound those in the handler, or with the client's deadline.
+// stream. They have [WithStreamLimits].
 func WithTimeouts(cfg TimeoutConfig) Option {
 	return func(o *options) {
 		o.platform.timeouts = &cfg
