@@ -83,9 +83,7 @@ func EnsureIndex(ctx context.Context, col *mongo.Collection, indexs ...*Index) (
 			Options: opts,
 		}
 	}
-	indexView := col.Indexes()
-	_, err = indexView.CreateMany(ctx, indexKeys)
-	if err != nil {
+	if err := createIndexes(ctx, col, indexKeys); err != nil {
 		return fmt.Errorf("create index for %s error for %w", col.Name(), err)
 	}
 	return nil

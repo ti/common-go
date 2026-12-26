@@ -30,8 +30,9 @@ type KeysetFinder interface {
 
 // Indexer is implemented by backends that can create indexes.
 type Indexer interface {
-	// EnsureIndexes creates the indexes that do not exist yet. It is
-	// idempotent and safe to call from several replicas starting at once.
+	// EnsureIndexes creates the indexes that do not exist yet, on a document
+	// store with their collection. It is idempotent and safe to call from
+	// several replicas starting at once.
 	EnsureIndexes(ctx context.Context, table string, indexes ...Index) error
 }
 

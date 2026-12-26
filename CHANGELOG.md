@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Indexes of a collection that is not there](#indexes-of-a-collection-that-is-not-there-unreleased) | unreleased | 2026-12-26 |
 | [Limits for streams](#limits-for-streams-unreleased) | unreleased | 2026-12-26 |
 | [Streams over WebSocket at shutdown](#streams-over-websocket-at-shutdown-unreleased) | unreleased | 2026-12-26 |
 | [Kafka: an authority of one's own, a client of one's own](#kafka-an-authority-of-ones-own-a-client-of-ones-own-unreleased) | unreleased | 2026-12-23 |
@@ -41,6 +42,12 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Indexes of a collection that is not there (unreleased)
+
+### Fixed
+
+- **`database.EnsureIndexes` and `mongo.EnsureIndex` create the collection when it is not there yet and the server wants it to be.** MongoDB makes it along with its first index. Some databases that are compatible with MongoDB refuse the index instead, so the collection stayed without its indexes, and without its unique constraints, until the process was started again after the first write. On MongoDB nothing changes. **What to do:** nothing; code that creates the collection before its indexes can go.
 
 ## Limits for streams (unreleased)
 
