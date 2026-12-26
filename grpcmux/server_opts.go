@@ -34,10 +34,9 @@ import (
 )
 
 // NewFullMiddleWare returns the unary and stream interceptor chains that
-// [NewServer] installs on the gRPC server: auth, authz, validation
-// (protovalidate and protoc-gen-validate), metrics, access logging, rate
-// limiting, custom interceptors and panic recovery, in that order (outermost
-// first).
+// [NewServer] installs on the gRPC server: metrics, access logging, auth,
+// authz, validation (protovalidate and protoc-gen-validate), rate limiting,
+// custom interceptors and panic recovery, in that order (outermost first).
 func NewFullMiddleWare(opts ...Option) (unaryServerInterceptors []grpc.UnaryServerInterceptor,
 	streamInterceptors []grpc.StreamServerInterceptor,
 ) {
@@ -77,13 +76,26 @@ func buildInterceptors(o *options) interceptorChains {
 	// Rate limiting (WithRateLimit) is gRPC only: the HTTP middleware does it
 	// for the HTTP port, so no call is counted twice. Rules keyed by client
 	// IP run before authentication, so they also bound calls whose
-	// credentials are rejected.
+	// credentials are rejected, and before logging, so that a flood which
+	// they turn away does not go into the log. The limiter counts it.
 	limiter := o.rateLimiter()
 	if limiter != nil {
 		grpcOnly(rateLimitInterceptors(o, limiter, ratelimit.PreAuth))
 	}
-	// Authentication and authorization come first: a caller that is not
-	// allowed to make the call must not learn whether its request was valid.
+	// Metrics and logging are outside everything that refuses a call, so both
+	// have the calls that were refused.
+	var panicsTotal prometheus.Counter
+	if o.metricsAddr != "" {
+		panicsTotal = panicsCounter()
+		both(metricsInterceptors(o.tracing, o.metaTags))
+	}
+	grpcOnly(muxlogging.UnaryServerInterceptor(interceptorLogger(), o.loggingOpts...),
+		muxlogging.StreamServerInterceptor(interceptorLogger(), o.loggingOpts...))
+	// Inside metrics and logging, so both record how the call ended for its
+	// caller, and outside everything that gives a call another context.
+	both(callerInterceptors())
+	// Authentication and authorization come before validation: a caller that is
+	// not allowed to make the call must not learn whether its request was valid.
 	if o.authFunction != nil {
 		grpcOnly(authInterceptors(o.authFunction, o.noAuth))
 	}
@@ -102,16 +114,6 @@ func buildInterceptors(o *options) interceptorChains {
 		pvinterceptor.StreamServerInterceptor(protovalidate.GlobalValidator))
 	both(validator.UnaryServerInterceptor(validator.WithFailFast()),
 		validator.StreamServerInterceptor(validator.WithFailFast()))
-	var panicsTotal prometheus.Counter
-	if o.metricsAddr != "" {
-		panicsTotal = panicsCounter()
-		both(metricsInterceptors(o.tracing, o.metaTags))
-	}
-	grpcOnly(muxlogging.UnaryServerInterceptor(interceptorLogger(), o.loggingOpts...),
-		muxlogging.StreamServerInterceptor(interceptorLogger(), o.loggingOpts...))
-	// Inside metrics and logging, so both record how the call ended for its
-	// caller, and outside everything that gives a call another context.
-	both(callerInterceptors())
 	if o.limiter != nil {
 		// gRPC only: HTTP traffic is limited by the routerlimit HTTP middleware
 		// (routerlimit.NewHandler). Running both on an HTTP bridge would count

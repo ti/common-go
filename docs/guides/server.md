@@ -56,17 +56,17 @@ Two conveniences of the default middleware can be turned off:
 
 Native gRPC requests run this unary/stream chain (outermost first):
 
-1. auth (`WithAuthFunc`), skipped for gRPC health and the exemptions in `WithNoAuthMethods` / `WithNoAuthPrefixes`;
-2. authz policy (`WithAuthzPolicy`, a gRPC authorization policy JSON), with audit logging;
-3. validation: **protovalidate** (`buf.validate` rules) and generated `Validate()` methods from protoc-gen-validate; failures return `INVALID_ARGUMENT`. It runs after auth, so a caller without credentials gets `UNAUTHENTICATED` and does not learn whether its request was valid;
-4. Prometheus metrics (when metrics are enabled);
-5. access logging (`WithLoggingOptions`), with `trace_id`/`span_id` when tracing is on. A call whose caller no longer waits gets its end inside these two, so both have it ([below](#a-caller-that-has-gone));
+1. Prometheus metrics (when metrics are enabled);
+2. access logging (`WithLoggingOptions`), with `trace_id`/`span_id` when tracing is on. These two are the first, so they have the calls that a later step refuses as well. A call whose caller no longer waits gets its end inside them, so both have it ([below](#a-caller-that-has-gone));
+3. auth (`WithAuthFunc`), skipped for gRPC health and the exemptions in `WithNoAuthMethods` / `WithNoAuthPrefixes`;
+4. authz policy (`WithAuthzPolicy`, a gRPC authorization policy JSON), with audit logging;
+5. validation: **protovalidate** (`buf.validate` rules) and generated `Validate()` methods from protoc-gen-validate; failures return `INVALID_ARGUMENT`. It runs after auth, so a caller without credentials gets `UNAUTHENTICATED` and does not learn whether its request was valid;
 6. rate limiting (`WithRateLimit`: rules keyed by client IP run before step 1, rules keyed by subject here; see [rate-limiting.md](rate-limiting.md). The older `WithLimiter` runs here too), then server-side deadlines for unary calls (`WithTimeouts`);
 7. the drain hook (see [Graceful shutdown](#graceful-shutdown));
 8. your interceptors (`WithGRPCUnaryServerInterceptor`, `WithGRPCStreamServerInterceptors`);
 9. panic recovery (unless `PANIC_RECOVERY=false`): the caller gets `INTERNAL` with the message `internal error`. What the handler panicked with, and the stack, are fields of the log line (`panic`, `stack`): the value can be anything the handler knew. `WithPanicDetails()` / `panicDetails: true` puts it into the message too, for development.
 
-**The HTTP bridges run the same chain**: `RegisterConnectService`, `WithAutoHTTP` routes, `RegisterConnectStreams` and connect-go v2 handlers on `gs.ConnectServer()` all apply steps 2, 3, 4, 8 and 9, for unary calls **and for streams**: a stream called over Connect, gRPC-Web or gRPC on the HTTP port has every received message validated, is counted in the `grpc_server_*` metrics and passes your stream interceptors, which see a `grpc.ServerStream` with the incoming metadata, the peer and a working `SetHeader`/`SendHeader`/`SetTrailer`. What connect-go cannot offer is the gRPC transport itself: an interceptor that needs transport internals (the TLS `AuthInfo` of the gRPC port, `grpc.SetSendCompressor`) finds none. Auth, access logging and rate limiting are left to HTTP middleware there: the HTTP middleware already authenticates and logs every request, and HTTP traffic is rate-limited by `routerlimit.NewHandler(limiter)` in `WithHTTPMiddleWares` (pass the same `Limiter` as `WithLimiter`). Running the interceptor as well would count each Connect call twice under the same key. `WithRateLimit` needs none of that wiring: it installs its own middleware on the HTTP port and its own interceptors on the gRPC port. Opt out with `WithoutHTTPInterceptors()` (or `disableHTTPInterceptors: true`).
+**The HTTP bridges run the same chain**: `RegisterConnectService`, `WithAutoHTTP` routes, `RegisterConnectStreams` and connect-go v2 handlers on `gs.ConnectServer()` all apply steps 1, 4, 5, 8 and 9, for unary calls **and for streams**: a stream called over Connect, gRPC-Web or gRPC on the HTTP port has every received message validated, is counted in the `grpc_server_*` metrics and passes your stream interceptors, which see a `grpc.ServerStream` with the incoming metadata, the peer and a working `SetHeader`/`SendHeader`/`SetTrailer`. What connect-go cannot offer is the gRPC transport itself: an interceptor that needs transport internals (the TLS `AuthInfo` of the gRPC port, `grpc.SetSendCompressor`) finds none. Auth, access logging and rate limiting are left to HTTP middleware there: the HTTP middleware already authenticates and logs every request, and HTTP traffic is rate-limited by `routerlimit.NewHandler(limiter)` in `WithHTTPMiddleWares` (pass the same `Limiter` as `WithLimiter`). Running the interceptor as well would count each Connect call twice under the same key. `WithRateLimit` needs none of that wiring: it installs its own middleware on the HTTP port and its own interceptors on the gRPC port. Opt out with `WithoutHTTPInterceptors()` (or `disableHTTPInterceptors: true`).
 
 grpc-gateway's generated `RegisterXxxHandlerServer` calls the implementation directly and cannot run interceptors; use `RegisterXxxHandlerClient` with `gs.Conn()` when REST routes must go through the chain.
 
@@ -87,7 +87,7 @@ Both lists apply together. `WithNoAuthMethods` adds to its list on every call; `
 
 On HTTP, `?access_token=` is accepted as a bearer token when there is no `Authorization` header (see above for turning that off).
 
-An auth failure is logged with the status the client received (`401` for `UNAUTHENTICATED`, `403` for `PERMISSION_DENIED`) plus `code` and `error`.
+An auth failure is logged with `code` and `error`, on the HTTP port also with the status the client received (`401` for `UNAUTHENTICATED`, `403` for `PERMISSION_DENIED`). One on the gRPC port is counted in `grpc_server_handled_total` too. The HTTP middleware refuses a request before the chain runs, so the metrics do not have it. What an AuthFunc adds with `log.Inject(ctx, ...)` is on the line of the call, on both ports.
 
 ## A caller that has gone
 

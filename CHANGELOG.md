@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Refused calls are logged and counted](#refused-calls-are-logged-and-counted-unreleased) | unreleased | 2026-12-26 |
 | [A block of the configuration keeps its defaults](#a-block-of-the-configuration-keeps-its-defaults-unreleased) | unreleased | 2026-12-26 |
 | [Conditions on the claims of a token](#conditions-on-the-claims-of-a-token-unreleased) | unreleased | 2026-12-26 |
 | [Several audiences](#several-audiences-unreleased) | unreleased | 2026-12-26 |
@@ -45,6 +46,20 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Refused calls are logged and counted (unreleased)
+
+Rows O1 to O4 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#29-refused-calls-are-logged-and-counted).
+
+### Fixed
+
+- **A call that the gRPC port refuses is in its access log and in its metrics.** A call that the AuthFunc, the authorization policy or the validation turned away left no line in the log and was not counted, so a service saw nothing of failed logins there. **What to do:** look at alerts that take every code but `OK` in `grpc_server_handled_total` for a failure of the service: `Unauthenticated`, `PermissionDenied` and `InvalidArgument` are counted now ([guide](docs/guides/server.md#interceptors)).
+- A call over the HTTP port that the authorization policy or the validation refuses is counted too. It was in the log only.
+- `log.Inject` in an AuthFunc adds to the line of a gRPC call, as it does on the HTTP port.
+
+### Changed
+
+- The metrics and the access log are now the first interceptors, before authentication. What an `ip` rule of the rate limit refuses stays out of both, as before: it is counted in `ratelimit_requests_total`, and a flood does not go into the log.
 
 ## A block of the configuration keeps its defaults (unreleased)
 
