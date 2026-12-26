@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -115,6 +116,18 @@ func (a Audience) Contains(value string) bool {
 	return slices.Contains(a, value)
 }
 
+// first is the first of values that the audience includes, "" when it includes
+// none. An empty value is never included.
+func (a Audience) first(values []string) string {
+	for _, value := range values {
+		if value != "" && a.Contains(value) {
+			return value
+		}
+	}
+
+	return ""
+}
+
 // Claims are the validated claims of an access or ID token.
 type Claims struct {
 	Iss       string      `json:"iss"`
@@ -154,8 +167,8 @@ func (c *Claims) Lookup[T any](path string) (T, bool) { //nolint:ireturn // T is
 }
 
 // ValidateToken checks a compact RS256 JWT — signature against the JWKS,
-// header markers, issuer, aud = client id, exp / nbf / iat — and returns
-// its claims. Errors match [ErrInvalidToken].
+// header markers, issuer, aud = client id (or one of Config.Audiences),
+// exp / nbf / iat — and returns its claims. Errors match [ErrInvalidToken].
 func (p *Provider) ValidateToken(ctx context.Context, token string) (*Claims, error) {
 	claims, err := p.validate(ctx, token)
 	if err != nil {
@@ -233,7 +246,7 @@ func (p *Provider) validate(ctx context.Context, token string) (*Claims, error) 
 		return nil, err
 	}
 
-	return parseClaims(parts[1], discovery.Issuer, p.cfg.ClientID, p.opts.now(), p.opts.clockSkew)
+	return parseClaims(parts[1], discovery.Issuer, p.cfg.audiences(), p.opts.now(), p.opts.clockSkew)
 }
 
 type jwtHeader struct {
@@ -283,7 +296,7 @@ func verifySignature(key *rsa.PublicKey, parts []string) error {
 	return nil
 }
 
-func parseClaims(payload, issuer, audience string, now time.Time, skew time.Duration) (*Claims, error) {
+func parseClaims(payload, issuer string, audiences []string, now time.Time, skew time.Duration) (*Claims, error) {
 	claimsBytes, err := base64.RawURLEncoding.DecodeString(payload)
 	if err != nil {
 		return nil, fmt.Errorf("decode claims: %w", err)
@@ -296,7 +309,7 @@ func parseClaims(payload, issuer, audience string, now time.Time, skew time.Dura
 		return nil, fmt.Errorf("unmarshal claims: %w", err)
 	}
 
-	err = validateClaims(&claims, issuer, audience, now, skew)
+	err = validateClaims(&claims, issuer, audiences, now, skew)
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +325,7 @@ func parseClaims(payload, issuer, audience string, now time.Time, skew time.Dura
 	return &claims, nil
 }
 
-func validateClaims(claims *Claims, issuer, audience string, now time.Time, skew time.Duration) error {
+func validateClaims(claims *Claims, issuer string, audiences []string, now time.Time, skew time.Duration) error {
 	err := validateTimes(claims, now, skew)
 	if err != nil {
 		return err
@@ -322,8 +335,8 @@ func validateClaims(claims *Claims, issuer, audience string, now time.Time, skew
 		return fmt.Errorf("%w: got %q", errIssuerMismatch, claims.Iss)
 	}
 
-	if audience == "" || !claims.Aud.Contains(audience) {
-		return fmt.Errorf("%w: expected %q", errAudienceMismatch, audience)
+	if claims.Aud.first(audiences) == "" {
+		return fmt.Errorf("%w: expected %s", errAudienceMismatch, alternatives(audiences))
 	}
 
 	switch claims.TokenUse {
@@ -347,6 +360,16 @@ func validateTimes(claims *Claims, now time.Time, skew time.Duration) error {
 	default:
 		return nil
 	}
+}
+
+// alternatives is `"a" or "b"`, for an error.
+func alternatives(values []string) string {
+	quoted := make([]string, len(values))
+	for i, value := range values {
+		quoted[i] = strconv.Quote(value)
+	}
+
+	return strings.Join(quoted, " or ")
 }
 
 func normalizeIssuer(issuer string) string {

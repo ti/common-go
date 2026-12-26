@@ -12,13 +12,14 @@ It plugs into grpcmux, where one auth function covers gRPC, REST and Connect, an
 ## The auth URI
 
 ```
-oidc://<client_id>:<client_secret>@<issuer host>[/<issuer path>]?scope=...&oidc_logout=false&<claim>=<v1 v2>
+oidc://<client_id>:<client_secret>@<issuer host>[/<issuer path>]?scope=...&oidc_logout=false&oidc_audience=<a1 a2>&<claim>=<v1 v2>
 ```
 
 - **Issuer:** `https://<host><path>`. Discovery (`/.well-known/openid-configuration`) and the JWKS are fetched at startup, and startup fails if either is unreachable, so authentication never fails open. Of each answer of the issuer at most 1 MiB is read; a discovery document or a JWKS with more is an error.
 - **Client secret:** may be empty for a public client using PKCE. Keep the `:`.
 - **`scope`:** defaults to `openid profile email`.
 - **`oidc_logout=false`:** selects the Cognito-style `logout_uri` logout instead of OIDC RP-initiated logout.
+- **`oidc_audience`:** the audiences a token may be issued for, separated by spaces or commas. A token needs one of them in `aud`. Without the parameter that is the client id; with it, the client id counts only when it is in the list. See [Several audiences](#several-audiences).
 - **Any other parameter is an access rule** on a JWT claim:
 
 | Rule | Admits tokens whose |
@@ -28,6 +29,19 @@ oidc://<client_id>:<client_secret>@<issuer host>[/<issuer path>]?scope=...&oidc_
 | `groups=admin&sub=uid1%20uid2&email=a%40x.com%20b%40y.com` | groups contains `admin` **and** sub is `uid1` or `uid2` **and** email is `a@x.com` or `b@y.com` |
 
 Within one parameter, values separated by spaces or commas are alternatives (OR); different parameters must all match (AND). String and array claims are treated the same, and numbers and booleans compare by their JSON text. No claim name is special: the parameter name is the claim path exactly as written (`groups` does not read a `group` claim, or the other way round). A rule with no values (`groups=`) fails at startup. A URI with no rules admits every valid token.
+
+### Several audiences
+
+Without `oidc_audience` a token is accepted when it was issued for the client of the URI. That is too narrow for a service that several applications call, each with a client of its own, and for one that has an audience of its own at the issuer:
+
+| `oidc_audience` | Accepts tokens for |
+|---|---|
+| not set | the client id |
+| `web%20mobile` | the clients `web` and `mobile` |
+| `https://api.example.com` | the API only. The ID tokens of the client, whose audience is the client id, are not accepted as access tokens |
+| `web%20https://api.example.com` | both |
+
+In the access log and for a rate limit by caller, `client_id` is then the audience the token was accepted for: the first of the list that it names.
 
 ## As a dependency with grpcmux
 
@@ -108,4 +122,4 @@ A non-200 response from the token endpoint is returned as a `*oidc.TokenError`, 
 
 ## Contract
 
-The validation rules and access-rule semantics are a cross-language contract. The validation rules are: RS256 only, `kid` required, issuer and `aud` = client id, `exp`/`nbf`/`iat` checked with 60s clock skew, and `typ`/`token_use` markers. `dependencies/oidc/testdata/*.json` holds the same cases that other implementations are tested against, for example the scaffold project's Python and Rust backends. Error texts are part of that contract, so change them only together with the cases.
+The validation rules and access-rule semantics are a cross-language contract. The validation rules are: RS256 only, `kid` required, issuer and `aud` = client id, `exp`/`nbf`/`iat` checked with 60s clock skew, and `typ`/`token_use` markers. `oidc_audience` is not in the shared cases: an implementation that does not know it takes it for an access rule and refuses every token. `dependencies/oidc/testdata/*.json` holds the same cases that other implementations are tested against, for example the scaffold project's Python and Rust backends. Error texts are part of that contract, so change them only together with the cases.

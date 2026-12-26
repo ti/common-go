@@ -7,13 +7,17 @@
 //
 // # Configuration URI
 //
-//	oidc://<client_id>:<client_secret>@<issuer host>[/<issuer path>]?scope=...&oidc_logout=false&<claim>=<v1 v2>
+//	oidc://<client_id>:<client_secret>@<issuer host>[/<issuer path>]?scope=...&oidc_logout=false&oidc_audience=<a1 a2>&<claim>=<v1 v2>
 //
 // The issuer is https://<host><path>; discovery is read from
 // <issuer>/.well-known/openid-configuration at startup. The secret may be
 // empty (a public client using PKCE); keep the ":". scope defaults to
 // "openid profile email". oidc_logout=false selects the Cognito-style logout
 // (logout_uri) instead of OIDC RP-initiated logout (post_logout_redirect_uri).
+//
+// A token has to be issued for the client: aud contains the client id.
+// oidc_audience names the audiences that are accepted instead, for a service
+// with several clients in front of it or with an audience of its own.
 //
 // Every other query parameter is a claim access rule, see [AccessPolicy]:
 // groups=labs%20admin admits tokens whose groups claim contains labs or
@@ -50,10 +54,10 @@
 // A nil *Provider (the URI left empty) makes AuthFunc admit every request,
 // which is how a service runs without authentication.
 //
-// Validation rules (RS256 only, kid required, issuer and aud=client_id,
-// exp / nbf / iat with clock skew, typ and token_use markers) and the access
-// rules are a cross-language contract: testdata/oidc-jwt-validation-cases.json
-// and testdata/oidc-access-rule-cases.json are the same cases other
+// Validation rules (RS256 only, kid required, issuer and aud=client_id, exp /
+// nbf / iat with clock skew, typ and token_use markers) and the access rules
+// are a cross-language contract: testdata/oidc-jwt-validation-cases.json and
+// testdata/oidc-access-rule-cases.json are the same cases other
 // implementations (for example the scaffold project's Python and Rust
 // backends) are tested against, and error texts are part of that contract.
 package oidc

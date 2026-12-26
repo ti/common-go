@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"cmp"
 	"context"
 	"errors"
 
@@ -55,10 +56,15 @@ func (p *Provider) AuthFunc() func(ctx context.Context) (context.Context, error)
 
 // AuthInfo adapts validated claims to mux.AuthInfo: user_id is the subject,
 // client_id this provider's client (audience validation guarantees the token
-// was issued for it, also when aud is an array), project_id the project_id
-// claim when the issuer sets one.
+// was issued for it, also when aud is an array) or, with Config.Audiences, the
+// first of them that the token names, project_id the project_id claim when the
+// issuer sets one.
 func (p *Provider) AuthInfo(claims *Claims) mux.AuthInfo {
-	return authInfo{userID: claims.Sub, clientID: p.ClientID(), projectID: claims.ProjectID}
+	return authInfo{
+		userID:    claims.Sub,
+		clientID:  cmp.Or(claims.Aud.first(p.cfg.Audiences), p.ClientID()),
+		projectID: claims.ProjectID,
+	}
 }
 
 type authInfo struct {

@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Several audiences](#several-audiences-unreleased) | unreleased | 2026-12-26 |
 | [Indexes of a collection that is not there](#indexes-of-a-collection-that-is-not-there-unreleased) | unreleased | 2026-12-26 |
 | [Limits for streams](#limits-for-streams-unreleased) | unreleased | 2026-12-26 |
 | [Streams over WebSocket at shutdown](#streams-over-websocket-at-shutdown-unreleased) | unreleased | 2026-12-26 |
@@ -42,6 +43,14 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Several audiences (unreleased)
+
+Row L1 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#26-several-audiences).
+
+### Added
+
+- **`dependencies/oidc` accepts tokens for several audiences**: `oidc_audience` in the auth URI, `oidc.Config.Audiences` in code. A token needs one of them in `aud`. They replace the client id, so a service with an audience of its own can leave the client id out and does not take the ID tokens of its client for access tokens. In the access log `client_id` is the audience the token was accepted for ([guide](docs/guides/oidc.md#several-audiences)). **What to do:** nothing; without the parameter the audience is the client id, as before.
 
 ## Indexes of a collection that is not there (unreleased)
 

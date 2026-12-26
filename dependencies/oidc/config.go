@@ -39,6 +39,11 @@ type Config struct {
 	Issuer       string
 	ClientID     string
 	ClientSecret string
+	// Audiences are the values a token may have in its aud claim; it needs one
+	// of them. Empty means the client id. Audiences replace it: list the client
+	// id too when the tokens issued for it (ID tokens are) are to be accepted.
+	// URI: oidc_audience.
+	Audiences []string
 	// Scope is the space-separated scope requested at authorization.
 	Scope string
 	// RPInitiatedLogout selects OIDC RP-initiated logout
@@ -91,6 +96,11 @@ func ParseURL(u *url.URL) (Config, error) {
 		scope = DefaultScope
 	}
 
+	audiences := queryValues(query[queryAudience])
+	if query.Has(queryAudience) && len(audiences) == 0 {
+		return Config{}, fmt.Errorf("%w: %s has no values", ErrInvalidURI, queryAudience)
+	}
+
 	access, err := ParseAccessPolicy(query)
 	if err != nil {
 		return Config{}, err
@@ -102,6 +112,7 @@ func ParseURL(u *url.URL) (Config, error) {
 		Issuer:            "https://" + u.Host + u.Path,
 		ClientID:          u.User.Username(),
 		ClientSecret:      secret,
+		Audiences:         audiences,
 		Scope:             scope,
 		RPInitiatedLogout: query.Get(queryOIDCLogout) != "false",
 		Access:            access,
@@ -125,8 +136,22 @@ func (c Config) Redacted() string {
 		rules = append(rules, rule.Path+"="+strings.Join(rule.Values, " "))
 	}
 
-	return fmt.Sprintf("issuer=%s client_id=%s secret=%s scope=%q rp_logout=%t rules=%q",
+	redacted := fmt.Sprintf("issuer=%s client_id=%s secret=%s scope=%q rp_logout=%t rules=%q",
 		c.Issuer, c.ClientID, secret, c.Scope, c.RPInitiatedLogout, rules)
+	if len(c.Audiences) > 0 {
+		redacted += fmt.Sprintf(" audiences=%q", c.Audiences)
+	}
+
+	return redacted
+}
+
+// audiences are the values of which a token needs one in its aud claim.
+func (c Config) audiences() []string {
+	if len(c.Audiences) > 0 {
+		return c.Audiences
+	}
+
+	return []string{c.ClientID}
 }
 
 func (c Config) validate() error {
