@@ -220,6 +220,7 @@ func TestRateLimitGRPCPreAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = cc.Close() }()
+	lines := captureLogs(t)
 	var got []codes.Code
 	for range 4 {
 		err := cc.Invoke(t.Context(), testCheckPath, &pbhealth.HealthCheckRequest{}, &pbhealth.HealthCheckResponse{})
@@ -233,6 +234,10 @@ func TestRateLimitGRPCPreAuth(t *testing.T) {
 	}
 	if authCalls.Load() != 2 {
 		t.Fatalf("authentication ran %d times, want 2 (limited calls never reach it)", authCalls.Load())
+	}
+	// Nor do they reach the log, which a flood would fill.
+	if n := len(lines()); n != 2 {
+		t.Fatalf("%d lines in the log, want those of the two refused logins: %v", n, lines())
 	}
 }
 

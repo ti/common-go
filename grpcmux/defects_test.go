@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -193,6 +194,72 @@ func TestAuthRunsBeforeValidationOnGRPC(t *testing.T) {
 	if resp, _ := post(t, "http://"+s.opts.httpAddr+testCheckPath, nil, `{"service":"invalid"}`); resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("HTTP: invalid request without credentials = %d, want 401", resp.StatusCode)
 	}
+}
+
+// A call that is refused before its handler runs is in the log of the gRPC port,
+// and in the metrics, like every other call.
+func TestRefusedCallsAreLoggedAndCounted(t *testing.T) {
+	const policy = `{"name": "test", "allow_rules": [{"name": "all"}], "deny_rules": [
+		{"name": "closed", "request": {"paths": ["` + testMutatePath + `", "` + streamChatPath + `"]}}]}`
+	s, _ := streamServer(t, WithAuthzPolicy(policy), WithMetricsAddr(freeAddr(t)),
+		WithAuthFunc(func(ctx context.Context) (context.Context, error) {
+			log.Inject(ctx, map[string]any{"scheme": "bearer"}) // is on the line of the call
+			return denyAll(ctx)
+		}))
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cc := dial(t, s.opts.grpcAddr)
+	for _, tt := range []struct {
+		name, service, method string
+		stream                bool
+		token, request        string
+		want                  codes.Code
+	}{
+		{"no credentials", testServiceName, "Check", false, "", "", codes.Unauthenticated},
+		{"no credentials", streamServiceName, "Watch", true, "", "", codes.Unauthenticated},
+		{"refused by the AuthFunc", testServiceName, "Check", false, "forbidden", "", codes.PermissionDenied},
+		{"refused by the policy", testServiceName, "Mutate", false, "good", "", codes.PermissionDenied},
+		{"refused by the policy", streamServiceName, "Chat", true, "good", "", codes.PermissionDenied},
+		{"invalid", testServiceName, "Check", false, "good", "invalid", codes.InvalidArgument},
+	} {
+		path := "/" + tt.service + "/" + tt.method
+		t.Run(tt.name+", "+tt.method, func(t *testing.T) {
+			lines := captureLogs(t)
+			before := handled(t, tt.service, tt.method)[tt.want.String()]
+			ctx := metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tt.token)
+			var err error
+			if tt.stream {
+				_, err = streamProtocols[0].open(t, s, ctx, path, true, nil).Recv()
+			} else {
+				err = cc.Invoke(ctx, path, &pbhealth.HealthCheckRequest{Service: tt.request}, &pbhealth.HealthCheckResponse{})
+			}
+			if status.Code(err) != tt.want {
+				t.Fatalf("the call ends with %v, want %s", err, tt.want)
+			}
+			l := findLog(t, lines, path)
+			if got, want := logged(l), fmt.Sprintf("INFO status=-1 code=%d", tt.want); got != want {
+				t.Errorf("logged as %s, want %s", got, want)
+			}
+			if l["error"] != status.Convert(err).Message() || l["ip"] != "127.0.0.1" || l["scheme"] != "bearer" {
+				t.Errorf("the line says %v", l)
+			}
+			if got := handled(t, tt.service, tt.method)[tt.want.String()] - before; got != 1 {
+				t.Errorf("counted %v times as %s, want once", got, tt.want)
+			}
+		})
+	}
+
+	// The HTTP port has its own log, but the same metrics.
+	t.Run("invalid, over Connect", func(t *testing.T) {
+		s, _ := connectServer(t, WithMetricsAddr(freeAddr(t)))
+		before := handled(t, testServiceName, "Check")["InvalidArgument"]
+		if resp, body := post(t, "http://"+s.opts.httpAddr+testCheckPath, nil, `{"service":"invalid"}`); resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("answered with %d %s, want 400", resp.StatusCode, body)
+		}
+		if got := handled(t, testServiceName, "Check")["InvalidArgument"] - before; got != 1 {
+			t.Errorf("counted %v times as InvalidArgument, want once", got)
+		}
+	})
 }
 
 // A cross-origin gRPC-Web or Connect browser client needs X-Grpc-Web and
