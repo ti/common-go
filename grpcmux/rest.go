@@ -25,6 +25,7 @@ import (
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	"github.com/ti/common-go/grpcmux/internal/caller"
+	"github.com/ti/common-go/grpcmux/internal/unreadable"
 	"github.com/ti/common-go/grpcmux/mux"
 )
 
@@ -420,19 +421,20 @@ func (rt *restRoute) decode(inbound runtime.Marshaler, r *http.Request, body []b
 	if !ok {
 		return status.Errorf(codes.Internal, "request type %T is not a proto.Message", v)
 	}
+	ctx := r.Context()
 	if err := rt.decodeBody(inbound, body, msg); err != nil {
-		return invalidArgument(err)
+		return invalidArgument(ctx, err)
 	}
 	for name, value := range params {
 		if err := runtime.PopulateFieldFromPath(msg, name, value); err != nil {
-			return status.Errorf(codes.InvalidArgument, "type mismatch, parameter: %s, error: %v", name, err)
+			return status.Errorf(codes.InvalidArgument, "type mismatch, parameter: %s, error: %v", name, unreadable.Note(ctx, err))
 		}
 	}
 	if rt.bodyAll {
 		return nil // every field comes from the body or the path
 	}
 	if err := runtime.PopulateQueryParameters(msg, r.URL.Query(), rt.filter); err != nil {
-		return status.Errorf(codes.InvalidArgument, "%v", err)
+		return status.Errorf(codes.InvalidArgument, "%v", unreadable.Note(ctx, err))
 	}
 	return nil
 }

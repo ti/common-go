@@ -15,6 +15,7 @@ import (
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"google.golang.org/genproto/googleapis/api/annotations"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	spb "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	pbhealth "google.golang.org/grpc/health/grpc_health_v1"
@@ -41,6 +42,12 @@ import (
 //	  rpc Status(...)  {get: "/rt/v1/things/{service}/status", response_body: "status"}
 //	  rpc Rename(...)  {post: "/rt/v1/things", body: "service"}          // scalar body
 //	  rpc Act(...)     {post: "/rt/v1/things/{service}:act", body: "*"}   // custom verb
+//	  rpc Count(google.rpc.Status) returns (...) { // its field "code" is a number
+//	    option (google.api.http) = {
+//	      get: "/rt/v1/counts/{code}"
+//	      additional_bindings {get: "/rt/v1/counts"}
+//	    };
+//	  }
 //	  rpc Watch(...) returns (stream ...) {get: "/rt/v1/things/{service}:watch"}
 //	  rpc Upload(stream ...) returns (...) {post: "/rt/v1/upload", body: "*"} // no REST form
 //	  rpc Plain(...)   // no rule: not a REST route
@@ -66,6 +73,13 @@ func init() {
 	watch.ServerStreaming = new(true)
 	upload := method("Upload", &annotations.HttpRule{Pattern: &annotations.HttpRule_Post{Post: "/rt/v1/upload"}, Body: "*"})
 	upload.ClientStreaming = new(true)
+	count := method("Count", &annotations.HttpRule{
+		Pattern: &annotations.HttpRule_Get{Get: "/rt/v1/counts/{code}"},
+		AdditionalBindings: []*annotations.HttpRule{
+			{Pattern: &annotations.HttpRule_Get{Get: "/rt/v1/counts"}},
+		},
+	})
+	count.InputType = new(".google.rpc.Status")
 	fdp := &descriptorpb.FileDescriptorProto{
 		Name:    new("grpcmux/resttest/v1/thing.proto"),
 		Package: new("grpcmux.resttest.v1"),
@@ -73,6 +87,7 @@ func init() {
 		Dependency: []string{
 			pbhealth.File_grpc_health_v1_health_proto.Path(),
 			annotations.File_google_api_annotations_proto.Path(),
+			spb.File_google_rpc_status_proto.Path(),
 		},
 		Service: []*descriptorpb.ServiceDescriptorProto{{
 			Name: new("ThingService"),
@@ -89,6 +104,7 @@ func init() {
 				}),
 				method("Rename", &annotations.HttpRule{Pattern: &annotations.HttpRule_Post{Post: "/rt/v1/things"}, Body: "service"}),
 				method("Act", &annotations.HttpRule{Pattern: &annotations.HttpRule_Post{Post: "/rt/v1/things/{service}:act"}, Body: "*"}),
+				count,
 				watch,
 				upload,
 				method("Plain", nil),
@@ -181,10 +197,22 @@ func thingUnary(method string) grpc.MethodDesc {
 	}
 }
 
+var thingCount = grpc.MethodDesc{
+	MethodName: "Count",
+	Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+		if err := dec(&spb.Status{}); err != nil {
+			return nil, err
+		}
+		return serving, nil
+	},
+}
+
 var thingServiceDesc = grpc.ServiceDesc{
 	ServiceName: restTestService,
 	HandlerType: (*thingServer)(nil),
-	Methods:     []grpc.MethodDesc{thingUnary("Get"), thingUnary("Status"), thingUnary("Rename"), thingUnary("Act"), thingUnary("Plain")},
+	Methods: []grpc.MethodDesc{
+		thingUnary("Get"), thingUnary("Status"), thingUnary("Rename"), thingUnary("Act"), thingUnary("Plain"), thingCount,
+	},
 	Streams: []grpc.StreamDesc{
 		{
 			StreamName:    "Watch",

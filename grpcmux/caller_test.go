@@ -96,9 +96,11 @@ func outlastedServer(t *testing.T, o *outlasted, opts ...Option) *Server {
 	}}}, o)
 	s.HandleFunc(http.MethodPost, "/generated/act", func(w http.ResponseWriter, r *http.Request, _ map[string]string) {
 		gw := s.ServeMux()
-		_, outbound := runtime.MarshalerForRequest(gw, r)
+		inbound, outbound := runtime.MarshalerForRequest(gw, r)
 		ctx, err := runtime.AnnotateIncomingContext(r.Context(), gw, r, thingActPath, runtime.WithHTTPPathPattern("/generated/act"))
-		_, _ = io.Copy(io.Discard, r.Body)
+		if read := inbound.NewDecoder(r.Body).Decode(&pbhealth.HealthCheckRequest{}); read != nil && !errors.Is(read, io.EOF) {
+			err = status.Errorf(codes.InvalidArgument, "%v", read)
+		}
 		if err == nil {
 			_, err = o.unary(ctx, nil)
 		}
