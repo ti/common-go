@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [The log says who calls](#the-log-says-who-calls-unreleased) | unreleased | 2026-12-26 |
 | [Refused calls are logged and counted](#refused-calls-are-logged-and-counted-unreleased) | unreleased | 2026-12-26 |
 | [A block of the configuration keeps its defaults](#a-block-of-the-configuration-keeps-its-defaults-unreleased) | unreleased | 2026-12-26 |
 | [Conditions on the claims of a token](#conditions-on-the-claims-of-a-token-unreleased) | unreleased | 2026-12-26 |
@@ -46,6 +47,18 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## The log says who calls (unreleased)
+
+Row O5 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#30-the-log-says-who-calls).
+
+### Fixed
+
+- **The access log line of a gRPC call, and of a Connect call over WebSocket, says who made it**: `project_id`, `client_id`, `user_id`, `device_id` and `organization_id` of the `mux.AuthInfo` that the AuthFunc stored. Only the lines of the other calls on the HTTP port had them ([guide](docs/guides/logging.md)). **What to do:** a service that adds these fields itself can stop; they are on the line twice otherwise.
+
+### Added
+
+- `mux.AuthFields(ctx)` returns these fields, for a route that authenticates its requests itself (`gs.HandleWebSocket`).
 
 ## Refused calls are logged and counted (unreleased)
 

@@ -366,13 +366,13 @@ func TraceFields(ctx context.Context) map[string]any {
 	}
 }
 
-// injectAuthInfo injects identity fields (project_id/client_id/device_id/user_id/
-// organization_id) into the request-scoped logger once authentication has
-// succeeded. Request-derived fields are already added by injectRequestInfo.
-func injectAuthInfo(ctx context.Context, logger log.Logger) context.Context {
+// AuthFields returns the log fields that say who makes a call: project_id,
+// client_id, device_id, user_id and organization_id of the [AuthInfo] in ctx.
+// An empty one is left out, so nothing empty is ever logged.
+func AuthFields(ctx context.Context) map[string]any {
 	authInfo, ok := AuthInfoFromContext(ctx)
 	if !ok {
-		return ctx
+		return nil
 	}
 	logData := map[string]any{}
 	if id := authInfo.GetProjectID(); id != "" {
@@ -390,6 +390,14 @@ func injectAuthInfo(ctx context.Context, logger log.Logger) context.Context {
 	if id := authInfo.GetOrganizationID(); id != "" {
 		logData["organization_id"] = id
 	}
+	return logData
+}
+
+// injectAuthInfo adds AuthFields to the request-scoped logger and to the
+// incoming metadata once authentication has succeeded. Request-derived fields
+// are already added by injectRequestInfo.
+func injectAuthInfo(ctx context.Context, logger log.Logger) context.Context {
+	logData := AuthFields(ctx)
 	if len(logData) == 0 {
 		return ctx
 	}
