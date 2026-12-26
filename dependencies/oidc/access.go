@@ -16,6 +16,7 @@ import (
 const (
 	queryScope      = "scope"
 	queryOIDCLogout = "oidc_logout"
+	queryAudience   = "oidc_audience"
 )
 
 var (
@@ -51,27 +52,18 @@ type AccessPolicy struct {
 }
 
 // ParseAccessPolicy builds the access policy from the auth URI query. Provider
-// options (scope, oidc_logout) are skipped. A rule with no values is an error,
-// so that a typo like "groups=" fails at startup instead of silently opening or
-// closing access.
+// options (scope, oidc_logout, oidc_audience) are skipped. A rule with no
+// values is an error, so that a typo like "groups=" fails at startup instead of
+// silently opening or closing access.
 func ParseAccessPolicy(query url.Values) (AccessPolicy, error) {
 	var policy AccessPolicy
 
 	for _, key := range slices.Sorted(maps.Keys(query)) {
-		if key == queryScope || key == queryOIDCLogout {
+		if key == queryScope || key == queryOIDCLogout || key == queryAudience {
 			continue
 		}
 
-		var values []string
-
-		for _, raw := range query[key] {
-			for _, value := range splitValues(raw) {
-				if !slices.Contains(values, value) {
-					values = append(values, value)
-				}
-			}
-		}
-
+		values := queryValues(query[key])
 		if strings.TrimSpace(key) == "" || len(values) == 0 {
 			return AccessPolicy{}, fmt.Errorf("%w: %q", errEmptyAccessRule, key)
 		}
@@ -94,6 +86,21 @@ func (p AccessPolicy) Allow(raw map[string]any) error {
 	}
 
 	return nil
+}
+
+// queryValues are the different values of one parameter of the auth URI.
+func queryValues(raw []string) []string {
+	var values []string
+
+	for _, text := range raw {
+		for _, value := range splitValues(text) {
+			if !slices.Contains(values, value) {
+				values = append(values, value)
+			}
+		}
+	}
+
+	return values
 }
 
 func splitValues(raw string) []string {

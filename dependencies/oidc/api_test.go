@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"math/big"
 	"net/http"
@@ -14,6 +15,11 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/ti/common-go/grpcmux/mux"
 )
 
 func TestParseURI(t *testing.T) {
@@ -45,6 +51,7 @@ func TestParseURI(t *testing.T) {
 		"oidc://cid:@",                       // no issuer host
 		"oidc://account.nx.run",              // no client id
 		"oidc://cid:@account.nx.run?groups=", // empty access rule
+		"oidc://cid:@account.nx.run?oidc_audience=",
 		"oidc://cid:@account.nx.run?scope=%zz",
 	} {
 		_, err := ParseURI(bad)
@@ -164,6 +171,56 @@ func TestOpenFromURIAndAuthenticate(t *testing.T) {
 			t.Errorf("Authenticate(%q) = %v, want %v", header, err, want)
 		}
 	}
+}
+
+// The audiences of the URI replace the client id; they are no access rule.
+func TestAudiences(t *testing.T) {
+	const api = "https://api.example.com"
+
+	issuer := newFakeIssuer(t)
+
+	for _, tt := range []struct {
+		query    string
+		aud      any
+		clientID string // of an accepted token
+		refusal  string
+	}{
+		{"", []string{"other", "cid"}, "cid", ""},
+		{"", api, "", `invalid token: audience mismatch: expected "cid"`},
+		{"oidc_audience=cid%20" + api, "cid", "cid", ""},
+		{"oidc_audience=cid&oidc_audience=" + api, []string{"other", api}, api, ""},
+		{"oidc_audience=cid," + api, "other", "", `invalid token: audience mismatch: expected "cid" or "` + api + `"`},
+		{"oidc_audience=" + api, "cid", "", `invalid token: audience mismatch: expected "` + api + `"`},
+	} {
+		t.Run(fmt.Sprintf("%s for %v", tt.query, tt.aud), func(t *testing.T) {
+			p, err := Open(t.Context(), issuer.uri(tt.query), WithHTTPClient(issuer.Client()))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, err := p.AuthFunc()(incoming("Bearer " + issuer.token(t, map[string]any{"aud": tt.aud})))
+			if tt.refusal != "" {
+				if status.Code(err) != codes.Unauthenticated || status.Convert(err).Message() != tt.refusal {
+					t.Fatalf("got %v, want %q", err, tt.refusal)
+				}
+
+				return
+			}
+
+			if info, ok := mux.AuthInfoFromContext(ctx); err != nil || !ok || info.GetClientID() != tt.clientID {
+				t.Fatalf("got %+v, %v, want the client %q", info, err, tt.clientID)
+			}
+		})
+	}
+
+	t.Run("an empty one", func(t *testing.T) {
+		p := NewFromDiscovery(Config{Issuer: issuer.URL, ClientID: "cid", Audiences: []string{""}},
+			Discovery{Issuer: issuer.URL}, WithKeys(map[string]*rsa.PublicKey{issuer.kp.kid: issuer.kp.public}))
+
+		if _, err := p.ValidateToken(t.Context(), issuer.token(t, map[string]any{"aud": ""})); !errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("got %v, want ErrInvalidToken", err)
+		}
+	})
 }
 
 func TestOpenFailsClosed(t *testing.T) {

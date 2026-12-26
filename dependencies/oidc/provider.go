@@ -97,7 +97,8 @@ func (p *Provider) Init(ctx context.Context, u *url.URL) error {
 // Config returns the configuration the provider was built from.
 func (p *Provider) Config() Config { return p.cfg }
 
-// ClientID is the OAuth client id; access tokens must carry it in aud.
+// ClientID is the OAuth client id; tokens must carry it in aud, unless
+// Config.Audiences names others.
 func (p *Provider) ClientID() string { return p.cfg.ClientID }
 
 // Discovery returns the current discovery document: the one read at startup,
