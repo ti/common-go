@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Streams over WebSocket at shutdown](#streams-over-websocket-at-shutdown-unreleased) | unreleased | 2026-12-26 |
 | [Kafka: an authority of one's own, a client of one's own](#kafka-an-authority-of-ones-own-a-client-of-ones-own-unreleased) | unreleased | 2026-12-23 |
 | [A small request body has to arrive in time too](#a-small-request-body-has-to-arrive-in-time-too-unreleased) | unreleased | 2026-12-23 |
 | [An interceptor's error is the one that is sent](#an-interceptors-error-is-the-one-that-is-sent-unreleased) | unreleased | 2026-12-24 |
@@ -39,6 +40,16 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Streams over WebSocket at shutdown (unreleased)
+
+Rows F1 to F3 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#23-streams-over-websocket-at-shutdown).
+
+### Fixed
+
+- **With `WithDrainStreams` a stream over WebSocket ends with `UNAVAILABLE "server is draining"`, like a stream on every other protocol.** The connection was closed without a status, so a client could not tell a server that drains from one that broke. **What to do:** nothing.
+- **A shutdown waits for the streams over WebSocket.** `Close` returned while their handlers still ran, so their last messages were lost and the dependencies were closed under them. Now it waits until they have ended, at most until `GRACEFUL_TIMEOUT`, and then cuts them. **What to do:** with `WithConnectWebSocket` and without `WithDrainStreams`, turn that on (`drainStreams: true`) or let the handlers watch `grpcmux.Draining(ctx)`: a client that stays connected holds the shutdown now, as on the other protocols.
+- **A panic while a stream receives a message, for example in its `Validate` method, is recovered on the gRPC port with `WithDrainStreams` too.** It ended the process. **What to do:** nothing.
 
 ## Kafka: an authority of one's own, a client of one's own (unreleased)
 

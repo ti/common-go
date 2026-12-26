@@ -218,7 +218,7 @@ Shutdown (`gs.Close`, then every other closer registered with `graceful.AddClose
 1. health switches to NOT_SERVING (`/readyz` and gRPC health), so readiness probes take the pod out of rotation;
 2. wait `PRE_STOP` while load balancers notice; requests and streams are served as usual, also on connections that clients have kept. Over HTTP/1.1 an answer says `Connection: close` from now on, so a client sends its next request elsewhere; an HTTP/2 connection stays until step 4;
 3. **draining begins**: the `Draining` signal fires and, with `WithDrainStreams`, open streams are ended (below);
-4. HTTP `Shutdown` and gRPC `GracefulStop` run in parallel and wait for in-flight requests and streams;
+4. HTTP `Shutdown` and gRPC `GracefulStop` run in parallel and wait for in-flight requests and streams, also for the ones over WebSocket (`WithConnectWebSocket`; a handler of `HandleWebSocket` ends its connections itself, from `gs.Draining()`);
 5. the metrics and in-memory servers stop;
 6. dependency closers run (database pools, gRPC client connections, ...).
 
@@ -228,7 +228,7 @@ Shutdown (`gs.Close`, then every other closer registered with `graceful.AddClose
 
 Unary calls in flight simply finish in step 4. A long-lived stream (a watch, server-sent events, a chat) does not end by itself: without help it holds step 4 until `GRACEFUL_TIMEOUT` and is then cut in the middle, and the client sees a broken connection instead of an end of stream. There are two ways to end streams when draining begins. They combine.
 
-**`WithDrainStreams(grace)`** (or `drainStreams: true`, `drainStreamsGrace: 5s`) needs no handler changes. `grace` after draining begins (zero: at once) the context of every streaming call still open is canceled, with the cause `grpcmux.ErrServerDraining`, and a handler blocked in `Recv` is woken. A handler that returns because of it ends the call with `UNAVAILABLE "server is draining"`, delivered as a regular end of stream on every protocol: gRPC status trailers, the Connect end-of-stream envelope, the gRPC-Web trailer frame. Clients treat `UNAVAILABLE` as retryable and reconnect, to a pod that is still in rotation. It covers streams on the gRPC port, `gs.Conn()`, `RegisterConnectStreams` and connect-go handlers on `gs.ConnectServer()`. Unary calls are never canceled.
+**`WithDrainStreams(grace)`** (or `drainStreams: true`, `drainStreamsGrace: 5s`) needs no handler changes. `grace` after draining begins (zero: at once) the context of every streaming call still open is canceled, with the cause `grpcmux.ErrServerDraining`, and a handler blocked in `Recv` is woken. A handler that returns because of it ends the call with `UNAVAILABLE "server is draining"`, delivered as a regular end of stream on every protocol: gRPC status trailers, the Connect end-of-stream envelope, the gRPC-Web trailer frame. Clients treat `UNAVAILABLE` as retryable and reconnect, to a pod that is still in rotation. It covers streams on the gRPC port, `gs.Conn()`, `RegisterConnectStreams` and connect-go handlers on `gs.ConnectServer()`, also over WebSocket. The server waits until the handlers have returned: a last message that a handler sends when its context has ended arrives, and the status after it. Unary calls are never canceled.
 
 **`grpcmux.Draining(ctx)`** is the signal itself, for handlers that want to end their own way (a last message, status OK) and for everything that is not an RPC stream:
 

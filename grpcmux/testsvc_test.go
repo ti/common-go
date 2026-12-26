@@ -87,8 +87,11 @@ type validatedRequest struct {
 }
 
 func (r *validatedRequest) Validate() error {
-	if r.GetService() == "invalid" {
+	switch r.GetService() {
+	case "invalid":
 		return errors.New("service must not be \"invalid\"")
+	case "panic in Validate":
+		panic("boom")
 	}
 	return nil
 }
