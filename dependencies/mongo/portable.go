@@ -3,6 +3,7 @@ package mongo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -99,7 +100,8 @@ func keysetFilter(orderBy []string, after []any) bson.A {
 // index that already exists with the same definition, so replicas may call
 // it concurrently at startup. An index of the same name or keys with other
 // options is reported as an error (IndexOptionsConflict / IndexKeySpecsConflict):
-// that is drift between the code and the database, not a race.
+// that is drift between the code and the database, not a race. A collection
+// that is not there yet is created.
 //
 // Unlike the package function EnsureIndex, a unique index here is a plain
 // unique index (no partial filter), so the uniqueness also holds for records
@@ -127,11 +129,35 @@ func (m *Mongo) EnsureIndexes(ctx context.Context, table string, indexes ...data
 		}
 		models[i] = mongo.IndexModel{Keys: keys, Options: opts}
 	}
-	if _, err := m.Collection(table).Indexes().CreateMany(ctx, models); err != nil {
+	if err := createIndexes(ctx, m.Collection(table), models); err != nil {
 		return status.Errorf(codes.FailedPrecondition, "create indexes for %s: %s", table, err.Error())
 	}
 	return nil
 }
+
+// createIndexes creates indexes, and the collection when it is not there yet.
+// MongoDB makes it along with its first index. Some servers that are compatible
+// with MongoDB refuse the index instead, each with a code of its own; so when a
+// server refuses, the collection is created and the indexes are tried again.
+func createIndexes(ctx context.Context, collection *mongo.Collection, models []mongo.IndexModel) error {
+	_, err := collection.Indexes().CreateMany(ctx, models)
+	if _, refused := errors.AsType[mongo.ServerError](err); !refused || mongo.IsDuplicateKeyError(err) {
+		return err
+	}
+	created := collection.Database().CreateCollection(ctx, collection.Name())
+	if se, ok := errors.AsType[mongo.ServerError](created); ok && se.HasErrorCode(namespaceExists) {
+		created = nil
+	}
+	if created != nil {
+		return fmt.Errorf("%w; create the collection: %w", err, created)
+	}
+	_, err = collection.Indexes().CreateMany(ctx, models)
+	return err
+}
+
+// namespaceExists is the code of a server that is asked to create a collection
+// that is there: from the start, or because another replica was faster.
+const namespaceExists = 48
 
 // HealthCheck implements database.HealthChecker with a ping of the primary.
 func (m *Mongo) HealthCheck(ctx context.Context) error {

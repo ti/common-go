@@ -356,7 +356,7 @@ err := database.EnsureIndexes(ctx, db, "notes",
 )
 ```
 
-It is idempotent and safe from several replicas (`createIndexes` is a no-op for an identical index). An index with the same name or keys but other options is an error: that is drift, not a race. The mock keeps no indexes but enforces the unique ones, so duplicate inserts are `AlreadyExists` in tests as in production. `EnsureIndexes` also works on SQL (the table must exist; `CREATE INDEX IF NOT EXISTS` on PostgreSQL and SQLite, a tolerated duplicate on MySQL), but migrations are the better home for SQL indexes. `NewDBStore` in the example shows one startup path for all engines: migrate on SQL, ensure indexes elsewhere.
+It is idempotent and safe from several replicas (`createIndexes` is a no-op for an identical index). A collection that is not there yet is created: MongoDB does that along with the first index, and where a database that is compatible with it refuses the index instead, `EnsureIndexes` does. An index with the same name or keys but other options is an error: that is drift, not a race. The mock keeps no indexes but enforces the unique ones, so duplicate inserts are `AlreadyExists` in tests as in production. `EnsureIndexes` also works on SQL (the table must exist; `CREATE INDEX IF NOT EXISTS` on PostgreSQL and SQLite, a tolerated duplicate on MySQL), but migrations are the better home for SQL indexes. `NewDBStore` in the example shows one startup path for all engines: migrate on SQL, ensure indexes elsewhere.
 
 ## Transactions
 
