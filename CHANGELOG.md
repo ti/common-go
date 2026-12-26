@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Limits for streams](#limits-for-streams-unreleased) | unreleased | 2026-12-26 |
 | [Streams over WebSocket at shutdown](#streams-over-websocket-at-shutdown-unreleased) | unreleased | 2026-12-26 |
 | [Kafka: an authority of one's own, a client of one's own](#kafka-an-authority-of-ones-own-a-client-of-ones-own-unreleased) | unreleased | 2026-12-23 |
 | [A small request body has to arrive in time too](#a-small-request-body-has-to-arrive-in-time-too-unreleased) | unreleased | 2026-12-23 |
@@ -40,6 +41,18 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Limits for streams (unreleased)
+
+Rows H1 and H2 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#24-limits-for-streams).
+
+### Added
+
+- **`WithStreamLimits` (`apis.streamLimits`) bounds streaming calls, on every protocol.** `maxAge` ends a stream that has been open for so long: it was authenticated once, when it opened. `sendTimeout` ends one when a message has waited so long for a client that keeps the connection and does not read; until now such a client held the handler for as long as it liked. The stream ends with `ABORTED` and an `ErrorInfo` with the reason `STREAM_EXPIRED` or `STREAM_STALLED`, and the handler finds `ErrStreamExpired` or `ErrStreamStalled` as the cause of its context. Off by default. The guide is [docs/guides/rate-limiting.md](docs/guides/rate-limiting.md#limits-for-streams).
+
+### Fixed
+
+- **On the HTTP port a gRPC stream handler and an interceptor see the details of a Connect error**, not only its code and message, as on the gRPC port. **What to do:** nothing.
 
 ## Streams over WebSocket at shutdown (unreleased)
 

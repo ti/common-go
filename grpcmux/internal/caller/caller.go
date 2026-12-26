@@ -26,7 +26,7 @@ const StatusGone = 499
 type caller struct {
 	ctx      context.Context // ends when the caller goes; no other context of the call says so
 	deadline time.Time       // the one the caller has set, or zero
-	panicked atomic.Bool
+	settled  atomic.Bool     // the caller has nothing to do with how the call ends
 }
 
 type contextKey struct{}
@@ -90,8 +90,19 @@ func timeout(h http.Header) time.Duration {
 // whether or not somebody waits for the answer.
 func Panicked(ctx context.Context) {
 	if c := from(ctx); c != nil {
-		c.panicked.Store(true)
+		c.settled.Store(true)
 	}
+}
+
+// EndedByServer returns the error of a call that the server has ended with
+// end, whatever its handler has made of it (err): end, unless the handler has
+// succeeded or panicked. The server may have closed the connection for it, so
+// that no longer says that the caller has gone.
+func EndedByServer(ctx context.Context, end, err error) error {
+	if c := from(ctx); err == nil || c != nil && c.settled.Swap(true) {
+		return err
+	}
+	return end
 }
 
 // ended returns Canceled when the caller has gone, DeadlineExceeded when its
@@ -102,7 +113,7 @@ func Panicked(ctx context.Context) {
 // the deadline closes its connection.
 func (c *caller) ended() codes.Code {
 	switch {
-	case c == nil || c.panicked.Load():
+	case c == nil || c.settled.Load():
 		return codes.OK
 	case !c.deadline.IsZero() && !time.Now().Before(c.deadline):
 		return codes.DeadlineExceeded

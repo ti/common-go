@@ -158,6 +158,36 @@ func TestOutcome(t *testing.T) {
 	})
 }
 
+// The end that the server gives a call is its end, also when the caller goes
+// because of it. A success stays one, and so does a panic.
+func TestEndedByServer(t *testing.T) {
+	end := status.Error(codes.Aborted, "too old")
+	broken := status.Error(codes.Internal, "no answer")
+	for _, tt := range []struct {
+		name      string
+		err, want error
+		panicked  bool
+	}{
+		{name: "failed", err: broken, want: end},
+		{name: "succeeded"},
+		{name: "panicked", err: broken, want: broken, panicked: true},
+	} {
+		ctx, leave := context.WithCancel(t.Context())
+		ctx = NewContext(ctx)
+		if tt.panicked {
+			Panicked(ctx)
+		}
+		got := EndedByServer(ctx, end, tt.err)
+		leave()
+		if got = Outcome(ctx, got); !errors.Is(got, tt.want) {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
+	}
+	if got := EndedByServer(t.Context(), end, broken); !errors.Is(got, end) {
+		t.Errorf("without a caller: %v, want %v", got, end)
+	}
+}
+
 func TestHTTPStatus(t *testing.T) {
 	each(t, func(t *testing.T, ctx context.Context, end func(), code codes.Code, want int) {
 		end()

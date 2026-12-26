@@ -123,6 +123,11 @@ func buildInterceptors(o *options) interceptorChains {
 		// logging, which therefore record the RESOURCE_EXHAUSTED status.
 		grpcOnly(rateLimitInterceptors(o, limiter, ratelimit.PostAuth))
 	}
+	if limits := o.streamLimits(); limits != nil {
+		// gRPC only: a connect interceptor and serveStream do it on the HTTP
+		// port. Inside metrics and logging for the reason given below.
+		c.grpcStream = append(c.grpcStream, limitStreamInterceptor(limits))
+	}
 	if o.drain != nil {
 		// gRPC only: on the HTTP port the request context carries the signal
 		// (http.Server.BaseContext) and connect-go streams are drained by a

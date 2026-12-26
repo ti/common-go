@@ -3,29 +3,22 @@ package grpcmux
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
-	"net/http"
 	"sync"
-	"sync/atomic"
-	"time"
 
 	"connectrpc.com/connect/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
-
-	"github.com/ti/common-go/tools/stacktrace"
 )
+
+// drainingMessage is the status message a drained stream ends with.
+const drainingMessage = "server is draining"
 
 // ErrServerDraining is the cancellation cause (context.Cause) of a streaming
 // call's context that was canceled because the server is draining; see
 // [WithDrainStreams].
-var ErrServerDraining = errors.New("grpcmux: server is draining")
-
-// drainingMessage is the status message a drained stream ends with.
-const drainingMessage = "server is draining"
+var ErrServerDraining error = &serverEnd{status.New(codes.Unavailable, drainingMessage)}
 
 // drainer is the server's draining state: a signal handlers can watch, and
 // the registry of open streaming calls that are canceled when it fires.
@@ -148,16 +141,16 @@ func (s *Server) Draining() <-chan struct{} {
 // isCanceled reports whether err says "the context was canceled", in any of
 // the forms a handler returns it.
 func isCanceled(err error) bool {
-	if errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled {
-		return true
-	}
-	cerr, ok := errors.AsType[*connect.Error](err)
-	return ok && cerr.Code() == connect.CodeCanceled
+	return errors.Is(err, context.Canceled) || status.Code(connectToStatus(err)) == codes.Canceled
 }
 
-// drained reports whether ctx was canceled because the server drains.
-func drained(ctx context.Context) bool {
-	return errors.Is(context.Cause(ctx), ErrServerDraining)
+// drainOutcome returns the error of a stream whose handler returned err: the
+// status of the drain when the handler returned because of it.
+func drainOutcome(ctx context.Context, err error) error {
+	if err != nil && errors.Is(context.Cause(ctx), ErrServerDraining) && isCanceled(err) {
+		return endOf(ctx)
+	}
+	return err
 }
 
 func drainUnaryInterceptor(d *drainer) grpc.UnaryServerInterceptor {
@@ -180,11 +173,7 @@ func drainStreamInterceptor(d *drainer, all bool) grpc.StreamServerInterceptor {
 		ctx, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
 		defer d.register(func() { cancel(ErrServerDraining) }, always)()
-		err := handler(srv, &drainStream{ServerStream: ss, ctx: ctx})
-		if err != nil && drained(ctx) && isCanceled(err) {
-			return status.Error(codes.Unavailable, drainingMessage)
-		}
-		return err
+		return drainOutcome(ctx, handler(srv, &drainStream{ServerStream: ss, ctx: ctx}))
 	}
 }
 
@@ -207,52 +196,10 @@ type drainStream struct {
 func (s *drainStream) Context() context.Context { return s.ctx }
 
 func (s *drainStream) RecvMsg(m any) error {
-	if drained(s.ctx) {
-		return status.Error(codes.Unavailable, drainingMessage)
-	}
 	// gRPC offers no way to interrupt a blocked RecvMsg from the server
 	// side. When the drain wins, the handler returns, gRPC ends the stream,
 	// and that unblocks the read.
-	err := untilDrained(s.ctx, func() error { return s.ServerStream.RecvMsg(m) })
-	if errors.Is(err, ErrServerDraining) {
-		return status.Error(codes.Unavailable, drainingMessage)
-	}
-	return err
-}
-
-// untilDrained runs a read that cannot be interrupted in a goroutine of its
-// own, and returns ErrServerDraining as soon as the drain has canceled ctx: the
-// read then ends with the stream. A panic in the read (the Validate method of a
-// message) goes on where the handler waits, and is recovered there.
-func untilDrained(ctx context.Context, read func() error) error {
-	var (
-		err      error
-		panicked string
-	)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		defer func() {
-			if p := recover(); p != nil {
-				panicked = fmt.Sprintf("%v (at %s)", p, stacktrace.Callers(3))
-			}
-		}()
-		err = read()
-	}()
-	select {
-	case <-done:
-	case <-ctx.Done():
-		if drained(ctx) {
-			return ErrServerDraining
-		}
-		// The call itself ended (client gone, deadline): the read returns
-		// with the transport's own error.
-		<-done
-	}
-	if panicked != "" {
-		panic(panicked)
-	}
-	return err
+	return untilEnd(s.ctx, func() error { return s.ServerStream.RecvMsg(m) })
 }
 
 // drainConnectInterceptor is drainStreamInterceptor for the streaming
@@ -266,59 +213,14 @@ func drainConnectInterceptor(d *drainer) connect.ServerInterceptor {
 			}
 			ctx, cancel := context.WithCancelCause(ctx)
 			defer cancel(nil)
-			ds := &drainConnectStream{ServerStream: stream, ctx: ctx, webSocket: overWebSocket(ctx)}
-			rc, _ := ctx.Value(responseControllerKey{}).(*http.ResponseController)
+			conn := connectionOf(ctx)
+			defer conn.release()
+			ds := newEndableStream(ctx, stream, conn)
 			defer d.register(func() {
 				cancel(ErrServerDraining)
-				// A handler blocked reading the request body does not see
-				// the cancellation; expiring the read deadline wakes it.
-				if rc != nil && !ds.webSocket && ds.receiving.Load() {
-					_ = rc.SetReadDeadline(time.Now())
-				}
+				ds.wake()
 			}, false)()
-			err := next(ctx, spec, ds)
-			if err != nil && drained(ctx) && isCanceled(err) {
-				return connect.NewError(connect.CodeUnavailable, drainingMessage)
-			}
-			return err
+			return drainOutcome(ctx, next(ctx, spec, ds))
 		}
 	}
 }
-
-type drainConnectStream struct {
-	connect.ServerStream
-	ctx context.Context
-	// webSocket: connect-go reads the connection on its own there, and takes
-	// a read that fails for a client that has gone, to which it sends no
-	// status. So the read deadline is left alone, and Receive waits for the
-	// drain itself.
-	webSocket bool
-	receiving atomic.Bool
-}
-
-func (s *drainConnectStream) Receive(msg any) error {
-	// Order matters: the flag is set before the context is checked, and the
-	// drain cancels before it reads the flag, so one of the two always sees
-	// the other.
-	s.receiving.Store(true)
-	defer s.receiving.Store(false)
-	if drained(s.ctx) {
-		return connect.NewError(connect.CodeUnavailable, drainingMessage)
-	}
-	receive := func() error { return s.ServerStream.Receive(msg) }
-	var err error
-	if s.webSocket {
-		err = untilDrained(s.ctx, receive)
-	} else {
-		err = receive()
-	}
-	if err != nil && !errors.Is(err, io.EOF) && drained(s.ctx) {
-		return connect.NewError(connect.CodeUnavailable, drainingMessage)
-	}
-	return err
-}
-
-// responseControllerKey carries the http.ResponseController of an HTTP
-// request to the connect interceptors (WithDrainStreams) and to the readers of
-// counted bodies (InFlightBodies). It is set when one of the two is on.
-type responseControllerKey struct{}

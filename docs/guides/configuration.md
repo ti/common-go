@@ -74,6 +74,7 @@ The file form of the most common server options, applied with `grpcmux.WithConfi
 | `typedErrorDetails` | `false` (`true` with `rest`) | Add `"@type"` to the `details` of JSON error bodies ([rest.md](rest.md#errors)) |
 | `rateLimit` | | Rate-limit rules: `default`, `rules[]`, `trustedProxies`, `keyPrefix`, `disabled` ([rate-limiting.md](rate-limiting.md)) |
 | `timeouts` | | Server-side deadlines for unary calls: `default`, `rules[]` ([rate-limiting.md](rate-limiting.md#server-side-deadlines)) |
+| `streamLimits` | | Limits for streams: `maxAge`, `sendTimeout`, `rules[]` ([rate-limiting.md](rate-limiting.md#limits-for-streams)) |
 | `noAuthMethods` | | Auth exemptions, exact (`/pkg.Service/Method`) or per service (`/pkg.Service/*`) ([server.md](server.md#auth)) |
 | `reflection` | `false` | gRPC server reflection on both ports ([server.md](server.md#reflection)) |
 | `drainStreams`, `drainStreamsGrace` | `false`, `0s` | End open streams when the server drains, after the grace (a duration such as `5s`) ([server.md](server.md#long-lived-streams-and-the-drain)) |

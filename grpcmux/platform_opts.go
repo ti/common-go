@@ -7,16 +7,20 @@ import (
 	"github.com/ti/common-go/tools/ratelimit"
 )
 
-// platformOptions are the options of the REST, rate-limit, deadline and body
-// limit features (rest.go, ratelimit.go, timeout.go, bodylimit.go).
+// platformOptions are the options of the REST, rate-limit, deadline, stream
+// limit and body limit features (rest.go, ratelimit.go, timeout.go,
+// streamlimit.go, bodylimit.go).
 type platformOptions struct {
-	rest        bool
-	typedErrors bool
-	rateLimit   *ratelimit.Config
-	rateStore   ratelimit.Store
-	rateSubject func(ctx context.Context) string
-	timeouts    *TimeoutConfig
-	bodyLimits  *BodyLimitConfig
+	rest         bool
+	typedErrors  bool
+	rateLimit    *ratelimit.Config
+	rateStore    ratelimit.Store
+	rateSubject  func(ctx context.Context) string
+	timeouts     *TimeoutConfig
+	streamLimits *StreamLimitConfig
+	bodyLimits   *BodyLimitConfig
+
+	compiledStreamLimits *streamLimits // built on first use, see options.streamLimits
 
 	limiter      *ratelimit.Limiter // built on first use, see options.rateLimiter
 	limiterBuilt bool
@@ -38,6 +42,9 @@ func applyPlatformConfig(o *options, c *Config) {
 	}
 	if c.Timeouts != nil {
 		o.platform.timeouts = c.Timeouts
+	}
+	if c.StreamLimits != nil {
+		o.platform.streamLimits = c.StreamLimits
 	}
 	if c.BodyLimits != nil {
 		o.platform.bodyLimits = c.BodyLimits

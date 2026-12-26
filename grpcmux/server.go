@@ -472,11 +472,11 @@ func (s *Server) httpHandler() http.Handler {
 				}),
 			)
 		}
-		if s.opts.drainStreams || s.bodies.flight != nil {
+		if s.opts.drainStreams || s.opts.platform.streamLimits != nil || s.bodies.flight != nil {
 			// Outside every wrapper, so the controller reaches the connection:
-			// the drain uses it to wake a stream handler that is blocked
-			// reading the request (see drainConnectInterceptor), and a body
-			// that is counted has a time to arrive (see bodyCall.arrive).
+			// what ends a stream uses it to wake a handler that is blocked
+			// reading the request or writing the answer (see connection), and
+			// a body that is counted has a time to arrive (see bodyCall.arrive).
 			inner := handler
 			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				ctx := context.WithValue(r.Context(), responseControllerKey{}, http.NewResponseController(w))

@@ -147,7 +147,39 @@ apis:
 
 `timeouts` (or `grpcmux.WithTimeouts(grpcmux.TimeoutConfig{...})`) gives **unary** calls a deadline on the server, on every protocol, so a client that sends none (or a very long one) cannot keep a handler running forever. The earlier of the client's deadline (`grpc-timeout`, `Connect-Timeout-Ms`) and the configured one applies. `match` follows the same rules as for rate limits; `0` or `none` lifts the default for the matched methods.
 
-A call that runs into the deadline has its context canceled and fails with `DEADLINE_EXCEEDED` (HTTP 504), provided the handler honors its context, as database and RPC clients do. On the HTTP port that is an ERROR in the log; a deadline that the [caller](server.md#a-caller-that-has-gone) has set is a WARN. **Streaming calls are never bounded**: a deadline would cut a healthy stream. Bound those in the handler or with the client's deadline, and see [server.md](server.md#long-lived-streams-and-the-drain) for ending them at shutdown.
+A call that runs into the deadline has its context canceled and fails with `DEADLINE_EXCEEDED` (HTTP 504), provided the handler honors its context, as database and RPC clients do. On the HTTP port that is an ERROR in the log; a deadline that the [caller](server.md#a-caller-that-has-gone) has set is a WARN. **Streaming calls are never bounded** by it: a deadline would cut a healthy stream. They have the limits below.
+
+## Limits for streams
+
+```yaml
+apis:
+  streamLimits:
+    maxAge: 30m
+    sendTimeout: 30s
+    rules:
+      - {match: "/report.v1.ReportService/Export", sendTimeout: 2m}
+      - {match: "/agent.v1.AgentService/*", maxAge: none}
+```
+
+Without limits a stream lasts as long as its client likes. `streamLimits` (or `grpcmux.WithStreamLimits(grpcmux.StreamLimitConfig{...})`) bounds **streaming** calls on every protocol: gRPC, Connect (also over WebSocket), gRPC-Web and REST. `match` follows the same rules as for rate limits. A limit that a rule leaves out is the one for all methods; `0` or `none` lifts it.
+
+| | `maxAge` | `sendTimeout` |
+|---|---|---|
+| Ends a stream | that has been open for so long | when one message, or the end of the stream, has waited so long for its client |
+| Because | it is authenticated once, when it opens, and stays on the replica it came to | a client that keeps the connection and does not read holds the handler, and all that the handler holds. Keepalive pings do not find it: over HTTP/2 it answers them |
+| The client gets | `ABORTED` with a `google.rpc.ErrorInfo` (domain `streamlimit`, reason `STREAM_EXPIRED`), as a regular end of stream. It opens the stream again | On the HTTP port the stream is reset, over HTTP/1.1 and WebSocket with its connection. On the gRPC port `ABORTED` with the reason `STREAM_STALLED`, behind the messages it has not read |
+| `context.Cause` in the handler | `grpcmux.ErrStreamExpired` | `grpcmux.ErrStreamStalled` |
+
+Handlers need no change. The context of the stream is canceled, a handler that waits in `Recv` or `Send` gets the error above, and so does every later call of the two. What the handler returns then does not matter, but for nil: that ends an expired stream with `OK`. The metrics count the stream as `Aborted`.
+
+- Let a client go on where its last stream ended (a cursor, the ID of the last event) before you set `maxAge`: it will open the stream again every so often.
+- `sendTimeout` must be enough for the largest message on the slowest line: 4 MiB take 34 seconds at 1 Mbit/s. A client that reads slowly has that time for every message, however long the stream takes.
+- Without a `sendTimeout`, an expired stream on the HTTP port has 5 seconds for what is still to be sent.
+- The gRPC health `Watch` stream has no maximum age unless a rule names it.
+- On the gRPC port the handler is let go, but the end of the stream waits in the connection until the client reads on or leaves. Such a client holds a shutdown until `GRACEFUL_TIMEOUT`.
+- A generated gateway route is a client of the stream itself: its stream ends, but not what the route still writes. Use `WithREST` ([rest.md](rest.md)).
+
+[server.md](server.md#long-lived-streams-and-the-drain) is about how streams end at shutdown.
 
 ## The older limiter
 
