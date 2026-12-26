@@ -39,8 +39,9 @@ type discoveryState struct {
 // Provider validates tokens for one OIDC client and performs its OAuth
 // calls. Safe for concurrent use once constructed.
 type Provider struct {
-	cfg  Config
-	opts options
+	cfg        Config
+	opts       options
+	conditions []func(*Claims) error // see Require
 
 	discovery atomic.Pointer[discoveryState] // nil until loaded (lazy mode)
 	keys      atomic.Pointer[keySet]
@@ -92,6 +93,21 @@ func (p *Provider) Init(ctx context.Context, u *url.URL) error {
 	}
 
 	return p.open(ctx, cfg, nil)
+}
+
+// Require adds a condition on the claims to what [Provider.ValidateToken]
+// checks, for what the access rules of the URI cannot say. A token for which it
+// returns an error is not valid (ErrInvalidToken, 401), and the error is the
+// reason the caller reads. The condition runs after the checks of this package
+// and sees every claim (Claims.Raw).
+//
+// Add conditions at the start, before the provider is used: Require is not safe
+// for concurrent use. On a nil provider, which is how a service runs without
+// authentication, it does nothing.
+func (p *Provider) Require(condition func(*Claims) error) {
+	if p != nil {
+		p.conditions = append(p.conditions, condition)
+	}
 }
 
 // Config returns the configuration the provider was built from.

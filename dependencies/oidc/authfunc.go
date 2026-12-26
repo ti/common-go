@@ -38,12 +38,12 @@ func (p *Provider) AuthFunc() func(ctx context.Context) (context.Context, error)
 		claims, err := p.Authenticate(ctx, metadata.ExtractIncoming(ctx).Get("authorization"))
 
 		switch {
+		case errors.Is(err, ErrInvalidToken):
+			return ctx, status.Error(codes.Unauthenticated, "invalid token: "+err.Error())
 		case errors.Is(err, ErrAccessDenied):
 			log.Inject(ctx, map[string]any{"user_id": claims.Sub})
 
 			return ctx, status.Error(codes.PermissionDenied, err.Error())
-		case errors.Is(err, ErrInvalidToken):
-			return ctx, status.Error(codes.Unauthenticated, "invalid token: "+err.Error())
 		case err != nil:
 			return ctx, status.Error(codes.Unauthenticated, err.Error())
 		}

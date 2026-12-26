@@ -24,6 +24,10 @@
 // admin. No claim name is special; any claim (or dotted path into nested
 // objects, e.g. data.email) can be a rule. No rule admits every valid token.
 //
+// What a rule cannot say, such as a claim that must not be there, is a
+// condition in code: [Provider.Require]. [Unbound] is one against tokens that
+// are bound to a key, whose proof this package does not check.
+//
 // # Use
 //
 //	p, err := oidc.Open(ctx, os.Getenv("AUTH_URI"))
