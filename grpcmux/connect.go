@@ -5,7 +5,6 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -399,23 +398,8 @@ func reservedMetadataKey(k string) bool {
 		k == "content-type" || k == "content-length" || k == "content-encoding"
 }
 
-// connectError is the Connect protocol error body.
-// https://connectrpc.com/docs/protocol/#error-end-stream
-type connectError struct {
-	Code    string               `json:"code"`
-	Message string               `json:"message,omitempty"`
-	Details []connectErrorDetail `json:"details,omitempty"`
-}
-
-type connectErrorDetail struct {
-	Type  string `json:"type"`
-	Value string `json:"value"` // base64 (standard, unpadded) of the serialized message
-}
-
-// writeConnectError writes a Connect error. Error bodies are always JSON, also
-// for binary requests. Codes and HTTP statuses come from mux.CodeToError and
-// mux.CodeToHTTPStatus, so codes registered with mux.RegisterErrorCodes keep
-// their names and statuses.
+// writeConnectError answers a call with the Connect error of st and puts st on
+// the access log line.
 func writeConnectError(w http.ResponseWriter, r *http.Request, st *status.Status) {
 	if st.Code() == codes.Code(connectUnsupportedMediaType) {
 		w.Header().Set("Accept-Post", "application/json, application/proto")
@@ -423,20 +407,7 @@ func writeConnectError(w http.ResponseWriter, r *http.Request, st *status.Status
 		return
 	}
 	mux.LogStatus(r.Context(), st)
-	body := connectError{Code: mux.CodeToError(st.Code()), Message: st.Message()}
-	for _, d := range st.Proto().GetDetails() {
-		body.Details = append(body.Details, connectErrorDetail{
-			Type:  strings.TrimPrefix(d.GetTypeUrl(), anyPrefix),
-			Value: base64.RawStdEncoding.EncodeToString(d.GetValue()),
-		})
-	}
-	b, err := json.Marshal(body)
-	if err != nil {
-		b = []byte(`{"code":"internal","message":"failed to marshal error"}`)
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(mux.CodeToHTTPStatus(st.Code()))
-	_, _ = w.Write(b)
+	mux.WriteConnectError(w, st)
 }
 
 // ConnectHandlerFunc is a convenience type alias for the handler registration

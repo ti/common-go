@@ -119,7 +119,16 @@ gRPC status errors are mapped to HTTP for REST and Connect. REST error bodies lo
 
 (camelCase keys with `useCamelCase`). Connect uses the Connect error format ([connectrpc.md](connectrpc.md)).
 
-Requests the HTTP middleware rejects itself (an auth failure, a recovered panic) get that JSON body with the HTTP status, whatever the client speaks. A Connect stream, gRPC or gRPC-Web client can only map the HTTP status back to a code and loses the message. `WithProtocolErrors()` / `protocolErrors: true` answers those clients in their own protocol instead: HTTP 200 with the error in the Connect end-of-stream envelope or in the `grpc-status` trailers, exactly as a handler error is delivered. It applies to requests with `Content-Type: application/connect+*`, `application/grpc*` and `application/grpc-web*`; REST, Connect unary and plain HTTP requests keep the JSON body, so existing clients are not affected. Prefer standard codes with `google.rpc.ErrorInfo` details for machine-readable reasons. For legacy numeric codes, `mux.RegisterErrorCodes(pb.ErrorCode_name)` registers names for custom codes: codes 200-598 map to that HTTP status, codes starting with 2 (e.g. 2001) to 200, with 4 to 400, others to 500.
+Requests the HTTP middleware rejects itself (an auth failure, a recovered panic) get that JSON body with the HTTP status, whatever the client speaks. A Connect, gRPC or gRPC-Web client can only map the HTTP status back to a code: it loses the message and the details, and reads a 500 as `unknown`. `WithProtocolErrors()` / `protocolErrors: true` answers those clients in their own protocol instead, exactly as a handler error is delivered:
+
+| The request | Its answer |
+|---|---|
+| `Content-Type: application/connect+*` (a Connect stream) | HTTP 200, the error in the end-of-stream envelope |
+| `Content-Type: application/grpc*`, `application/grpc-web*` | HTTP 200, the error in the `grpc-status` trailers |
+| A POST with the header `Connect-Protocol-Version`, a GET with `connect=v1` in the query (a unary call of a Connect client; generated clients send them) | The HTTP status of the code, the Connect error body |
+| Any other: REST, plain HTTP, `curl` to a procedure | The JSON body and the HTTP status, as without the option |
+
+Prefer standard codes with `google.rpc.ErrorInfo` details for machine-readable reasons. For legacy numeric codes, `mux.RegisterErrorCodes(pb.ErrorCode_name)` registers names for custom codes: codes 200-598 map to that HTTP status, codes starting with 2 (e.g. 2001) to 200, with 4 to 400, others to 500.
 
 ## Options reference
 

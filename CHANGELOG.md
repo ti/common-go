@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Refused calls of Connect clients](#refused-calls-of-connect-clients-unreleased) | unreleased | 2026-12-26 |
 | [The log of the HTTP port says how a call ended](#the-log-of-the-http-port-says-how-a-call-ended-unreleased) | unreleased | 2026-12-26 |
 | [The log says who calls](#the-log-says-who-calls-unreleased) | unreleased | 2026-12-26 |
 | [Refused calls are logged and counted](#refused-calls-are-logged-and-counted-unreleased) | unreleased | 2026-12-26 |
@@ -48,6 +49,18 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Refused calls of Connect clients (unreleased)
+
+Row O8 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#32-refused-calls-of-connect-clients).
+
+### Changed
+
+- **With `protocolErrors` (`WithProtocolErrors()`) a refused unary call of a Connect client is answered with a Connect error**, `{"code","message","details"}`, and the HTTP status of before. The client reads the message and the details of an auth failure, and `internal` for a recovered panic; it had only the HTTP status to go by. The option was for Connect streams, gRPC and gRPC-Web ([guide](docs/guides/server.md#errors)). A client says that it speaks Connect with the header `Connect-Protocol-Version`, or with `connect=v1` in the query of a GET, as generated clients do. Every other request keeps the JSON body, and nothing changes without the option. **What to do:** where the option is on, code that sends this header itself and reads `error_description` from a 401 or 403 reads `message` instead, as from the errors of the handlers.
+
+### Added
+
+- `mux.WriteConnectError(w, st)` writes that error, for a middleware or a route of one's own.
 
 ## The log of the HTTP port says how a call ended (unreleased)
 

@@ -19,8 +19,8 @@ apis:
   # letting them hold the shutdown until GRACEFUL_TIMEOUT.
   drainStreams: true
   drainStreamsGrace: 2s
-  # Auth failures on Connect streams, gRPC and gRPC-Web calls are answered in
-  # that protocol instead of an HTTP 401 JSON body.
+  # Auth failures of Connect, gRPC and gRPC-Web clients are answered in their
+  # protocol instead of the JSON error body of REST.
   protocolErrors: true
   # REST routes from the google.api.http annotations (the example also sets
   # this in code with grpcmux.WithREST()).
