@@ -34,7 +34,7 @@ Field names are matched to map keys case-insensitively (`DB` ← `db`). Fields m
    - a generated gRPC constructor `pb.NewXxxClient(grpc.ClientConnInterface) pb.XxxClient`. The connection is created with [`grpcmux.NewClientConnWithURI`](grpc-client.md), so all its URI parameters apply.
 3. If neither applies, `Init` returns an error that says which `WithNewFns` constructor to add.
 
-Fields are **required** unless tagged `required:"false"`; a missing URI for a required field is an error. A field that is already non-nil is left alone, and a field of type `dependencies.Dependency` is skipped.
+Fields are **required** unless tagged `required:"false"`; a missing URI for a required field is an error, and with `config.Init` so is a source without the section. A field that is already non-nil is left alone, and a field of type `dependencies.Dependency` is skipped.
 
 Fields are initialized **concurrently** (with `async.Future`); the first error is returned.
 

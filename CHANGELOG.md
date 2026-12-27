@@ -9,6 +9,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | Section | Commits | Dates |
 |---|---|---|
 | [The log of the HTTP port: how long a call took, and no quotes](#the-log-of-the-http-port-how-long-a-call-took-and-no-quotes-unreleased) | unreleased | 2026-12-26 |
+| [Required dependencies are checked without their block too](#required-dependencies-are-checked-without-their-block-too-unreleased) | unreleased | 2026-12-26 |
 | [Refused calls of Connect clients](#refused-calls-of-connect-clients-unreleased) | unreleased | 2026-12-26 |
 | [The log of the HTTP port says how a call ended](#the-log-of-the-http-port-says-how-a-call-ended-unreleased) | unreleased | 2026-12-26 |
 | [The log says who calls](#the-log-says-who-calls-unreleased) | unreleased | 2026-12-26 |
@@ -53,12 +54,20 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 ## The log of the HTTP port: how long a call took, and no quotes (unreleased)
 
-Rows O9 and O10 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#33-the-log-of-the-http-port-how-long-a-call-took-and-no-quotes).
+Rows O9 and O10 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#34-the-log-of-the-http-port-how-long-a-call-took-and-no-quotes).
 
 ### Fixed
 
 - **A line of the HTTP access log has the `duration` of the call**, in milliseconds, as the lines of the gRPC port have. A stream has the time that it lived ([guide](docs/guides/logging.md)). **What to do:** code that adds this field itself, in a middleware for example, can go; it is there twice otherwise.
 - **The log does not quote a request that cannot be read.** What a parser says of it has the value in it, so a part of the request was in the log without `logBody`. `error` has `unreadable` there now, with the line and the column if the parser names them. What the caller is told is as before ([guide](docs/guides/logging.md#a-request-that-cannot-be-read)). **What to do:** a search in the log for the words of a parser finds nothing any more. Look for `unreadable`, or for `code` 3.
+
+## Required dependencies are checked without their block too (unreleased)
+
+Row Q5 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#33-required-dependencies-are-checked-without-their-block-too).
+
+### Fixed
+
+- **`config.Init` fails when a required dependency has no URI because the source has no block for the dependencies**, or an empty one. It returned no error and left the field nil, so the program found out with the first call that needed it. With any other key in the block it was an error already ([guide](docs/guides/dependencies.md#how-a-field-is-resolved)). **What to do:** tag what the program can do without as `required:"false"`, or add the block. Fields that are set before `Init` are kept, and groups without configuration are skipped, as before.
 
 ## Refused calls of Connect clients (unreleased)
 

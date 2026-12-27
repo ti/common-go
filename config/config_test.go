@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ti/common-go/dependencies"
+	"github.com/ti/common-go/dependencies/database"
+	"github.com/ti/common-go/dependencies/database/mock"
 	"github.com/ti/common-go/grpcmux"
 	"github.com/ti/common-go/log"
 )
@@ -225,5 +228,57 @@ func TestLogLevelOfNamedStringType(t *testing.T) {
 			t.Fatalf("level = %v after the reload, want ERROR", log.Level())
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A required dependency without a URI fails Init also when the source has no block
+// for the dependencies. The field used to stay nil, and the program found out with
+// the first call that needed it.
+func TestRequiredDependencyWithoutBlock(t *testing.T) {
+	type deps struct {
+		dependencies.Dependency
+		DB    database.Database
+		Cache database.Database `required:"false"`
+	}
+	type groups struct {
+		dependencies.Dependency
+		Storage struct{ DB database.Database }
+	}
+	set, err := mock.New(t.Context(), "mock://local/set")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var none, empty, other, preset struct{ Dependencies deps }
+	preset.Dependencies.DB = set
+	var optional struct {
+		Dependencies struct {
+			dependencies.Dependency
+			Cache database.Database `required:"false"`
+		}
+	}
+	var grouped struct{ Dependencies groups }
+	for _, tt := range []struct {
+		name, source string
+		cfg          any
+		want         string
+	}{
+		{"no block", "name: a\n", &none, "dependency DB is required"},
+		{"an empty block", "dependencies: {}\n", &empty, "dependency DB is required"},
+		{"a block without its key", "dependencies:\n  cache: mock://local/cache\n", &other, "dependency DB is required"},
+		{"set before Init", "name: a\n", &preset, ""},
+		{"nothing is required", "name: a\n", &optional, ""},
+		{"groups", "name: a\n", &grouped, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			writeConfig(t, path, tt.source)
+			err := Init(t.Context(), path, tt.cfg, dependencies.WithNewFns(database.New))
+			if (tt.want == "") != (err == nil) || err != nil && err.Error() != tt.want {
+				t.Errorf("Init: %v, want %q", err, tt.want)
+			}
+		})
+	}
+	if preset.Dependencies.DB != database.Database(set) || preset.Dependencies.Cache != nil {
+		t.Errorf("the dependencies set before Init are now %+v", preset.Dependencies)
 	}
 }
