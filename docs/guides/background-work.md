@@ -31,7 +31,7 @@ What `Go` does that a bare `go func()` does not:
 
 - **Detached context.** The function's context carries the *values* of the request context (the authenticated subject, for example) but not its cancellation or deadline. It is cancelled only when the process shuts down and the grace period is over; `context.Cause(ctx)` is then `background.ErrShuttingDown`.
 - **Panic recovery.** A panic is logged with its stack (`action: background.Task`, level error), counted in `background_panics_recovered_total{name}` and does not crash the process. `PANIC_RECOVERY=false` disables recovery, as it does for grpcmux.
-- **A name.** The static name labels the logs (`task`) and the metrics. `log.Extract(ctx)` inside the function returns a logger tagged with it. The request's logger is not reused: the request may still be writing to it.
+- **A name.** The static name labels the logs (`task`) and the metrics. `log.Extract(ctx)` inside the function returns a logger tagged with it. The request's logger is not reused: these lines are about the task.
 - **Tracing.** The function runs in a new root span (`background <name>`) with a *link* to the request's span, so the request's trace stays short and you can still navigate from one to the other.
 - **Shutdown.** The goroutine is tracked. At shutdown it gets the grace period to finish, then its context is cancelled, and the process waits for it to return.
 

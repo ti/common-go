@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"sync"
 	"sync/atomic"
 )
 
@@ -53,6 +54,10 @@ func SetOutput(w io.Writer) {
 type sLogger struct {
 	logger *slog.Logger
 	level  *slog.LevelVar
+
+	// mu guards fields. The logger of a call is in its context, so whatever the
+	// call has started may log with it while the call adds fields to its line.
+	mu     sync.Mutex
 	fields []any
 }
 
@@ -108,25 +113,19 @@ func (l *sLogger) Fatal(msgOrFormat string, args ...any) {
 
 // Action logger with just an action key.
 func (l *sLogger) Action(action string) StdLogger {
-	lenInternal := len(l.fields)
-	fields := make([]any, lenInternal+1)
-	copy(fields, l.fields)
-	fields[lenInternal] = slog.String(actionKey, action)
-	return &sLogger{
-		logger: l.logger.With(fields...),
-		level:  l.level,
-	}
+	return l.with(slog.String(actionKey, action))
 }
 
 // With add custom maps for logger
 func (l *sLogger) With(m map[string]any) StdLogger {
-	lenInternal := len(l.fields)
-	fields := make([]any, lenInternal+len(m))
-	copy(fields, l.fields)
-	withFields := tagsToFields(m)
-	for i, v := range withFields {
-		fields[lenInternal+i] = v
-	}
+	return l.with(tagsToFields(m)...)
+}
+
+// with returns a logger that has the fields injected so far, and then more.
+func (l *sLogger) with(more ...any) StdLogger {
+	l.mu.Lock()
+	fields := slices.Concat(l.fields, more)
+	l.mu.Unlock()
 	return &sLogger{
 		logger: l.logger.With(fields...),
 		level:  l.level,
@@ -174,5 +173,7 @@ func (l *sLogger) newWithTags(m map[string]any) Logger {
 // Inject inject data
 func (l *sLogger) Inject(m map[string]any) {
 	fields := tagsToFields(m)
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	l.fields = append(l.fields, fields...)
 }

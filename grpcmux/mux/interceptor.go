@@ -92,15 +92,15 @@ func defaultInterceptor(opts *options) func(http.Handler) http.Handler {
 				rpc   codes.Code // see LogStatus
 			)
 			defer func() {
-				logger.Inject(map[string]any{"duration": float64(time.Since(start).Microseconds()) / 1000})
+				took := float64(time.Since(start).Microseconds()) / 1000
 				if opts.recovery {
 					if rec := recover(); rec != nil {
-						err := opts.recoverRequest(logger, rec, logMethod)
+						err := opts.recoverRequest(logger, rec, logMethod, took)
 						opts.writeError(w, r, err)
 						return
 					}
 				}
-				logRequest(logger, end, rpc, logMethod)
+				logRequest(logger, end, rpc, logMethod, took)
 			}()
 			// reject answers a request the middleware itself refuses (in
 			// practice: authentication) and records what the access log shows.
@@ -418,12 +418,13 @@ func injectAuthInfo(ctx context.Context, logger log.Logger) context.Context {
 	return md.ToIncoming(ctx)
 }
 
-func (o *options) recoverRequest(l log.Logger, rec any, method string) error {
+func (o *options) recoverRequest(l log.Logger, rec any, method string, took float64) error {
 	stack := stacktrace.Callers(4)
 	l.With(map[string]any{
-		"stack": stack,
-		"code":  int(codes.Internal),
-		"error": rec,
+		"stack":    stack,
+		"code":     int(codes.Internal),
+		"error":    rec,
+		"duration": took,
 	}).Info(method)
 	if o.panicDetails {
 		return status.Errorf(codes.Internal, "panic %s", rec)
@@ -477,7 +478,9 @@ func LogStatus(ctx context.Context, st *status.Status) {
 	}
 }
 
-func logRequest(l log.Logger, end answer, rpc codes.Code, msg string) {
+// logRequest writes the access log line of a call that took so many milliseconds.
+// That is in no other line: what the call has started may log on with l.
+func logRequest(l log.Logger, end answer, rpc codes.Code, msg string, took float64) {
 	if end.status == 0 {
 		end.status = http.StatusOK
 	}
@@ -485,7 +488,8 @@ func logRequest(l log.Logger, end answer, rpc codes.Code, msg string) {
 		end.level = muxlogging.CodeToLevel(rpc)
 	}
 	logger := l.With(map[string]any{
-		"status": end.status,
+		"status":   end.status,
+		"duration": took,
 	})
 	switch end.level {
 	case logging.LevelInfo:
