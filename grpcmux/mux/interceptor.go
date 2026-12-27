@@ -12,6 +12,7 @@ import (
 	"uuid"
 
 	"github.com/ti/common-go/grpcmux/internal/caller"
+	"github.com/ti/common-go/grpcmux/internal/unreadable"
 	muxlogging "github.com/ti/common-go/grpcmux/logging"
 	"github.com/ti/common-go/tools/stacktrace"
 
@@ -86,10 +87,12 @@ func defaultInterceptor(opts *options) func(http.Handler) http.Handler {
 			r = caller.NewRequest(r)
 			logger := log.Default(false)
 			var (
-				end answer
-				rpc codes.Code // see LogStatus
+				start = time.Now()
+				end   answer
+				rpc   codes.Code // see LogStatus
 			)
 			defer func() {
+				logger.Inject(map[string]any{"duration": float64(time.Since(start).Microseconds()) / 1000})
 				if opts.recovery {
 					if rec := recover(); rec != nil {
 						err := opts.recoverRequest(logger, rec, logMethod)
@@ -110,6 +113,7 @@ func defaultInterceptor(opts *options) func(http.Handler) http.Handler {
 			}
 			var err error
 			ctx := context.WithValue(log.NewContextWithLogger(r.Context(), logger), rpcCodeKey{}, &rpc)
+			ctx = unreadable.NewContext(ctx)
 			queryHeaderAdapter(r, opts.queryAccessToken)
 			if opts.httpAuthFunc != nil {
 				ctx, err = opts.httpAuthFunc(ctx, r)
@@ -458,6 +462,8 @@ type rpcCodeKey struct{}
 // before it has written the end of the answer. The gateway, REST and Connect
 // handlers of this module do.
 //
+// What a parser quotes of a request that it cannot read is left out.
+//
 // The HTTP status of a stream says how its answer began, so a line with one that
 // is no error has the level of a gRPC call with that code.
 func LogStatus(ctx context.Context, st *status.Status) {
@@ -465,7 +471,7 @@ func LogStatus(ctx context.Context, st *status.Status) {
 	if st.Code() == codes.OK {
 		return
 	}
-	log.Inject(ctx, map[string]any{"code": int(st.Code()), "error": st.Message()})
+	log.Inject(ctx, map[string]any{"code": int(st.Code()), "error": unreadable.Message(ctx, st)})
 	if rpc, ok := ctx.Value(rpcCodeKey{}).(*codes.Code); ok {
 		*rpc = st.Code()
 	}

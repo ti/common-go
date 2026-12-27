@@ -32,6 +32,7 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 
 	"github.com/ti/common-go/grpcmux/internal/caller"
+	"github.com/ti/common-go/grpcmux/internal/unreadable"
 	"github.com/ti/common-go/grpcmux/mux"
 	"github.com/ti/common-go/log"
 )
@@ -211,7 +212,7 @@ func (h *connectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			err = connectUnmarshalOptions.Unmarshal(body, msg)
 		}
 		if err != nil {
-			return status.Error(codes.InvalidArgument, err.Error())
+			return invalidArgument(ctx, err)
 		}
 		return nil
 	}
@@ -543,7 +544,7 @@ func (c *protoJSONCodec) MarshalWrite(_ context.Context, dst io.Writer, msg any)
 	return err
 }
 
-func (c *protoJSONCodec) UnmarshalRead(_ context.Context, src io.Reader, msg any) error {
+func (c *protoJSONCodec) UnmarshalRead(ctx context.Context, src io.Reader, msg any) error {
 	m, ok := msg.(proto.Message)
 	if !ok {
 		return fmt.Errorf("json codec: %T is not a proto.Message", msg)
@@ -555,7 +556,10 @@ func (c *protoJSONCodec) UnmarshalRead(_ context.Context, src io.Reader, msg any
 	if len(b) == 0 {
 		return nil
 	}
-	return c.unmarshal.Unmarshal(b, m)
+	if err := c.unmarshal.Unmarshal(b, m); err != nil {
+		return unreadable.Note(ctx, err)
+	}
+	return nil
 }
 
 // statusErrorInterceptor converts gRPC status errors returned by connect-go

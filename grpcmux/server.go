@@ -294,7 +294,7 @@ func (s *Server) newAutoHTTPHandler(server any, fullMethod string, m grpc.Method
 				return st.Err()
 			}
 			if err := inbound.NewDecoder(bytes.NewReader(body)).Decode(v); err != nil && !errors.Is(err, io.EOF) {
-				return invalidArgument(err)
+				return invalidArgument(ctx, err)
 			}
 			return nil
 		}

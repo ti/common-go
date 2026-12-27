@@ -1,0 +1,161 @@
+package grpcmux
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connecthttp"
+	pbhealth "google.golang.org/grpc/health/grpc_health_v1"
+)
+
+// The log of both ports says how long a call took, in milliseconds, whatever
+// became of it. A stream took as long as it lived.
+func TestLogSaysHowLongACallTook(t *testing.T) {
+	const long = 30 * time.Millisecond
+	check := func(t *testing.T, s *Server, a away) {
+		t.Helper()
+		lines := captureLogs(t)
+		a.call(t, t.Context(), s)
+		line := findLog(t, lines, a.action)
+		if took, ok := line["duration"].(float64); !ok || took < 30 || took > 10_000 {
+			t.Errorf("logged with the duration %v, want 30 or a little more", line["duration"])
+		}
+	}
+
+	o := &outlasted{end: func(context.Context) error {
+		time.Sleep(long)
+		return nil
+	}}
+	s := outlastedServer(t, o, WithConnectWebSocket(WebSocketConfig{}))
+	for _, a := range slices.Concat(awayOnGRPC, awayOnRPC, awayOnRoutes, []away{connectStream, webSocketStream}) {
+		t.Run(a.name, func(t *testing.T) { check(t, s, a) })
+	}
+
+	s = newTestServer(t, WithNoAuthPrefixes("/plain/"), WithAuthFunc(func(ctx context.Context) (context.Context, error) {
+		time.Sleep(long)
+		return denyAll(ctx)
+	}))
+	s.Handle("/plain/panic", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		time.Sleep(long)
+		panic("boom")
+	}))
+	runTestServer(t, s)
+	for name, path := range map[string]string{"a panic": "/plain/panic", "a refused call": testCheckPath} {
+		t.Run(name, func(t *testing.T) { check(t, s, away{action: path, call: httpCall(http.MethodPost, path)}) })
+	}
+}
+
+// writes is a codec for JSON that writes this in the place of every message.
+type writes string
+
+func (writes) Name() string { return connect.CodecNameJSON }
+
+func (w writes) MarshalWrite(_ context.Context, dst io.Writer, _ any) error {
+	_, err := io.WriteString(dst, string(w))
+	return err
+}
+
+func (writes) UnmarshalRead(_ context.Context, src io.Reader, _ any) error {
+	_, err := io.Copy(io.Discard, src)
+	return err
+}
+
+// A parser quotes what it cannot read. The caller sees that. The log has where
+// in the request it is, and none of what somebody wrote there.
+func TestLogDoesNotQuoteTheRequest(t *testing.T) {
+	const (
+		theirs = "1234567890123" // a number, in a field for text; too large for an int32
+		body   = `{"service":` + theirs + `}`
+	)
+	s := outlastedServer(t, &outlasted{end: func(context.Context) error { return nil }}, WithConnectWebSocket(WebSocketConfig{}))
+	generated := newTestServer(t) // with a handler of connect-go
+	generated.ConnectServer().Register(connect.Method{
+		Spec: connect.Spec{Procedure: testCheckPath, StreamType: connect.StreamTypeUnary, Schema: methodDescriptor(testServiceName, "Check")},
+		Handler: func(_ context.Context, _ connect.Spec, stream connect.ServerStream) error {
+			if err := stream.Receive(&pbhealth.HealthCheckRequest{}); err != nil {
+				return err
+			}
+			return stream.Send(serving)
+		},
+	})
+	runTestServer(t, generated)
+
+	sends := func(s *Server, method, path, body string) func(*testing.T) string {
+		return func(t *testing.T) string {
+			t.Helper()
+			_, answer := restDo(t, s, method, path, body)
+			return answer
+		}
+	}
+	streams := func(path string, bidi bool, client *http.Client, opts ...connecthttp.Option) func(*testing.T) string {
+		protocol := connectProtocolOver("a stream", client, append(opts, connecthttp.WithCodecs(writes(body)))...)
+		return func(t *testing.T) string {
+			t.Helper()
+			_, err := protocol.open(t, s, t.Context(), path, bidi, &pbhealth.HealthCheckRequest{}).Recv()
+			return fmt.Sprint(err)
+		}
+	}
+	thing := func(method string) string { return "/" + restTestService + "/" + method }
+	for _, tt := range []struct {
+		name, action string
+		call         func(*testing.T) string
+		want         string
+	}{
+		{"Connect", testCheckPath, sends(s, http.MethodPost, testCheckPath, body), "unreadable (line 1:12)"},
+		{
+			"Connect GET", testCheckPath,
+			sends(s, http.MethodGet, testCheckPath+"?encoding=json&message="+url.QueryEscape(body), ""), "unreadable (line 1:12)",
+		},
+		{"connect-go", testCheckPath, sends(generated, http.MethodPost, testCheckPath, body), "unmarshal message: unreadable (line 1:12)"},
+		{"auto HTTP", thingActPath, sends(s, http.MethodPost, thingActPath, body), "unreadable (line 1:12)"},
+		{"generated", "/generated/act", sends(s, http.MethodPost, "/generated/act", body), "unreadable (line 1:12)"},
+		{"REST", thingActPath, sends(s, http.MethodPost, "/rt/v1/things/a:act", body), "unreadable (line 1:12)"},
+		{"REST, a body for one field", thing("Rename"), sends(s, http.MethodPost, "/rt/v1/things", theirs), "unreadable (line 1:12)"},
+		{
+			"REST, in the path", thing("Count"), sends(s, http.MethodGet, "/rt/v1/counts/"+theirs, ""),
+			"type mismatch, parameter: code, error: unreadable",
+		},
+		{"REST, in the query", thing("Count"), sends(s, http.MethodGet, "/rt/v1/counts?code="+theirs, ""), "unreadable"},
+		{"Connect stream", thingWatchPath, streams(thingWatchPath, false, h2cClient), "unmarshal message: unreadable (line 1:12)"},
+		{
+			"gRPC-Web stream", thingWatchPath, streams(thingWatchPath, false, h2cClient, connecthttp.WithGRPCWeb()),
+			"unmarshal message: unreadable (line 1:12)",
+		},
+		{
+			"gRPC stream", thingWatchPath, streams(thingWatchPath, false, h2cClient, connecthttp.WithGRPC()),
+			"unmarshal message: unreadable (line 1:12)",
+		},
+		{
+			"WebSocket", streamChatPath, streams(streamChatPath, true, http.DefaultClient, connecthttp.WithWebSocket()),
+			"protocol error: unmarshal message: unreadable (line 1:12)",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			lines := captureLogs(t)
+			if answer := tt.call(t); !strings.Contains(answer, theirs) {
+				t.Errorf("the caller is told %q, without what cannot be read", answer)
+			}
+			if got := findLog(t, lines, tt.action)["error"]; got != tt.want {
+				t.Errorf("logged with the error %q, want %q", got, tt.want)
+			}
+			if all := fmt.Sprint(lines()); strings.Contains(all, theirs) {
+				t.Errorf("the log has what the caller wrote: %s", all)
+			}
+		})
+	}
+
+	// What the service says of a request that it can read is its own.
+	lines := captureLogs(t)
+	sends(s, http.MethodPost, testCheckPath, `{"service":"invalid"}`)(t)
+	if said, _ := findLog(t, lines, testCheckPath)["error"].(string); !strings.Contains(said, `service must not be "invalid"`) {
+		t.Errorf("a request that is not valid is logged with the error %q", said)
+	}
+}

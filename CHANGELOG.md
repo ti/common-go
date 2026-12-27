@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [The log of the HTTP port: how long a call took, and no quotes](#the-log-of-the-http-port-how-long-a-call-took-and-no-quotes-unreleased) | unreleased | 2026-12-26 |
 | [Required dependencies are checked without their block too](#required-dependencies-are-checked-without-their-block-too-unreleased) | unreleased | 2026-12-26 |
 | [Refused calls of Connect clients](#refused-calls-of-connect-clients-unreleased) | unreleased | 2026-12-26 |
 | [The log of the HTTP port says how a call ended](#the-log-of-the-http-port-says-how-a-call-ended-unreleased) | unreleased | 2026-12-26 |
@@ -50,6 +51,15 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## The log of the HTTP port: how long a call took, and no quotes (unreleased)
+
+Rows O9 and O10 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#34-the-log-of-the-http-port-how-long-a-call-took-and-no-quotes).
+
+### Fixed
+
+- **A line of the HTTP access log has the `duration` of the call**, in milliseconds, as the lines of the gRPC port have. A stream has the time that it lived ([guide](docs/guides/logging.md)). **What to do:** code that adds this field itself, in a middleware for example, can go; it is there twice otherwise.
+- **The log does not quote a request that cannot be read.** What a parser says of it has the value in it, so a part of the request was in the log without `logBody`. `error` has `unreadable` there now, with the line and the column if the parser names them. What the caller is told is as before ([guide](docs/guides/logging.md#a-request-that-cannot-be-read)). **What to do:** a search in the log for the words of a parser finds nothing any more. Look for `unreadable`, or for `code` 3.
 
 ## Required dependencies are checked without their block too (unreleased)
 

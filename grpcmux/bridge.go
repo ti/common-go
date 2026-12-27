@@ -13,6 +13,8 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/ti/common-go/grpcmux/internal/unreadable"
 )
 
 // invokeUnary runs one unary method of a registered service for an HTTP
@@ -100,9 +102,10 @@ func (t *transportStream) metadata() (header, trailer metadata.MD) {
 	return t.header, t.trailer
 }
 
-func invalidArgument(err error) error {
+// invalidArgument is the error of a call whose request a parser cannot read.
+func invalidArgument(ctx context.Context, err error) error {
 	if _, ok := status.FromError(err); ok && status.Code(err) != codes.Unknown {
 		return err
 	}
-	return status.Error(codes.InvalidArgument, err.Error())
+	return status.Error(codes.InvalidArgument, unreadable.Note(ctx, err).Error())
 }
