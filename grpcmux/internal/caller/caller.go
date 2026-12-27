@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"connectrpc.com/connect/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -117,10 +118,17 @@ func (c *caller) ended() codes.Code {
 		return codes.OK
 	case !c.deadline.IsZero() && !time.Now().Before(c.deadline):
 		return codes.DeadlineExceeded
-	case c.ctx.Err() != nil:
+	case c.ctx.Err() != nil && !c.unreadable():
 		return codes.Canceled
 	}
 	return codes.OK
+}
+
+// unreadable reports whether the transport has ended the call because it could
+// not read a message of the caller, who still waits for the answer. connect-go
+// does that with a call over WebSocket: the cause is the error of the message.
+func (c *caller) unreadable() bool {
+	return connect.CodeOf(context.Cause(c.ctx)) == connect.CodeInvalidArgument
 }
 
 // Outcome returns the error a call ends with. When its caller no longer waits,

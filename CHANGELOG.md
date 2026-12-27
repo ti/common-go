@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [A message over WebSocket that cannot be read](#a-message-over-websocket-that-cannot-be-read-unreleased) | unreleased | 2026-12-27 |
 | [The logger of a call in several goroutines](#the-logger-of-a-call-in-several-goroutines-unreleased) | unreleased | 2026-12-27 |
 | [The log of the HTTP port: how long a call took, and no quotes](#the-log-of-the-http-port-how-long-a-call-took-and-no-quotes-unreleased) | unreleased | 2026-12-26 |
 | [Required dependencies are checked without their block too](#required-dependencies-are-checked-without-their-block-too-unreleased) | unreleased | 2026-12-26 |
@@ -52,6 +53,14 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## A message over WebSocket that cannot be read (unreleased)
+
+Row O12 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#36-a-message-over-websocket-that-cannot-be-read).
+
+### Fixed
+
+- **A call over WebSocket that ends because a message cannot be read has the code of that**, `InvalidArgument`, in the log and in the metrics, as on every other protocol. It had `Canceled`, as if the client had gone. What the client is told is as before.
 
 ## The logger of a call in several goroutines (unreleased)
 

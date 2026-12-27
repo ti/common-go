@@ -243,13 +243,13 @@ func handled(t *testing.T, service, method string) map[string]float64 {
 	return counts
 }
 
-func countedAsCanceled(t *testing.T, before, after map[string]float64) {
+func countedOnce(t *testing.T, as codes.Code, before, after map[string]float64) {
 	t.Helper()
 	for code := range before {
 		after[code] -= before[code]
 	}
 	maps.DeleteFunc(after, func(_ string, n float64) bool { return n == 0 })
-	if want := map[string]float64{"Canceled": 1}; !maps.Equal(after, want) {
+	if want := map[string]float64{as.String(): 1}; !maps.Equal(after, want) {
 		t.Errorf("counted as %v, want %v", after, want)
 	}
 }
@@ -288,7 +288,7 @@ func TestCallerHasGone(t *testing.T) {
 						t.Errorf("logged as %s, want %s", got, group.want)
 					}
 					if a.service != "" {
-						countedAsCanceled(t, before, handled(t, a.service, a.method))
+						countedOnce(t, codes.Canceled, before, handled(t, a.service, a.method))
 					}
 				})
 			}
@@ -308,9 +308,38 @@ func TestCallerHasGone(t *testing.T) {
 				if got := logged(giveUp(t, s, o, *a)); got != want {
 					t.Errorf("logged as %s, want %s", got, want)
 				}
-				countedAsCanceled(t, before, handled(t, a.service, a.method))
+				countedOnce(t, codes.Canceled, before, handled(t, a.service, a.method))
 			})
 		}
+	}
+}
+
+// Who sends a message that cannot be read has not gone. connect-go ends the
+// context of a call over WebSocket for it, and says so with the cause.
+func TestCallerSendsWhatCannotBeRead(t *testing.T) {
+	o := &outlasted{end: func(context.Context) error { return nil }}
+	s := outlastedServer(t, o, WithMetricsAddr(freeAddr(t)), WithConnectWebSocket(WebSocketConfig{}))
+	for _, tt := range []struct {
+		away
+		bidi bool
+		opts []connecthttp.Option
+		want string
+	}{
+		{connectStream, false, nil, "INFO status=200 code=3"},
+		{webSocketStream, true, []connecthttp.Option{connecthttp.WithWebSocket()}, "INFO status=101 code=3"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			protocol := connectProtocolOver(tt.name, http.DefaultClient, append(tt.opts, connecthttp.WithCodecs(writes("{")))...)
+			lines, before := captureLogs(t), handled(t, tt.service, tt.method)
+			_, err := protocol.open(t, s, t.Context(), tt.action, tt.bidi, &pbhealth.HealthCheckRequest{}).Recv()
+			if got := connect.CodeOf(err); got != connect.CodeInvalidArgument {
+				t.Errorf("answered with %v, want %v", got, connect.CodeInvalidArgument)
+			}
+			if got := logged(findLog(t, lines, tt.action)); got != tt.want {
+				t.Errorf("logged as %s, want %s", got, tt.want)
+			}
+			countedOnce(t, codes.InvalidArgument, before, handled(t, tt.service, tt.method))
+		})
 	}
 }
 
