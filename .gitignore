@@ -23,6 +23,9 @@ _root/
 # Frontend build output
 dist/
 
+# Worktrees of this repository
+/.worktrees/
+
 # Workspace baseline: local secrets, caches and patch leftovers
 .env
 .env.local
