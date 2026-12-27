@@ -25,6 +25,10 @@ import (
 // pointer to one). In a block a zero value of the source counts like any
 // other; at the top level it counts as not there.
 //
+// Dependencies. A field whose struct embeds dependencies.Dependency is
+// initialized from its block with dependencies.Init. A required dependency
+// without a URI is an error, also when the source does not have the block.
+//
 // Concurrency. The configuration source is watched, and a change is applied
 // to *configPtr while the process runs. The watcher never touches the struct
 // before Init has returned, and it never reads or writes the dependency
@@ -296,10 +300,13 @@ func initDepsFiled(ctx context.Context, configPtr any, configURI string, fieldNa
 		}
 	} else {
 		depsData := filedData.(map[string]string)
-		if len(depsData) > 0 {
-			err = dependencies.Init(ctx, depPtr, depsData, opts...)
-			hasDep = true
+		if len(depsData) == 0 {
+			// There is nothing to create, but a required field may be missing.
+			// One that the caller has set before Init is not.
+			return dependencies.Init(ctx, fieldDep.Addr().Interface(), nil, opts...)
 		}
+		err = dependencies.Init(ctx, depPtr, depsData, opts...)
+		hasDep = true
 	}
 	if err != nil {
 		return
