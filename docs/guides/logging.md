@@ -55,6 +55,8 @@ Levels: `log.SetLevel(name)` never panics. An empty name changes nothing; an unk
 
 Inside a request, prefer `log.Inject` for facts about the request (they appear once, on the access log line) and `log.Extract(ctx)` for separate events.
 
+Goroutines that a request has started may use both, beside the request and after it. Their lines have what was injected until then; `status` and `duration` are on the access log line only. For work that outlives its request see [background-work.md](background-work.md).
+
 ## Other languages
 
 Services in other languages should log the same shape so dashboards work across a system. A Python example using `python-json-logger` is in [examples/logging/python/json_logging.py](../../examples/logging/python/json_logging.py).

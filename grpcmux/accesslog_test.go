@@ -14,6 +14,8 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	pbhealth "google.golang.org/grpc/health/grpc_health_v1"
+
+	"github.com/ti/common-go/log"
 )
 
 // The log of both ports says how long a call took, in milliseconds, whatever
@@ -50,6 +52,47 @@ func TestLogSaysHowLongACallTook(t *testing.T) {
 	runTestServer(t, s)
 	for name, path := range map[string]string{"a panic": "/plain/panic", "a refused call": testCheckPath} {
 		t.Run(name, func(t *testing.T) { check(t, s, away{action: path, call: httpCall(http.MethodPost, path)}) })
+	}
+}
+
+// What a call has started may log on with the logger of the call, while the call
+// ends and after that. Its lines say whose they are, and nothing of how the call
+// ended: that is on the line of the call.
+func TestLogOfWhatACallHasStarted(t *testing.T) {
+	const path = "/plain/start"
+	lines := captureLogs(t)
+	ended := make(chan struct{})
+	s := newTestServer(t, WithNoAuthPrefixes("/plain/"))
+	s.Handle(path, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		logger := log.Extract(r.Context())
+		go func() {
+			for {
+				select {
+				case <-ended:
+					logger.Action("After").Info("done")
+					return
+				default:
+					logger.Action("Beside").Info("at it")
+				}
+			}
+		}()
+	}))
+	runTestServer(t, s)
+	httpCall(http.MethodPost, path)(t, t.Context(), s)
+	call := findLog(t, lines, path)
+	close(ended)
+
+	if call["request_id"] == nil || call["duration"] == nil {
+		t.Errorf("the line of the call has the request_id %v and the duration %v", call["request_id"], call["duration"])
+	}
+	for _, action := range []string{"Beside", "After"} {
+		line := findLog(t, lines, action)
+		if line["request_id"] != call["request_id"] {
+			t.Errorf("%s: request_id %v, want %v", action, line["request_id"], call["request_id"])
+		}
+		if line["duration"] != nil || line["status"] != nil {
+			t.Errorf("%s: duration %v, status %v, want neither", action, line["duration"], line["status"])
+		}
 	}
 }
 
