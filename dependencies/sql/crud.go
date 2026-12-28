@@ -656,10 +656,13 @@ func (s *SQL) failure(ctx context.Context, err error) error {
 }
 
 // isDisconnected reports whether err is about the connection. The drivers say
-// ErrBadConn also for what a server has said last: that it shuts down.
+// ErrBadConn also for what a server has said last: that it shuts down. io.EOF is a
+// connection that was taken and ended before the server said a word, as by a proxy
+// that has no server behind it.
 func isDisconnected(err error) bool {
 	_, isNet := errors.AsType[net.Error](err)
-	return isNet || errors.Is(err, driver.ErrBadConn) || errors.Is(err, gomysql.ErrInvalidConn) || errors.Is(err, io.ErrUnexpectedEOF)
+	return isNet || errors.Is(err, driver.ErrBadConn) || errors.Is(err, gomysql.ErrInvalidConn) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 func convertSQLError(scheme string, err error) error {
