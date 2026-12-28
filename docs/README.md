@@ -14,6 +14,7 @@
 | [Request bodies](guides/request-bodies.md) | `maxRequestBodyBytes`, `bodyLimits`: limits per method, for methods without authentication, and for the bodies of all calls together |
 | [JSON format](guides/json-format.md) | snake_case vs camelCase, what the setting covers |
 | [Databases](guides/database.md) | `database.Database`, drivers, connection strings, paging |
+| [Kafka](guides/kafka.md) | `dependencies/broker`: messages in order, none lost, dead letters, topics, when Kafka is away |
 | [HTTP client](guides/http-client.md) | `dependencies/http`: requests, retries, pooling, proxies |
 | [OIDC authentication](guides/oidc.md) | `dependencies/oidc`: auth URI, token validation, claim access rules, grpcmux auth function, OAuth calls |
 | [gRPC client](guides/grpc-client.md) | `grpcmux.NewClient`, targets, TLS, URI parameters |

@@ -104,6 +104,54 @@ func TestConfig(t *testing.T) {
 	}
 }
 
+func TestConfigDemands(t *testing.T) {
+	// A URL that asks for nothing has what the client library has.
+	_, config, err := Config(parse(t, "kafka://b1:9092"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	usual := sarama.NewConfig()
+	if config.Producer.RequiredAcks != sarama.WaitForLocal || config.Producer.Idempotent || config.Net.ReadTimeout != usual.Net.ReadTimeout ||
+		config.Net.MaxOpenRequests != usual.Net.MaxOpenRequests || config.Producer.MaxMessageBytes != usual.Producer.MaxMessageBytes {
+		t.Errorf("without parameters: %+v", config.Producer)
+	}
+
+	for query, acks := range map[string]sarama.RequiredAcks{
+		"acks=all": sarama.WaitForAll, "acks=1": sarama.WaitForLocal, "acks=0": sarama.NoResponse,
+		"idempotent=true": sarama.WaitForAll, "idempotent=true&acks=all": sarama.WaitForAll, "idempotent=false&acks=1": sarama.WaitForLocal,
+	} {
+		_, config, err := Config(parse(t, "kafka://b1:9092?"+query))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := config.Validate(); err != nil {
+			t.Errorf("%s: %v", query, err)
+		}
+		if config.Producer.RequiredAcks != acks || config.Producer.Idempotent != strings.Contains(query, "idempotent=true") {
+			t.Errorf("%s: acks %d, idempotent %v", query, config.Producer.RequiredAcks, config.Producer.Idempotent)
+		}
+	}
+
+	_, config, err = Config(parse(t, "kafka://b1:9092?maxMessageBytes=3145728&timeout=5s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Validate(); err != nil {
+		t.Error(err)
+	}
+	if config.Producer.MaxMessageBytes != 3<<20 || config.Consumer.Fetch.Default != 3<<20 {
+		t.Errorf("the largest message: %d, fetched at once: %d", config.Producer.MaxMessageBytes, config.Consumer.Fetch.Default)
+	}
+	for name, d := range map[string]time.Duration{
+		"dial": config.Net.DialTimeout, "read": config.Net.ReadTimeout, "write": config.Net.WriteTimeout,
+		"publish": config.Producer.Timeout, "admin": config.Admin.Timeout,
+	} {
+		if d != 5*time.Second {
+			t.Errorf("%s: %s", name, d)
+		}
+	}
+}
+
 func TestConfigErrors(t *testing.T) {
 	file, _ := authority(t)
 	empty := filepath.Join(t.TempDir(), "empty.crt")
@@ -112,10 +160,17 @@ func TestConfigErrors(t *testing.T) {
 	}
 
 	for want, query := range map[string]string{
-		`version "three"`:            "v=three",
-		"ca needs tls=true":          "ca=" + url.QueryEscape(file),
-		"no such file":               "tls=true&ca=/does/not/exist.crt",
-		"no certificate in " + empty: "tls=true&ca=" + url.QueryEscape(empty),
+		`version "three"`:             "v=three",
+		"ca needs tls=true":           "ca=" + url.QueryEscape(file),
+		"no such file":                "tls=true&ca=/does/not/exist.crt",
+		"no certificate in " + empty:  "tls=true&ca=" + url.QueryEscape(empty),
+		`acks "2"`:                    "acks=2",
+		"idempotent needs acks=all":   "idempotent=true&acks=1",
+		`maxMessageBytes "3MB"`:       "maxMessageBytes=3MB",
+		`maxMessageBytes "-1"`:        "maxMessageBytes=-1",
+		`maxMessageBytes "104857600"`: "maxMessageBytes=104857600",
+		`timeout "5"`:                 "timeout=5",
+		`timeout "0s"`:                "timeout=0s",
 	} {
 		_, _, err := Config(parse(t, "kafka://app:secret-1@b1:9092?"+query))
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -153,8 +208,11 @@ func TestBrokerTrustsItsAuthority(t *testing.T) {
 	if err := k.Init(t.Context(), parse(t, address+"&ca="+url.QueryEscape(file))); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := k.getSaramaClusterClient(); err != nil {
+	r := newReader(t.Context(), k.opts.addr, []string{"events"}, "readers", k.readerConfig(), 0)
+	if member, err := r.join(); err != nil {
 		t.Errorf("the client of a subscription: %v", err)
+	} else if err := member.Close(); err != nil {
+		t.Error(err)
 	}
 
 	one, other := k.clientConfig(), k.clientConfig()

@@ -352,7 +352,7 @@ The queue is not a workflow engine and not a distributed queue. A job runs in th
 |---|---|
 | The job must not be lost when the pod dies, and cannot simply be run again from the start; multi-step processes with waits, signals, compensation; human-in-the-loop | A durable workflow engine (Temporal) |
 | The job runs longer than a rollout can wait (`terminationGracePeriodSeconds`), or needs resources the API server does not have (GPU, a lot of memory or CPU) | A Kubernetes Job (or a dedicated worker Deployment) started by the API server |
-| Many replicas must share one backlog; producers and consumers scale separately; strict ordering; high volume (more than a few jobs per second, sustained) | A broker (`dependencies/broker`, Kafka) or a database-backed queue |
+| Many replicas must share one backlog; producers and consumers scale separately; strict ordering; high volume (more than a few jobs per second, sustained) | A broker (`dependencies/broker`, [Kafka](kafka.md)) or a database-backed queue |
 | Work must happen exactly once | None of the above alone: make the work idempotent |
 | A schedule that must fire even if no replica is up at that moment, or cron expressions | A Kubernetes CronJob |
 

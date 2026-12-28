@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Kafka: in order, and none lost](#kafka-in-order-and-none-lost-unreleased) | unreleased | 2026-12-28 |
 | [Locks, upserts and conditions on lists](#locks-upserts-and-conditions-on-lists-unreleased) | unreleased | 2026-12-27 |
 | [A message over WebSocket that cannot be read](#a-message-over-websocket-that-cannot-be-read-unreleased) | unreleased | 2026-12-27 |
 | [The logger of a call in several goroutines](#the-logger-of-a-call-in-several-goroutines-unreleased) | unreleased | 2026-12-27 |
@@ -54,6 +55,27 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Kafka: in order, and none lost (unreleased)
+
+Rows K3 to K9 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#38-kafka-in-order-and-none-lost), with what to do for each. The guide is [docs/guides/kafka.md](docs/guides/kafka.md).
+
+### Added
+
+- **`Broker.Consume`** gives the messages of a topic to a handler and loses none. When the handler fails, it gets the same message again after a pause that grows, and what comes after it in the partition waits. `MaxAttempts` or `broker.Permanent(err)` give a message up; it goes where `DeadLetter` says, and only then the next one comes. An error marked with `broker.Unavailable` does not count, so an outage of a database does not give up one message after the other. A new group can begin at the oldest message (`FromOldest`). When its context ends the handler finishes, what it has done is committed, and the partitions go to other readers at once. While Kafka is away it waits, and an outage is no error. `Subscribe` passes over a message whose handler fails, and still does.
+- **`Broker.DeadLetters(topic)`** publishes a message that was given up, with the reason and the place it had in its headers.
+- **`Message.Key`** keeps messages together: those with the same key are in one partition and in order. Each message had a random one, and one without a key still has. **`Message.Topic`, `Partition`, `Offset`, `Time` and `Attempt`** say of a message that was received where it is, when it was published and how often it was tried.
+- **`acks`, `idempotent`, `maxMessageBytes`, `timeout` and `lazy` in a Kafka URL**: who has a message before it counts as published, no message twice because an answer was lost, the largest message, how long an answer may take, and a service that starts while Kafka is away. `kafka.Config` reads them too, but for `lazy`.
+- **`kafka.EnsureTopics`** makes topics with their partitions, replicas, retention and largest message, and changes the settings that differ. The retention is that of the messages: Kafka by itself keeps them for a week longer where little is published.
+
+### Fixed
+
+- **`Subscribe` ends with its context, and with `Close`.** Its goroutine went on for ever, without a pause and with an error in the log each time: as fast as the brokers answer after the first, more than 100,000 lines a second after the second. The reader leaves its group now, so its partitions do not wait until the brokers miss it. **What to do:** nothing.
+- **`Close` waits for the handlers that are at work, and commits what they have done**, for 20 seconds at most and no longer than its context. What was handled in the last second came again after a restart, and a new group lost its place. **What to do:** nothing, unless a handler never returns.
+- **A reader that finds no broker pauses before the next attempt**, up to about 8 seconds. **What to do:** nothing.
+- **`Publish` ends with its context**, which it ignored. **What to do:** where a message has to go out although the caller has gone, pass `context.WithoutCancel(ctx)`. `mqlru` does.
+- **`Publish` after `Close` is `Unavailable`.** It could end the process. **What to do:** nothing.
+- **The log has the error of a handler of `Subscribe`**, with the topic, partition and offset. It said `<nil>`. **What to do:** look at what your handlers say in their errors.
 
 ## Locks, upserts and conditions on lists (unreleased)
 
