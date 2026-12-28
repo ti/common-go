@@ -18,5 +18,5 @@ func TestConformance(t *testing.T) {
 		}
 		return db
 	}
-	dbtest.Run(t, open(t), dbtest.Options{Open: open})
+	dbtest.Run(t, open(t), dbtest.Options{Open: open, NoLocks: true})
 }

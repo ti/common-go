@@ -6,13 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
-
-	"github.com/ti/common-go/dependencies/database"
 )
 
 // SQLite dialect. The driver is not linked by this package: a program that
@@ -135,42 +132,4 @@ func sqliteDefault(query url.Values, name, value string, shorthands ...string) {
 		}
 	}
 	query.Add("_pragma", name+"("+value+")")
-}
-
-// sqliteJSONCond is a condition on a key inside a JSON column:
-//
-//	name.sub.path   the value at the path
-//	name[*].sub     any element of the array has the value at sub
-//	name[*].        any element of the array is the value
-//
-// An array index (name[2].sub) means any element, as on MySQL.
-func sqliteJSONCond(c database.CE) (string, []any) {
-	column, sub, _ := strings.Cut(c.Key, ".")
-	op, args := conditionMap[c.C]+" ?", []any{c.Value}
-	if c.C == database.In || c.C == database.Nin {
-		// buildWhere has checked that the value is a non-empty slice.
-		v := reflect.ValueOf(c.Value)
-		args = make([]any, v.Len())
-		for i := range args {
-			args[i] = v.Index(i).Interface()
-		}
-		op = conditionMap[c.C] + " (" + strings.TrimSuffix(strings.Repeat("?,", len(args)), ",") + ")"
-	}
-	if before, _, ok := strings.Cut(column, "["); ok {
-		elem := "value"
-		if sub != "" {
-			elem = fmt.Sprintf("json_extract(value, '$.%s')", sub)
-		}
-		return fmt.Sprintf("EXISTS (SELECT 1 FROM json_each(`%s`) WHERE %s %s)", before, elem, op), args
-	}
-	return fmt.Sprintf("json_extract(`%s`, '$.%s') %s", column, sub, op), args
-}
-
-// sqliteArrayRemove is the value of SET column = ... for the update key
-// "-column[*].sub": the JSON array without the objects whose sub equals the
-// bound parameter (compared as text).
-func sqliteArrayRemove(column, sub string) string {
-	return fmt.Sprintf("(SELECT json_group_array(json(CASE WHEN type IN ('object', 'array') THEN value ELSE json_quote(value) END))"+
-		" FROM json_each(`%s`) WHERE CASE WHEN type = 'object' THEN CAST(json_extract(value, '$.%s') AS TEXT) END IS NOT ?)",
-		column, sub)
 }

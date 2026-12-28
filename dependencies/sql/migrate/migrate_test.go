@@ -448,6 +448,32 @@ func runUp(t *testing.T, db *sql.DB, dialect string) {
 	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+books).Scan(&n); err != nil || n != 2 {
 		t.Fatalf("bookkeeping rows after a failed migration = %d, %v", n, err)
 	}
+	// A release that is older than the tables starts only where that is allowed, and then changes nothing.
+	older := fstest.MapFS{"0001_a.sql": fsys["0001_a.sql"]}
+	if err := migrate.Up(ctx, db, dialect, older, migrate.WithTable(books)); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("a release that is older than the tables: got %v", err)
+	}
+	var said []string
+	log := migrate.WithLogf(func(format string, args ...any) { said = append(said, fmt.Sprintf(format, args...)) })
+	if err := migrate.Up(ctx, db, dialect, older, migrate.WithTable(books), migrate.WithNewer(), log); err != nil {
+		t.Fatalf("a release that is older than the tables, and may be: %v", err)
+	}
+	if len(said) != 1 || !strings.Contains(said[0], "version 2 in "+books+" is of a newer release") {
+		t.Fatalf("it says %q", said)
+	}
+	// History stays immutable for it as well, and nothing is applied behind what a newer release did.
+	if err := migrate.Up(ctx, db, dialect, removed, migrate.WithTable(books), migrate.WithNewer()); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("removed migration where newer ones are allowed: got %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE "+books+" SET version = 5 WHERE version = 2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate.Up(ctx, db, dialect, fsys, migrate.WithTable(books), migrate.WithNewer()); err == nil || !strings.Contains(err.Error(), "older than the applied version 5") {
+		t.Fatalf("a migration behind a newer one: got %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE "+books+" SET version = 2 WHERE version = 5"); err != nil {
+		t.Fatal(err)
+	}
 	// The lock was released on every path: another run does not block.
 	if err := migrate.Up(ctx, db, dialect, fsys, migrate.WithTable(books)); err != nil {
 		t.Fatalf("Up after failures: %v", err)

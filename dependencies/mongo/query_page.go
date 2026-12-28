@@ -27,6 +27,9 @@ func PageQuery[T any](ctx context.Context, s *Mongo, table string,
 	var limit int64
 	var filter bson.D
 	out.Total, limit, filter, err = parseQuery(ctx, col, s.project, in.Filters, int64(in.Limit), in.NoCount)
+	if err != nil {
+		return nil, err
+	}
 	if !in.NoCount && out.Total == 0 {
 		return
 	}
@@ -67,19 +70,18 @@ func PageQuery[T any](ctx context.Context, s *Mongo, table string,
 		})
 	}
 	if distinct != "" {
-		return parseDistinct[T](ctx, col, distinct)
+		return parseDistinct[T](ctx, col, distinct, filter)
 	}
 	if limit > 0 {
 		opts.SetLimit(limit)
 	}
 	cur, errFind := col.Find(ctx, filter, opts)
 	if errFind != nil {
-		if IsNotFoundError(errFind) {
-			return nil, status.Error(codes.NotFound, "no data")
-		}
-		return nil, status.Errorf(codes.Internal, "db find error %s", errFind)
+		return nil, convertToStatusError(table, errFind)
 	}
-	err = parseData(ctx, out, cur)
+	if err = parseData(ctx, out, cur); err != nil {
+		return nil, err
+	}
 	if out.Total == 0 {
 		out.Total = int64(len(out.Data))
 	}
@@ -99,7 +101,7 @@ func parseData[T any](ctx context.Context, out *database.PageQueryResponse[T], c
 		}
 		out.Data = append(out.Data, result)
 	}
-	return nil
+	return convertToStatusError("find cursor", cur.Err())
 }
 
 func parseSelectAndDistinct(selectIn []string) (selectParams map[string]int, distinct string) {
@@ -121,11 +123,11 @@ func parseSelectAndDistinct(selectIn []string) (selectParams map[string]int, dis
 }
 
 func parseDistinct[T any](ctx context.Context, collection *mongo.Collection,
-	distinct string,
+	distinct string, filter bson.D,
 ) (*database.PageQueryResponse[T], error) {
 	var ret []any
-	if err := collection.Distinct(ctx, distinct, bson.M{}).Decode(&ret); err != nil {
-		return nil, err
+	if err := collection.Distinct(ctx, distinct, filter).Decode(&ret); err != nil {
+		return nil, convertToStatusError(collection.Name(), err)
 	}
 	retDistinct := &database.PageQueryResponse[T]{
 		Total: 0,

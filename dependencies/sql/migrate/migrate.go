@@ -27,7 +27,9 @@
 //
 // Up records each applied migration with a SHA-256 of its content in a
 // bookkeeping table (default "schema_migrations"). A recorded migration whose
-// file changed, or disappeared, fails the run: history is immutable.
+// file changed, or disappeared, fails the run: history is immutable. A program
+// that is older than its tables does not start either, unless WithNewer says
+// that it may.
 //
 // Up is safe to call from every replica at startup. It takes a session lock
 // on a dedicated connection (pg_advisory_lock on PostgreSQL, GET_LOCK on
@@ -81,6 +83,7 @@ type config struct {
 	dir         string
 	lockTimeout time.Duration
 	logf        func(format string, args ...any)
+	newer       bool
 }
 
 // Option configures Up.
@@ -97,6 +100,19 @@ func WithDir(dir string) Option { return func(c *config) { c.dir = dir } }
 // WithLockTimeout bounds the wait for another replica that is migrating
 // (default 2 minutes).
 func WithLockTimeout(d time.Duration) Option { return func(c *config) { c.lockTimeout = d } }
+
+// WithNewer lets a program start on tables that a newer release of it has
+// migrated already: a recorded version above those of all its files is reported
+// (WithLogf) and is no error. A version below them whose file is missing still
+// fails the run.
+//
+// While a release is rolled out, a replica of the one before can be started
+// again after the first new one has migrated: its node is drained, it is
+// evicted, it crashes. Without this option it does not come up, and there is no
+// way back to the release before. With it the migrations have to keep that
+// release working: a migration adds, and what nobody reads any more goes with a
+// later release.
+func WithNewer() Option { return func(c *config) { c.newer = true } }
 
 // WithLogf reports each applied migration.
 func WithLogf(logf func(format string, args ...any)) Option { return func(c *config) { c.logf = logf } }
@@ -332,13 +348,17 @@ func (r *runner) up(ctx context.Context, migrations []Migration) error {
 		return err
 	}
 	byVersion := make(map[int64]Migration, len(migrations))
+	var newest, last int64
 	for _, m := range migrations {
 		byVersion[m.Version] = m
+		newest = max(newest, m.Version)
 	}
-	var last int64
 	for version, checksum := range applied {
 		m, ok := byVersion[version]
 		switch {
+		case !ok && r.cfg.newer && version > newest:
+			r.cfg.logf("migrate: version %d in %s is of a newer release; the newest file here is version %d",
+				version, r.cfg.table, newest)
 		case !ok:
 			return fmt.Errorf("migrate: version %d is recorded in %s but its file is missing", version, r.cfg.table)
 		case strings.TrimSpace(checksum) != m.Checksum:

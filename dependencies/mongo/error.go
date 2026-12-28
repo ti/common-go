@@ -2,8 +2,10 @@ package mongo
 
 import (
 	"errors"
+	"slices"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/x/mongo/driver/topology"
 )
 
 // IsNotFoundError check if it is not found
@@ -17,17 +19,17 @@ func IsNotFoundError(err error) bool {
 	return false
 }
 
-// IsConflictError check if it is not found
+// IsConflictError reports whether a unique index has refused a record.
 func IsConflictError(err error) bool {
-	if err == nil {
-		return false
+	return mongo.IsDuplicateKeyError(err)
+}
+
+// isDisconnected reports whether err is about the server and not about the call: it
+// is not there, it shuts down, or it no longer is the primary.
+func isDisconnected(err error) bool {
+	if _, ok := errors.AsType[topology.ServerSelectionError](err); ok || mongo.IsNetworkError(err) {
+		return true
 	}
-	if exception, ok := errors.AsType[mongo.WriteException](err); ok {
-		for _, v := range exception.WriteErrors {
-			if v.Code == 11000 {
-				return true
-			}
-		}
-	}
-	return false
+	se, ok := errors.AsType[mongo.ServerError](err)
+	return ok && slices.ContainsFunc([]int{91, 189, 10107, 11600, 11602, 13435, 13436}, se.HasErrorCode)
 }

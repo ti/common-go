@@ -201,33 +201,22 @@ type column struct {
 // A column type given by the caller becomes statement text.
 var ddlTypeRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_ ]*(\([0-9, ]+\))?( [A-Za-z][A-Za-z0-9_ ]*)?(\[\])?$`)
 
-// tableColumns lists the columns of t in field order. An embedded struct is
-// flattened where the adapter reads and writes it that way: embedded as a
-// pointer, before the other fields.
+// tableColumns lists the columns of t in field order. Those of an embedded struct are
+// in its place, as the adapter reads and writes them.
 func tableColumns(t reflect.Type) ([]*column, error) {
 	var cols []*column
 	for sf := range t.Fields() {
-		if !sf.IsExported() {
+		name, ok := columnName(sf)
+		if !ok {
 			continue
 		}
-		tag := sf.Tag.Get("json")
-		if tag == "-" {
-			continue
-		}
-		if sf.Anonymous {
-			if sf.Type.Kind() != reflect.Pointer || structType(sf.Type) == nil || len(cols) > 0 {
-				return nil, fmt.Errorf("%s.%s: an embedded struct must be a pointer and the first field", t, sf.Name)
-			}
-			sub, err := tableColumns(sf.Type.Elem())
+		if isEmbedded(sf) {
+			sub, err := tableColumns(structType(sf.Type))
 			if err != nil {
 				return nil, err
 			}
 			cols = append(cols, sub...)
 			continue
-		}
-		name, _, _ := strings.Cut(tag, ",")
-		if name == "" {
-			name = strings.ToLower(sf.Name)
 		}
 		if !identRE.MatchString(name) {
 			return nil, fmt.Errorf("%s.%s: %q is not a column name", t, sf.Name, name)
@@ -287,7 +276,7 @@ func columnType(dialect string, t reflect.Type, size int, identity, indexed bool
 		return lite
 	}
 	switch t {
-	case timeType, timestampPtrType:
+	case timeType, timePtrType, timestampPtrType:
 		return pick("timestamptz(6)", "datetime(6)", "text")
 	case boolPtrType:
 		return pick("boolean", "boolean", "integer")
@@ -318,12 +307,8 @@ func columnType(dialect string, t reflect.Type, size int, identity, indexed bool
 		return pick("bigint", "bigint unsigned", "integer")
 	case scalarKind(kind):
 		return pick("bigint", "bigint", "integer")
-	case kind == reflect.Slice || kind == reflect.Array:
-		// Slices of scalars are native arrays on PostgreSQL; everything else
-		// is JSON. ([]byte is written as a JSON string.)
-		if elem := t.Elem().Kind(); scalarKind(elem) && elem != reflect.Uint8 {
-			return pick(columnType(dialect, t.Elem(), 0, false, false)+"[]", "json", "text")
-		}
+	case isArray(t):
+		return pick(columnType(dialect, t.Elem(), 0, false, false)+"[]", "json", "text")
 	}
 	return pick("jsonb", "json", "text")
 }

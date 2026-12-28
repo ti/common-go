@@ -8,9 +8,9 @@ Usage, connection strings and paging are covered in [docs/guides/database.md](..
 
 | Type | Meaning |
 |---|---|
-| `C` / `CE{Key, Value, C}` | Conditions, combined with AND. `C` is a `Condition`: `Eq` (zero value), `Ne`, `Lt`, `Lte`, `Gt`, `Gte`, `In`, `Nin` |
+| `C` / `CE{Key, Value, C}` | Conditions, combined with AND. `C` is a `Condition`: `Eq` (zero value), `Ne`, `Lt`, `Lte`, `Gt`, `Gte`, `In`, `Nin`, and on a list `Contains`, `ContainsAll`, `ContainsAny`. `Eq` with nil finds the records without a value in the field, `Ne` with nil those with one |
 | `D` / `E{Key, Value}` | An ordered document, for partial updates |
-| `Row` | Iterator from `FindRows`: `Next()`, `Decode() (any, error)`, `Close()` |
+| `Row` | Iterator from `FindRows`: `Next()`, `Decode() (any, error)`, `Close()`, which returns what has ended the records before the last one |
 | `Transaction` | `Commit()`, `Rollback()` |
 | `PageQueryRequest` / `PageQueryResponse[T]` (`PageResult[T]`) | Page-number queries: `Filters`, `Select`, `Sort`, `Page`, `Limit`, `NoCount` → `Data`, `Total` |
 | `StreamQueryRequest` / `StreamResponse[T]` (`StreamResult[T]`) | Cursor queries: `PageToken`, `PageField`, `Filters`, `Select`, `Limit`, `Ascending`, `NoCount` → `Data`, `PageToken`, `Total` |
@@ -31,10 +31,13 @@ On top of the interface (all documented in [docs/guides/database.md](../../docs/
 | `Repo.List(ListRequest{Filter, OrderBy, PageSize, PageToken})` | Keyset paging with sealed page tokens bound to the query |
 | `FindAfter` (`KeysetFinder`) | The keyset query on the raw interface |
 | `EnsureIndexes` (`Indexer`), `Index{Fields, Unique, Name}` | Idempotent index creation; unique constraints in the mock |
+| `InsertNew(ctx, db, table, keys, doc)` (`Upserter`) | Inserts a record unless one with the same values in the fields `keys` is there, and says whether it did |
+| `Upsert(ctx, db, table, keys, doc, set)` (`Upserter`) | Inserts a record, or changes the one with the same keys |
 | `Transact(ctx, db, fn)` | Commit on nil, roll back on error or panic |
+| `WithLock(tx, ForUpdate)`, `WithLock(tx, SkipLocked)` (`Locker`, SQL only) | A handle of the transaction whose reads lock the records that they return |
 | `HealthCheck(db)` (`HealthChecker`) | Readiness check for `grpcmux.AddHealthChecker` |
 | `IsNotFound`, `IsAlreadyExists`, `IsConflict`, `IsInvalidPageToken` | The error taxonomy |
-| `Contains` | Condition: the array field holds the value |
+| `Contains`, `ContainsAll`, `ContainsAny` | Conditions: the list in the field holds the value, all of several, one of several |
 | `AddToSet`, `Pull`, `Inc` | Values for an update that the server works out: one member more or less in a list, a number added |
 | `dbtest.Run` | Conformance suite for a backend |
 
@@ -82,4 +85,5 @@ for rows.Next() {
 	}
 	process(v.(*User))
 }
+return rows.Close() // an error: something has ended them before the last one
 ```

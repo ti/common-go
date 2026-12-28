@@ -32,6 +32,7 @@ type SQL struct {
 	logMode         string
 	bustedIndex     bool
 	tx              *sql.Tx
+	lock            database.Lock
 	dbName          string
 	scheme          string
 	project         string
@@ -52,6 +53,20 @@ func New(ctx context.Context, uri string) (database.Database, error) {
 	}
 	s := &SQL{}
 	return s, s.Init(ctx, u)
+}
+
+// Over is what New returns, over a pool that the program has opened itself: with a
+// connector that traces or sets an option of the socket, or with limits. The scheme is
+// mysql, postgres or sqlite, and the pool is of the driver that New has for it.
+//
+// Times are written and read in UTC, so the driver of MySQL must not have another loc.
+// Close closes the pool.
+func Over(pool *sql.DB, scheme string) (*SQL, error) {
+	switch scheme {
+	case schemeMysql, schemePostgres, schemeSQLite:
+		return &SQL{DB: pool, scheme: scheme, loc: time.UTC}, nil
+	}
+	return nil, status.Errorf(codes.InvalidArgument, "%q is no scheme of a database: want mysql, postgres or sqlite", scheme)
 }
 
 const (
@@ -210,6 +225,9 @@ func (s *SQL) EnsureDatabase(ctx context.Context) error {
 	if s.scheme == schemeSQLite {
 		return nil // the file is created when it is opened
 	}
+	if s.uri == nil {
+		return status.Error(codes.FailedPrecondition, "EnsureDatabase needs an address, and a handle of Over has none")
+	}
 	s.uri.Path = "/"
 	sqlDB, err := newSQLClient(s.uri, s.logMode)
 	if err != nil {
@@ -227,6 +245,9 @@ func (s *SQL) AutoExpirieData(ctx context.Context, table, expiriedAtField string
 	if s.scheme == schemeSQLite {
 		return status.Error(codes.Unimplemented, "AutoExpirieData needs the MySQL event scheduler; "+
 			"on SQLite delete expired rows with background.Every")
+	}
+	if s.dbName == "" {
+		return status.Error(codes.FailedPrecondition, "AutoExpirieData needs an address with a database, and a handle of Over has none")
 	}
 	query := GenerateAutoExpScheme(s.dbName, table, expiriedAtField)
 	_, err := s.ExecContext(ctx, query)

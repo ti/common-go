@@ -14,6 +14,10 @@ import (
 type Database interface {
 	GetDatabase(ctx context.Context, project string) (Database, error)
 	Close(ctx context.Context) error
+	// Insert writes each of docs, a pointer to a record or a slice of records, as
+	// InsertOne does. It writes all of them or none; a MongoDB without transactions
+	// writes those that it can, and a *BulkError names the others. An empty slice is
+	// an error. See also [InsertNew] and [Upsert].
 	Insert(ctx context.Context, table string, docs any) (count int, err error)
 	InsertOne(ctx context.Context, table string, data any) error
 	// Update the doc, the value of doc can be [database.D] or any other pointer.
@@ -45,8 +49,11 @@ type Database interface {
 	WithTransaction(ctx context.Context, tx Transaction) Database
 }
 
-// Row the row defined.
+// Row is what FindRows has found, one record after the other.
 type Row interface {
+	// Close ends it. If something has ended it before the last record, a connection
+	// that is gone for example, Close returns that error: Next says no more than that
+	// no other record comes.
 	Close() error
 	Decode() (any, error)
 	Next() bool

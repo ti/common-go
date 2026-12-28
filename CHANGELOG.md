@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Locks, upserts and conditions on lists](#locks-upserts-and-conditions-on-lists-unreleased) | unreleased | 2026-12-27 |
 | [A message over WebSocket that cannot be read](#a-message-over-websocket-that-cannot-be-read-unreleased) | unreleased | 2026-12-27 |
 | [The logger of a call in several goroutines](#the-logger-of-a-call-in-several-goroutines-unreleased) | unreleased | 2026-12-27 |
 | [The log of the HTTP port: how long a call took, and no quotes](#the-log-of-the-http-port-how-long-a-call-took-and-no-quotes-unreleased) | unreleased | 2026-12-26 |
@@ -53,6 +54,41 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Locks, upserts and conditions on lists (unreleased)
+
+Rows U4 to U26 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#37-locks-upserts-and-conditions-on-lists), with what to do for each.
+
+### Added
+
+- **`database.WithLock(tx, database.ForUpdate)`** returns a handle of the same transaction whose reads lock the records that they return, and with `database.SkipLocked` they leave out what somebody else has locked, so that several workers take from one queue ([guide](docs/guides/database.md#locks)). On PostgreSQL, MySQL and SQLite; `Unimplemented` on MongoDB and in the mock.
+- **`database.InsertNew` and `database.Upsert`** insert a record unless one with the same keys is there, and then do nothing, or change that one. They are one step for the callers at the same time, and do not end a transaction on PostgreSQL ([guide](docs/guides/database.md#a-record-that-may-be-there)).
+- **`database.ContainsAll` and `database.ContainsAny`** are conditions on a list: it holds all, or one, of several values.
+- **`sql.Over(pool, scheme)`** is the adapter over a `*sql.DB` that the program has opened itself, with a connector that traces or sets an option of the socket. `New` opens the pool from an address alone ([dependencies/sql](dependencies/sql/README.md#a-pool-of-your-own)).
+- **`migrate.WithNewer()`** lets a program start on tables that a newer release of it has migrated: a replica of the release before that is started again while the new one is rolled out, or a way back. Without it such a program does not start, as before ([dependencies/sql](dependencies/sql/README.md#migrations)).
+- Conditions on lists can use an index: GIN on PostgreSQL, a multi-valued index on MySQL ([dependencies/sql](dependencies/sql/README.md#conditions-on-lists)). For `Contains` on PostgreSQL there was none.
+
+### Fixed
+
+- **`Eq` and `Ne` with nil ask whether a field has a value** on SQL too. They found nothing. **What to do:** look for conditions in `Update` and `Delete` whose value can be nil. They changed nothing, and now they change every record without a value.
+- **A `*time.Time` field is a time on SQL**, and nil is NULL. It was written as JSON. **What to do:** change columns of type `json` that such a field was written to; the upgrade note has the statements.
+- **`Insert` of a slice whose records have different empty fields** writes each record as `InsertOne` does. On SQL the values went into wrong columns without an error, or the statement failed. **What to do:** look at what such an insert has written.
+- **Removing an object from a list on MySQL** (`-list[*].field`) removes the objects with this value. It made the list NULL when there was none, and could remove another object. **What to do:** look for lists that have become NULL.
+- **`PageQuery` for the different values of a field on MongoDB** has the filter and the project of the handle. It returned the values of all projects. **What to do:** do not wait with this update when several projects share a database.
+- **A result that ends early is an error.** `Find` and its relatives returned the records that had come before the connection was gone, without an error. `Close` of a `Row` says it for `FindRows`.
+- Errors have the code of what has happened: a lock that does not come is `Aborted`, a statement that the server gives up `DeadlineExceeded`, a server that is gone or full `Unavailable`. A commit that fails in `database.Transact` has a code too.
+- **On PostgreSQL a `json.RawMessage`, a `[]bool`, and lists of times, of lists or of `any` can be read.** The first two were written and then no record with them could be read; the others were refused by a `jsonb` column. **What to do:** a column with an array for one of the others has to become `jsonb`.
+- **A message in a column is read although it has a field that this version does not know**, without the field, as a struct is. It was an error on SQL, so while a new version was rolled out the old one could not read what the new one had written.
+- **The error for a column that cannot be read does not quote the column.** All of its text was in the error, and so in the log. It has the name, the type and the place now. **What to do:** look for `unreadable` where you looked for `error unmarshal`.
+- Conditions inside a JSON column that an engine does not have are errors. MySQL took another operator for them, a time was compared as a text of another form, and the mock found nothing.
+- The mock refuses what the servers refuse, and a slice that it inserts is written whole or not at all.
+- Smaller ones are in the table of the upgrade note: structs as values and embedded ones, times of 1970, values that cannot be written.
+
+### Changed
+
+- **`Insert` of a slice writes all of the records or none, on MongoDB too.** There it is a transaction, and a duplicate is `AlreadyExists`; the other records were written, and the error was a `*database.BulkError`. A server without transactions does as before. **What to do:** to write what is new and leave the rest, call `InsertNew` for each record.
+- **A page of `Repo.List`, `ListAfter` and `FindAfter` reads no other records on PostgreSQL and SQLite**, when the order goes in one direction. It read again all that have the same value in the first field of the order: 4,531 records for a page of 51, where 5,000 have the same.
+- `Replace` on SQL writes NULL for a zero `time.Time`. The column kept its time. **What to do:** a column that is `NOT NULL` needs a time.
 
 ## A message over WebSocket that cannot be read (unreleased)
 

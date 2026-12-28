@@ -1,14 +1,24 @@
 package sql_test
 
 import (
+	"context"
+	stdsql "database/sql"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
+	"github.com/lib/pq"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/ti/common-go/dependencies/database"
 	"github.com/ti/common-go/dependencies/database/dbtest"
+	"github.com/ti/common-go/dependencies/database/query"
 	"github.com/ti/common-go/dependencies/sql"
 	"github.com/ti/common-go/dependencies/sql/migrate"
 	_ "github.com/ti/common-go/dependencies/sql/sqlite"
@@ -26,6 +36,90 @@ func TestConformanceMySQL(t *testing.T) { runConformance(t, envURI(t, "TEST_MYSQ
 func TestConformanceSQLite(t *testing.T) { runConformance(t, sqliteURI(t)) }
 
 func TestConformanceSQLiteMemory(t *testing.T) { runConformance(t, "sqlite::memory:") }
+
+// The same over a pool that the program has opened itself.
+func TestConformanceOver(t *testing.T) {
+	eachEngine(t, func(t *testing.T, uri string) {
+		scheme, _, _ := strings.Cut(uri, ":")
+		runSuite(t, uri, func() (database.Database, error) { return sql.Over(openPool(t, uri), scheme) })
+	})
+}
+
+// openPool opens the pool of a program with a connector of its own.
+func openPool(t *testing.T, uri string) *stdsql.DB {
+	t.Helper()
+	u, err := url.Parse(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch u.Scheme {
+	case "postgres":
+		connector, err := pq.NewConnector(uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stdsql.OpenDB(connector)
+	case "mysql":
+		config := mysql.NewConfig()
+		config.User, config.Net, config.Addr, config.DBName = u.User.Username(), "tcp", u.Host, u.Path[1:]
+		config.Passwd, _ = u.User.Password()
+		connector, err := mysql.NewConnector(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stdsql.OpenDB(connector)
+	}
+	pool, err := stdsql.Open("sqlite", "file:"+u.Path+"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pool
+}
+
+// Over a pool the times are in UTC, what needs an address is refused, and Close closes
+// the pool.
+func TestOver(t *testing.T) {
+	type row struct {
+		ID string    `json:"id"`
+		At time.Time `json:"at"`
+	}
+	ctx, pool := t.Context(), openPool(t, sqliteURI(t))
+	if _, err := sql.Over(pool, "oracle"); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("a scheme that is none: %v, want InvalidArgument", err)
+	}
+	db, err := sql.Over(pool, "sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got row
+	_, err = db.ExecContext(ctx, "CREATE TABLE notes (id text PRIMARY KEY, at text)")
+	if err == nil {
+		err = db.InsertOne(ctx, "notes", &row{ID: "a", At: time.Now()})
+	}
+	if err == nil {
+		err = db.FindOne(ctx, "notes", database.C{{Key: "id", Value: "a"}}, &got)
+	}
+	if err != nil || got.At.Location() != time.UTC {
+		t.Errorf("read %s, %v; want it in UTC", got.At, err)
+	}
+	server, err := sql.Over(pool, "mysql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, err := range map[string]error{
+		"EnsureDatabase": server.EnsureDatabase(ctx), "AutoExpirieData": server.AutoExpirieData(ctx, "notes", "at"),
+	} {
+		if status.Code(err) != codes.FailedPrecondition {
+			t.Errorf("%s: %v, want FailedPrecondition", name, err)
+		}
+	}
+	if err := db.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.PingContext(ctx); err == nil {
+		t.Error("the pool is open after Close")
+	}
+}
 
 func envURI(t *testing.T, env string) string {
 	t.Helper()
@@ -66,9 +160,13 @@ func withParam(t *testing.T, uri, key, value string) string {
 }
 
 func runConformance(t *testing.T, uri string) {
+	runSuite(t, uri, func() (database.Database, error) { return database.New(t.Context(), uri) })
+}
+
+func runSuite(t *testing.T, uri string, connect func() (database.Database, error)) {
 	open := func(t *testing.T) database.Database {
 		t.Helper()
-		db, err := database.New(t.Context(), uri)
+		db, err := connect()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -80,7 +178,7 @@ func runConformance(t *testing.T, uri string) {
 		}
 		return db
 	}
-	dbtest.Run(t, open(t), dbtest.Options{Open: open})
+	dbtest.Run(t, open(t), dbtest.Options{Open: open, OneWriter: strings.HasPrefix(uri, "sqlite:")})
 }
 
 // A project view (GetDatabase) binds the project as a parameter. It used to
@@ -192,6 +290,73 @@ func TestPageQueryEmptyIn(t *testing.T) {
 		}
 		_, _ = raw.ExecContext(ctx, "DROP TABLE IF EXISTS dbtest_pages")
 	})
+}
+
+// Page and stream queries lock what they return, like Find. SQLite has no such lock.
+func TestQueriesWithLock(t *testing.T) {
+	type row struct {
+		ID string `json:"id"`
+	}
+	const table = "dbtest_locked_queries"
+	reads := map[string]func(ctx context.Context, db database.Database, limit int) (int, error){
+		"PageQuery": func(ctx context.Context, db database.Database, limit int) (int, error) {
+			out, err := query.PageQuery[row](ctx, db, table, &database.PageQueryRequest{Limit: limit, Sort: []string{"_id"}})
+			if err != nil {
+				return 0, err
+			}
+			return len(out.Data), nil
+		},
+		"StreamQuery": func(ctx context.Context, db database.Database, limit int) (int, error) {
+			out, err := query.StreamQuery[row](ctx, db, table, &database.StreamQueryRequest{Limit: limit})
+			if err != nil {
+				return 0, err
+			}
+			return len(out.Data), nil
+		},
+	}
+	for _, env := range []string{"TEST_POSTGRES_URI", "TEST_MYSQL_URI"} {
+		t.Run(env, func(t *testing.T) {
+			ctx := t.Context()
+			db, err := database.New(ctx, envURI(t, env))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close(context.Background()) })
+			raw := db.(*sql.SQL)
+			_, _ = raw.ExecContext(ctx, "DROP TABLE IF EXISTS "+table)
+			if err := raw.EnsureTable(ctx, &row{}, sql.WithTableName(table), sql.WithAutoID()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Insert(ctx, table, []*row{{ID: "1"}, {ID: "2"}, {ID: "3"}}); err != nil {
+				t.Fatal(err)
+			}
+			// read reads with a lock in a transaction and calls then before its end.
+			read := func(name string, lock database.Lock, limit, want int, then func() error) error {
+				return database.Transact(ctx, db, func(ctx context.Context, tx database.Database) error {
+					locked, err := database.WithLock(tx, lock)
+					if err != nil {
+						return err
+					}
+					n, err := reads[name](ctx, locked, limit)
+					if err != nil {
+						return err
+					}
+					if n != want {
+						return fmt.Errorf("lock %d: %d records, want %d", lock, n, want)
+					}
+					return then()
+				})
+			}
+			for name := range reads {
+				if err := read(name, database.ForUpdate, 1, 1, func() error {
+					return read(name, database.SkipLocked, 10, 2, func() error { return nil })
+				}); err != nil {
+					t.Errorf("%s: %v", name, err)
+				}
+			}
+			_, _ = raw.ExecContext(ctx, "DROP TABLE IF EXISTS "+table)
+		})
+	}
 }
 
 // With updateTime=, UpdateOne on MySQL reports NotFound for a record that

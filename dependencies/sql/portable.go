@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,8 @@ import (
 
 var (
 	_ database.KeysetFinder  = (*SQL)(nil)
+	_ database.Upserter      = (*SQL)(nil)
+	_ database.Locker        = (*SQL)(nil)
 	_ database.Indexer       = (*SQL)(nil)
 	_ database.HealthChecker = (*SQL)(nil)
 	_ database.SystemNamer   = (*SQL)(nil)
@@ -62,12 +65,12 @@ func formatTime(scheme string, t time.Time, loc *time.Location) string {
 	return t.In(loc).Format(layoutTimeMySQL)
 }
 
-// timeArgs formats the time.Time arguments like Insert does, so that a value
+// timeArgs formats the times among the arguments like Insert does, so that a value
 // compares equal to itself whether it was inserted, updated or used in a
 // condition.
 func (s *SQL) timeArgs(args []any) []any {
 	for i, a := range args {
-		if t, ok := a.(time.Time); ok {
+		if t, ok := asTime(a); ok {
 			args[i] = formatTime(s.scheme, t, s.location())
 		}
 	}
@@ -115,32 +118,126 @@ func buildWhere(scheme, project string, conds database.C, compact bool) (string,
 			args = append(args, a...)
 			continue
 		}
-		if c.C == database.Contains {
-			parts = append(parts, containsSQL(scheme, compact, c.Key))
-			args = append(args, c.Value)
-			continue
+		q, a, err := condSQL(scheme, c, compact)
+		if err != nil {
+			return "", nil, err
+		}
+		parts, args = append(parts, q), append(args, a...)
+	}
+	return strings.Join(parts, queryJoinAnd), args, nil
+}
+
+// condSQL is the predicate for one condition that is not AnyOf.
+func condSQL(scheme string, c database.CE, compact bool) (string, []any, error) {
+	switch c.C {
+	case database.Contains, database.ContainsAll, database.ContainsAny:
+		return containsSQL(scheme, c)
+	case database.In, database.Nin:
+		v := reflect.ValueOf(c.Value)
+		if !v.IsValid() || (v.Kind() != reflect.Slice && v.Kind() != reflect.Array) {
+			return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: In/Nin need a slice", c.Key)
+		}
+		values := make([]any, 0, v.Len())
+		for i := range v.Len() {
+			if value := v.Index(i).Interface(); !isNil(value) {
+				values = append(values, value)
+			}
+		}
+		c.Value = values
+		// Nothing is IN (NULL), and nothing is NOT IN (NULL) either.
+		if len(values) < v.Len() {
+			if c.C == database.In {
+				return anyOfSQL(scheme, []database.C{{c}, {{Key: c.Key}}}, compact)
+			}
+			return buildWhere(scheme, "", database.C{c, {Key: c.Key, C: database.Ne}}, compact)
 		}
 		// "in the empty set" is false and "not in the empty set" is true;
 		// `IN ()` is a syntax error.
-		if c.C == database.In || c.C == database.Nin {
-			if v := reflect.ValueOf(c.Value); !v.IsValid() || (v.Kind() != reflect.Slice && v.Kind() != reflect.Array) {
-				return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: In/Nin need a slice", c.Key)
-			} else if v.Len() == 0 {
-				parts = append(parts, map[bool]string{true: "1 = 0", false: "1 = 1"}[c.C == database.In])
-				continue
-			}
+		if len(values) == 0 {
+			return map[bool]string{true: "1 = 0", false: "1 = 1"}[c.C == database.In], nil, nil
 		}
-		if scheme == schemeSQLite && strings.Contains(c.Key, ".") {
-			q, a := sqliteJSONCond(c)
-			parts = append(parts, q)
-			args = append(args, a...)
-			continue
-		}
-		q, a := tidySQLConds(database.C{c}, compact)
-		parts = append(parts, strings.TrimSpace(q))
-		args = append(args, a...)
 	}
-	return strings.Join(parts, queryJoinAnd), args, nil
+	if strings.Contains(c.Key, ".") {
+		return pathSQL(scheme, c, compact)
+	}
+	// Nothing is = NULL, nor != NULL.
+	if isNil(c.Value) && (c.C == database.Eq || c.C == database.Ne) {
+		return "`" + c.Key + "`" + isNullSQL[c.C], nil, nil
+	}
+	op, args := compareSQL(c)
+	return "`" + c.Key + "`" + op, args, nil
+}
+
+var isNullSQL = map[database.Condition]string{database.Eq: " IS NULL", database.Ne: " IS NOT NULL"}
+
+// compareSQL is what follows the left side of a comparison. The values of In and Nin
+// are at least one, as condSQL gives them.
+func compareSQL(c database.CE) (string, []any) {
+	if c.C != database.In && c.C != database.Nin {
+		return " " + conditionMap[c.C] + " ?", []any{c.Value}
+	}
+	values := c.Value.([]any)
+	return " " + conditionMap[c.C] + " (" + strings.TrimSuffix(strings.Repeat("?,", len(values)), ",") + ")", values
+}
+
+// pathSQL is a condition on a value inside a JSON column: on a field of the object
+// that it holds (a.b), on one of the objects of its list, whichever it is (a[*].b),
+// or on the one at a place (a[2].b).
+func pathSQL(scheme string, c database.CE, compact bool) (string, []any, error) {
+	column, field, _ := strings.Cut(c.Key, ".")
+	column, place, inList := strings.Cut(column, "[")
+	path := "$"
+	if inList {
+		path += "[" + place
+	}
+	if field != "" {
+		path += "." + field
+	}
+	value, anyOne := fmt.Sprintf("JSON_EXTRACT(`%s`, '%s')", column, path), place == "*]"
+	op, args := compareSQL(c)
+	switch noValue := isNil(c.Value) && (c.C == database.Eq || c.C == database.Ne); {
+	case scheme == schemePostgres:
+		return "", nil, status.Errorf(codes.Unimplemented, "condition on %s: a value inside a column on postgres", c.Key)
+	case slices.ContainsFunc(args, func(v any) bool { _, ok := asTime(v); return ok }):
+		// In JSON a time is a text with a zone of its own, so the order is not that of times.
+		return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: a time inside a column on %s", c.Key, scheme)
+	case noValue && anyOne:
+		return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: nil inside a list", c.Key)
+	case noValue && scheme == schemeSQLite:
+		return value + isNullSQL[c.C], nil, nil
+	case noValue: // the null of JSON is no NULL
+		return "NULLIF(JSON_TYPE(" + value + "), 'NULL')" + isNullSQL[c.C], nil, nil
+	case scheme == schemeSQLite:
+		if !anyOne {
+			return value + op, args, nil
+		}
+		member := "value"
+		if field != "" {
+			member = "json_extract(value, '$." + field + "')"
+		}
+		return fmt.Sprintf("EXISTS (SELECT 1 FROM json_each(`%s`) WHERE %s%s)", column, member, op), args, nil
+	case c.C != database.Eq && (anyOne || compact), c.C == database.In, c.C == database.Nin:
+		// The functions that look for a value have no other operator, and JSON has no IN.
+		return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: this operator inside a column on %s", c.Key, scheme)
+	case compact:
+		text, _, err := listMember(c.Value)
+		if err != nil {
+			return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: %s", c.Key, err)
+		}
+		return "JSON_CONTAINS(" + value + ", ?)", []any{text}, nil
+	}
+	operand := "?"
+	if truth := reflect.ValueOf(c.Value); truth.Kind() == reflect.Bool {
+		operand, c.Value = "CAST(? AS JSON)", fmt.Sprint(truth) // a bool is sent as 1, which is no true of JSON
+	}
+	if anyOne {
+		return operand + " MEMBER OF(" + value + ")", []any{c.Value}, nil
+	}
+	where := value + " " + conditionMap[c.C] + " " + operand
+	if c.C != database.Eq { // the null of JSON is another value here, and less than all of them
+		where = "(JSON_TYPE(" + value + ") != 'NULL' AND " + where + ")"
+	}
+	return where, []any{c.Value}, nil
 }
 
 // anyOfSQL is the predicate "at least one of the alternatives holds", in
@@ -164,32 +261,60 @@ func anyOfSQL(scheme string, alternatives []database.C, compact bool) (string, [
 	return "(" + strings.Join(parts, " OR ") + ")", args, nil
 }
 
-// containsSQL is the predicate "the array column holds the bound value".
-// PostgreSQL stores slices of scalars as arrays (text[], bigint[]); MySQL
-// and SQLite store them as JSON.
-func containsSQL(scheme string, compact bool, column string) string {
-	switch {
-	case scheme == schemePostgres:
-		return fmt.Sprintf("? = ANY(`%s`)", column)
-	case scheme == schemeSQLite:
-		return fmt.Sprintf("EXISTS (SELECT 1 FROM json_each(`%s`) WHERE value = ?)", column)
-	case compact:
-		return fmt.Sprintf("JSON_CONTAINS(`%s`, JSON_QUOTE(?))", column)
-	default:
-		return fmt.Sprintf("? MEMBER OF(`%s`)", column)
+// containsExprs are the predicates "the list in a column has all of the members"
+// and "one of them", by dialect: %s is the column, ? the members as a list of their
+// own. PostgreSQL stores slices of scalars as arrays (text[], bigint[]); MySQL and
+// SQLite store them as JSON. PostgreSQL and MySQL can use an index for these: GIN,
+// or one on CAST(column AS ... ARRAY). PostgreSQL has none for ? = ANY(column).
+var containsExprs = map[string]map[database.Condition]string{
+	schemePostgres: {
+		database.ContainsAll: "%s @> ?",
+		database.ContainsAny: "%s && ?",
+	},
+	schemeMysql: {
+		database.ContainsAll: "JSON_CONTAINS(%s, ?)",
+		database.ContainsAny: "JSON_OVERLAPS(%s, ?)",
+	},
+	schemeSQLite: {
+		database.ContainsAll: "NOT EXISTS (SELECT 1 FROM json_each(?) AS want WHERE NOT EXISTS" +
+			" (SELECT 1 FROM json_each(" + sqliteList + ") AS have WHERE have.value IS want.value))",
+		database.ContainsAny: "EXISTS (SELECT 1 FROM json_each(?) AS want, json_each(" + sqliteList + ") AS have WHERE have.value = want.value)",
+	},
+}
+
+// containsSQL is a condition on what the list in a column holds. Contains is
+// ContainsAll of one member.
+func containsSQL(scheme string, c database.CE) (string, []any, error) {
+	members := []any{c.Value}
+	if c.C == database.Contains {
+		c.C = database.ContainsAll
+	} else {
+		var err error
+		if members, err = c.Members(); err != nil {
+			return "", nil, err
+		}
+		if len(members) == 0 {
+			return map[bool]string{true: "1 = 1", false: "1 = 0"}[c.C == database.ContainsAll], nil, nil
+		}
 	}
+	texts := make([]string, len(members))
+	for i, member := range members {
+		var err error
+		if texts[i], members[i], err = listMember(member); err != nil {
+			return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: %s", c.Key, err)
+		}
+	}
+	list := "[" + strings.Join(texts, ",") + "]"
+	if scheme == schemePostgres {
+		var err error
+		if list, err = postgres.Array(members); err != nil {
+			return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: %s", c.Key, err)
+		}
+	}
+	return fmt.Sprintf(containsExprs[scheme][c.C], "`"+c.Key+"`"), []any{list}, nil
 }
 
 // FindAfter implements database.KeysetFinder.
-//
-// For the order (a, b, c) and the position (x, y, z) the predicate is
-//
-//	a >= x AND (a > x OR (a = x AND b > y) OR (a = x AND b = y AND c > z))
-//
-// with < for descending fields. The expansion is used instead of the row
-// value form (a, b, c) > (x, y, z) because it allows mixed directions and
-// because MySQL does not use an index for row values; the redundant leading
-// bound lets both engines start the index scan at the position.
 func (s *SQL) FindAfter(ctx context.Context, table string, conds database.C, orderBy []string,
 	after []any, limit int, arrayPtr any,
 ) error {
@@ -212,7 +337,7 @@ func (s *SQL) FindAfter(ctx context.Context, table string, conds database.C, ord
 			return status.Errorf(codes.InvalidArgument, "find after in %s: %d cursor values for %d order fields",
 				table, len(after), len(orderBy))
 		}
-		keyset, keysetArgs := keysetSQL(orderBy, after)
+		keyset, keysetArgs := keysetSQL(s.scheme, orderBy, after)
 		if where != "" {
 			where += queryJoinAnd
 		}
@@ -223,10 +348,22 @@ func (s *SQL) FindAfter(ctx context.Context, table string, conds database.C, ord
 	if err != nil {
 		return err
 	}
-	return collectRows(rows, arrayPtr)
+	return s.collectRows(ctx, rows, arrayPtr)
 }
 
-func keysetSQL(orderBy []string, after []any) (string, []any) {
+// keysetSQL is the condition "after this position", for the order (a, b, c) and the
+// position (x, y, z). When all fields go in one direction it is
+//
+//	(a, b, c) > (x, y, z)
+//
+// with < for descending ones, and an index is read from the position on. In both
+// directions there is no such comparison, and MySQL uses no index for it. Then it is
+//
+//	a >= x AND (a > x OR (a = x AND b > y) OR (a = x AND b = y AND c > z))
+//
+// which MySQL makes into ranges of the index that begin at the position. The others
+// begin at x, thanks to the first part, and read again what comes before y.
+func keysetSQL(scheme string, orderBy []string, after []any) (string, []any) {
 	names := make([]string, len(orderBy))
 	ops := make([]string, len(orderBy))
 	for i, o := range orderBy {
@@ -234,6 +371,10 @@ func keysetSQL(orderBy []string, after []any) (string, []any) {
 		if strings.HasPrefix(o, "-") {
 			ops[i] = "<"
 		}
+	}
+	if scheme != schemeMysql && !slices.ContainsFunc(ops, func(op string) bool { return op != ops[0] }) {
+		return fmt.Sprintf("(`%s`) %s (%s)", strings.Join(names, "`,`"), ops[0],
+			strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")), slices.Clone(after)
 	}
 	var (
 		b    strings.Builder
@@ -301,7 +442,7 @@ func (s *SQL) EnsureIndexes(ctx context.Context, table string, indexes ...databa
 		if myErr, ok := errors.AsType[*gomysql.MySQLError](err); ok && myErr.Number == 1061 {
 			continue
 		}
-		return convertSQLError(s.scheme, err)
+		return s.failure(ctx, err)
 	}
 	return nil
 }

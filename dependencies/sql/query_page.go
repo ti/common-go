@@ -59,7 +59,10 @@ func PageQuery[T any](ctx context.Context, s *SQL, table string,
 		}
 		out.Data = append(out.Data, rowData.(*T))
 	}
-	return
+	if err = rows.Err(); err != nil {
+		return nil, s.failure(ctx, err)
+	}
+	return out, nil
 }
 
 func queryData(ctx context.Context, table string, s *SQL, filters database.C, query *Query,
@@ -71,10 +74,9 @@ func queryData(ctx context.Context, table string, s *SQL, filters database.C, qu
 			return
 		}
 	}
-	rows, err = s.QueryContext(ctx, query.String(), query.Arguments...)
+	rows, err = s.QueryContext(ctx, query.String()+s.lockSQL(), query.Arguments...)
 	if err != nil {
-		return
+		return nil, 0, s.failure(ctx, err)
 	}
-	err = rows.Err()
-	return
+	return rows, total, nil
 }

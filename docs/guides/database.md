@@ -49,7 +49,7 @@ dependencies:
   db: sqlite::memory:
 ```
 
-Driver options are passed through to the driver (see their documentation). Options read by the SQL adapter itself: `loc` (time zone for time values, default local), `compact` (MariaDB-compatible queries), `bustedIndex` (no JSON indexes, MySQL 5.7 and older), `updateTime`.
+Driver options are passed through to the driver (see their documentation). Options read by the SQL adapter itself: `loc` (time zone for time values, default local), `compact` (MariaDB-compatible queries), `bustedIndex` (no JSON indexes, MySQL 5.7 and older), `updateTime` (names a field that each of your writes changes, so that an update which changes nothing is `NotFound`; the adapter does not write it).
 
 SQLite is one writer at a time on one host. The adapter opens it in WAL mode with a 5 s busy timeout, foreign keys on and immediate transactions; every default can be overridden in the URI (`?_pragma=busy_timeout(10000)`). Details: [dependencies/sql](../../dependencies/sql/README.md#sqlite).
 
@@ -76,9 +76,9 @@ type Database interface {
 }
 ```
 
-Optional capabilities are separate interfaces, implemented by all four backends and reached through package functions: `database.FindAfter` (keyset query), `database.EnsureIndexes`, `database.HealthCheck`, `database.Transact`. The typed layer for entities is `database.Collection[T]` / `database.Repo[T]`, see [Repositories](#repositories).
+Optional capabilities are separate interfaces, implemented by all four backends and reached through package functions: `database.FindAfter` (keyset query), `database.InsertNew` and `database.Upsert` ([a record that may be there](#a-record-that-may-be-there)), `database.EnsureIndexes`, `database.HealthCheck`, `database.Transact`. `database.WithLock` ([locks](#locks)) is for SQL only. The typed layer for entities is `database.Collection[T]` / `database.Repo[T]`, see [Repositories](#repositories).
 
-Documents are Go structs; field names come from `json` tags. Conditions are `database.C`, a list of `database.CE{Key, Value, C}` where `C` is `database.Eq` (default), `Ne`, `Lt`, `Lte`, `Gt`, `Gte`, `In`, `Nin` or `Contains`. All of them must hold; `database.AnyOf` makes one of alternatives. `sortBy` entries are field names, with a `-` prefix for descending. Partial updates use `database.D{{Key: "name", Value: "Ada"}}`; a list or a number that several writers change is changed [in one step](#changes-in-one-step).
+Documents are Go structs; field names come from `json` tags. Conditions are `database.C`, a list of `database.CE{Key, Value, C}` where `C` is `database.Eq` (default), `Ne`, `Lt`, `Lte`, `Gt`, `Gte`, `In`, `Nin`, `Contains`, `ContainsAll` or `ContainsAny`. All of them must hold; `database.AnyOf` makes one of alternatives. `sortBy` entries are field names, with a `-` prefix for descending. Partial updates use `database.D{{Key: "name", Value: "Ada"}}`; a list or a number that several writers change is changed [in one step](#changes-in-one-step).
 
 ```go
 var u User
@@ -106,10 +106,11 @@ Errors are gRPC status errors (for example `NotFound` when `FindOne` matches not
 
 | Condition | Meaning | Notes |
 |---|---|---|
-| `Eq` (default), `Ne` | equal / not equal | times compare as instants |
+| `Eq` (default), `Ne` | equal / not equal; with nil: the field has no value / has one | times compare as instants |
 | `Lt`, `Lte`, `Gt`, `Gte` | range | all backends; MongoDB used to treat these as equality, see [upgrades](../upgrades/2026-Q4.md) |
-| `In`, `Nin` | value in / not in a slice | |
-| `Contains` | the array field holds the value | `text[]`/`bigint[]` on PostgreSQL, a JSON column on MySQL 8.0.17+, JSON text on SQLite, an array in MongoDB |
+| `In`, `Nin` | value in / not in a slice | a nil in the slice stands for a field without a value |
+| `Contains` | the list in the field holds the value | `text[]`/`bigint[]` on PostgreSQL, a JSON column on MySQL 8.0.17+, JSON text on SQLite, an array in MongoDB. An index for these three: [dependencies/sql](../../dependencies/sql/README.md#conditions-on-lists), on MongoDB the usual one on the field |
+| `ContainsAll`, `ContainsAny` | it holds all / at least one of the values of a slice | every record has all of an empty slice, none has one of it. Without a slice, or with a nil in it, `InvalidArgument` |
 | `AnyOf(C{...}, C{...})` | at least one of the alternatives holds, each a list of conditions that hold together | it never comes to mean "every record": an alternative without a condition is left out, and without an alternative nothing matches. Alternatives can contain `AnyOf` |
 
 Conditions are combined with AND, also several on one field (`rank > 2`, `rank <= 5`). What is the same on every backend, and what is not:
@@ -118,19 +119,22 @@ Conditions are combined with AND, also several on one field (`rank > 2`, `rank <
 |---|---|---|
 | Result slices | `Find` fills `*[]T` and `*[]*T` | |
 | Errors | gRPC codes, see [Errors](#errors) | message texts |
-| `time.Time` | round-trips at **microsecond** precision on SQL | MongoDB stores **milliseconds** (BSON date): truncate before writing if you compare what you wrote with what you read. On SQL, times are written in the `loc` zone; use `timestamptz` on PostgreSQL, `datetime(6)` on MySQL, and set `loc=UTC`. SQLite stores text in UTC (`text` column), whatever `loc` is |
-| Slices of scalars (`[]string`) | read and written as a Go slice | PostgreSQL column type is an array (`text[]`), MySQL `json`, SQLite `text` (JSON) |
-| Structs, maps, slices of structs | stored as JSON (`jsonb`/`json`) or a sub-document | querying inside them (`a.b`, `a[*].b`) is MySQL/SQLite/MongoDB only |
+| `time.Time`, `*time.Time` | round-trips at **microsecond** precision on SQL; a nil pointer is no value | MongoDB stores **milliseconds** (BSON date): truncate before writing if you compare what you wrote with what you read. A `*timestamppb.Timestamp` is stored to the second on SQL. On SQL, times are written in the `loc` zone; use `timestamptz` on PostgreSQL, `datetime(6)` on MySQL, and set `loc=UTC`. SQLite stores text in UTC (`text` column), whatever `loc` is |
+| Slices of texts, numbers and bools (`[]string`) | read and written as a Go slice | PostgreSQL column type is an array (`text[]`), MySQL `json`, SQLite `text` (JSON) |
+| Pointers to a text or a bool (`*string`, `*bool`) | not on SQL: use the type itself, whose empty value is NULL there | SQL writes them as JSON, a `*string` with its quotes, so a condition with the text does not find it. MySQL refuses a `*bool` |
+| Structs, maps, `json.RawMessage`, slices of structs, of times and of slices | stored as JSON (`jsonb`/`json`) or a sub-document | conditions inside them (`a.b`, `a[*].b`, `a[2].b`) work on MongoDB and SQLite, on MySQL [with fewer operators](../../dependencies/sql/README.md#inside-a-json-column), and are `Unimplemented` on PostgreSQL and in the mock |
 | String comparison | case-sensitive, bytewise order on PostgreSQL (with `COLLATE "C"` for ordered ids), SQLite, MongoDB and the mock | MySQL's default collation is case-insensitive: declare id, owner and version columns `COLLATE utf8mb4_bin`, or `Alice` reads `alice`'s records |
 | Empty values | They read back as zero values. An empty field whose tag says `omitempty` is left out: an insert does not store it, an update with a struct leaves it as it is | A field without `omitempty`: on SQL an insert and an update with a struct leave it out as well (an insert gives the default of the column), MongoDB and the mock store it empty. To set a field to empty everywhere, name it in a `database.D` |
 | An update that matches and changes nothing (`AddToSet` of a member that is there) | no error | the count is 1 on PostgreSQL, SQLite and the mock, 0 on MySQL and MongoDB: do not take 0 for "not there" or "too late" unless the update always changes a field. `Repo` does not depend on it |
-| A field without a value (NULL, or absent) | is in no range: `Lt`, `Lte`, `Gt` and `Gte` do not find the record, so "due before now" leaves out what has no date | `Ne` and `Nin` find it on MongoDB and the mock, not on SQL. Ascending order puts it first, on PostgreSQL last |
+| A field without a value (NULL, or absent) | `Eq` with nil finds it. It is in no range: `Lt`, `Lte`, `Gt` and `Gte` do not find the record, so "due before now" leaves out what has no date | `Ne` and `Nin` with a value find it on MongoDB and the mock, not on SQL. Ascending order puts it first, on PostgreSQL last |
+| `Insert` of a slice | each record as `InsertOne` writes it, all of them or none | a MongoDB without transactions (no replica set) writes what it can, and the error is a `*database.BulkError` with the others |
+| `UpdateOne`, `DeleteOne` when several records match | name one record, by a unique key | SQL changes all of them, MongoDB and the mock one |
 | `UpdateOne` when nothing matches | | SQL and the mock return `0, nil`; MongoDB returns `NotFound`. `Repo` hides the difference |
 | `ReplaceOne` | | upserts on MongoDB and the mock; use `Repo.Replace` for a replace that never inserts |
 | `Replace` (in bulk, by index keys) | writes whole records over those with the same values in `indexKeys`, empty fields too, and inserts none; the count is how many were there, also when they were the same already | an error for some of them is a `*database.BulkError`; the others are written |
 | `Update`/`Delete` with an empty condition | | SQL refuses it (`InvalidArgument`); MongoDB and the mock affect every record |
 | `Close` | may come while calls are under way: each of them ends, with its result or an error, a later call fails, and a second `Close` does nothing | the error is the driver's (`client is disconnected`, `sql: database is closed`), `Unavailable` on the mock |
-| regex/LIKE, upsert | not in the interface | use the engine handle (`*sql.SQL`, `*mongo.Mongo`) behind your store interface |
+| regex/LIKE | not in the interface | use the engine handle (`*sql.SQL`, `*mongo.Mongo`) behind your store interface |
 | Field names from a request | `Repo` accepts only declared fields | On the raw interface SQL checks every identifier against a strict grammar (`InvalidArgument` otherwise); MongoDB passes keys through, including operators such as `$or` and `$where`, so never hand it a request-supplied key unchecked |
 
 ## Changes in one step
@@ -168,6 +172,28 @@ _, err := db.UpdateOne(ctx, "projects", database.C{{Key: "id", Value: id}}, data
 | SQLite | JSON functions, `COALESCE(n, 0) + ?` | a path inside a column |
 | Mock | the same under its lock | a path inside a field; a change that does not fit the value |
 
+## A record that may be there
+
+An insert that fails with `AlreadyExists` ends a transaction on PostgreSQL, and "look, then insert" is wrong as soon as two callers do it. `InsertNew` is one step:
+
+```go
+first, err := database.InsertNew(ctx, db, "members", []string{"group_id", "user_id"}, member)
+// first is false when this user was in the group already: nothing has happened, and it is no error
+```
+
+`Upsert` inserts the record too, or changes the one that is there. What it changes counts from the stored value ([changes in one step](#changes-in-one-step)), so of several callers at once each one counts:
+
+```go
+err := database.Upsert(ctx, db, "visits", []string{"page", "day"}, &Visit{Page: page, Day: day, Count: 1},
+	database.D{{Key: "count", Value: database.Inc(1)}})
+```
+
+- The table needs a unique index on exactly these fields, in any order. Without it PostgreSQL and SQLite refuse the call, MySQL inserts another record each time, and MongoDB when two callers come at once.
+- The record has a value in each of these fields. 0 and an empty text are values, but a field with `omitempty` is not stored when it is empty, and MongoDB and the mock refuse that.
+- Another unique index that refuses the record is `AlreadyExists`. On SQL a transaction can go on after it.
+- In a transaction on MongoDB nobody waits for another one that writes the same record: of several at once one gets through, and the others are `Aborted`, as with every write there. Begin such a transaction again.
+- `Upsert` does not say which of the two it did. On MongoDB it is two steps, of which one does something: a change, else an insert. They are tried again when another caller comes between them, up to ten times, then it is `Aborted`.
+
 ## Errors
 
 Every backend reports failures as gRPC status errors with the same codes, so a handler can return them unchanged and a repository can branch on them:
@@ -176,10 +202,11 @@ Every backend reports failures as gRPC status errors with the same codes, so a h
 |---|---|---|
 | `NotFound` | no record matches | `database.IsNotFound` |
 | `AlreadyExists` | a unique key is taken (needs the unique index) | `database.IsAlreadyExists` |
-| `Aborted` | the write lost a race: version mismatch, serialization failure, deadlock. Read again and retry. ([AIP-154](https://google.aip.dev/154) prescribes `ABORTED` for an etag mismatch.) | `database.IsConflict` |
-| `InvalidArgument` | bad page token, negative page size, empty scope | `database.IsInvalidPageToken` |
-| `Canceled`, `DeadlineExceeded` | the context ended | |
-| `Unimplemented` | the backend lacks an optional capability | |
+| `Aborted` | the write lost a race: version mismatch, serialization failure, deadlock, a lock that did not come. Read again and retry. ([AIP-154](https://google.aip.dev/154) prescribes `ABORTED` for an etag mismatch.) | `database.IsConflict` |
+| `InvalidArgument` | bad page token, negative page size, empty scope, a value that a field cannot have | `database.IsInvalidPageToken` |
+| `Canceled`, `DeadlineExceeded` | the context ended; `DeadlineExceeded` also when the server gives up a statement (`statement_timeout`, `max_execution_time`) | |
+| `Unavailable` | the server is not there, shuts down, or takes no more connections | |
+| `Unimplemented` | the backend lacks an optional capability, or has no such condition | |
 
 ## Repositories
 
@@ -288,7 +315,7 @@ page, err := notes.Scope(owner).List(ctx, database.ListRequest{
 ```
 
 - The order is `Schema.OrderBy` (or `ListRequest.OrderBy`), always ending in the key, so it is total. Order fields must be strings, numbers, bools or `time.Time` (not pointers: a keyset has no place for NULL); other types are refused by `NewCollection` and by `List`.
-- The position is the last record of the page, not an offset: records created or deleted while a client pages never shift or repeat later pages. Create the matching index, e.g. `(owner, create_time DESC, id DESC)`.
+- The position is the last record of the page, not an offset: records created or deleted while a client pages never shift or repeat later pages. Create the matching index, e.g. `(owner, create_time DESC, id DESC)`. An order in one direction reads the least: in both, PostgreSQL and SQLite read again on each page what has the same first value.
 - Tokens are opaque (AES-GCM sealed) and bound to the query: a token that was altered, or is used with another scope, filter or order, is `InvalidArgument` (`database.IsInvalidPageToken`). The page size may change between pages.
 - Set `Schema.TokenKey` (the same secret on every replica) to make tokens unforgeable. Without it they are sealed with a constant of the library: still opaque and still bound to the query, but forgeable by somebody who reads the source. That is acceptable when a position is not sensitive, because scope and filter are applied by the server on every page.
 - Tokens do not expire and are not valid across a change of `TokenKey`.
@@ -306,7 +333,7 @@ page, err := query.PageQuery[User](ctx, db, "users", &database.PageQueryRequest{
 })
 ```
 
-For exports and batch jobs, iterate with `FindRows` to keep memory flat.
+For exports and batch jobs, iterate with `FindRows` to keep memory flat, and look at the error of `Close` after the loop: it says when something has ended the records before the last one.
 
 ## Counters
 
@@ -375,6 +402,32 @@ err := database.Transact(ctx, db, func(ctx context.Context, tx database.Database
 
 Most single-record writes do not need a transaction: compare-and-swap on a version is cheaper and works on a standalone MongoDB too.
 
+### Locks
+
+What a transaction has read may be changed by others before it writes. `database.WithLock` returns a handle of the same transaction whose reads (`Find`, `FindOne`, `FindAfter`, `FindRows`, page queries, `Repo.Get`, `Repo.List`) lock the records that they return, until the transaction ends. Others can read them, but not change, delete or lock them.
+
+- `database.ForUpdate` waits for a record that somebody else has locked, and reads what that one has made of it.
+- `database.SkipLocked` leaves such records out. This is how several workers take from one queue:
+
+```go
+err := database.Transact(ctx, db, func(ctx context.Context, tx database.Database) error {
+	queue, err := database.WithLock(tx, database.SkipLocked)
+	if err != nil {
+		return err
+	}
+	var jobs []*Job
+	if err := queue.Find(ctx, "jobs", database.C{{Key: "state", Value: "open"}}, []string{"create_time"}, 10, &jobs); err != nil {
+		return err
+	}
+	for _, job := range jobs { // nobody else has them
+		...
+	}
+	return nil // the commit releases them
+})
+```
+
+Such a queue needs an index on the fields of its conditions followed by those of its order, here `(state, create_time)`. MySQL locks every record that it looks at, and without this index it looks at all of them. Outside of a transaction `WithLock` is `FailedPrecondition`. On SQLite it has nothing to do, because a transaction is alone from its beginning. On MongoDB and in the mock it is `Unimplemented`: there, take a job with an update that asks for its state (`{state: open}` → `taken`), which only one caller wins.
+
 ## Readiness, tracing and metrics
 
 ```go
@@ -387,7 +440,7 @@ Every `Repo` operation runs in an OpenTelemetry client span named `<operation> <
 
 ## Testing
 
-- Unit-test services against the mock: `database.New(ctx, "mock://local/"+t.Name())`. It implements unique indexes (after `EnsureIndexes`), range and `Contains` conditions, changes in one step, keyset queries and rollback, and returns the same error codes as the real engines.
+- Unit-test services against the mock: `database.New(ctx, "mock://local/"+t.Name())`. It implements unique indexes (after `EnsureIndexes`), range conditions and conditions on lists, changes in one step, `InsertNew` and `Upsert`, keyset queries and rollback, and returns the same error codes as the real engines. It has no locks: test code that uses `WithLock` with SQLite.
 - [`dependencies/database/dbtest`](../../dependencies/database/dbtest/dbtest.go) is the conformance suite every backend of this module passes: CRUD and error codes, conditions, changes in one step, scoping, compare-and-swap under concurrent writers, keyset paging and tokens, transactions, closing (for a backend of your own, set `Options.Open`). Run it against real engines with
 
   ```bash

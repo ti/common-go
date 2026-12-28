@@ -1,9 +1,9 @@
 package mongo
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -29,40 +29,54 @@ func (m *Mongo) GetDatabase(_ context.Context, project string) (database.Databas
 	}, nil
 }
 
-// Insert insert many data
+// Insert writes a record, or each one of a slice, as InsertOne does. When one of
+// them fails, none is written: they are one transaction. A server that has none, one
+// without a replica set, writes the others, and BulkError tells which are missing.
 func (m *Mongo) Insert(ctx context.Context, table string, docs any) (count int, err error) {
-	ctx = m.sessionContext(ctx)
 	data := reflect.ValueOf(docs)
-	isSlice := data.Kind() == reflect.Slice
-	if !isSlice {
-		err = m.InsertOne(ctx, table, docs)
-		count = 1
-		return
+	if data.Kind() != reflect.Slice {
+		if err = m.InsertOne(ctx, table, docs); err != nil {
+			return 0, err
+		}
+		return 1, nil
 	}
-	dataLen := data.Len()
-	if dataLen == 0 {
+	if data.Len() == 0 {
 		return 0, errors.New("no insert data found")
 	}
-	if dataLen == 1 {
-		err = m.InsertOne(ctx, table, data.Index(0).Interface())
-		count = 1
-		return
-	}
-	col := m.Collection(table)
-	mgoDocs := make([]any, dataLen)
-	for i := range dataLen {
-		mgoDocs[i] = m.transformData(data.Index(i).Interface(), false)
-	}
-	ret, err := col.InsertMany(ctx, mgoDocs, options.InsertMany().SetOrdered(false))
-	if err != nil {
-		ok, errResp := getBulkError(err)
-		if ok {
-			return dataLen - len(errResp.Elements), errResp
+	records := make([]any, data.Len())
+	for i := range records {
+		if records[i], err = m.transformData(data.Index(i).Interface(), false); err != nil {
+			return 0, err
 		}
-		err = convertToStatusError(table, err)
-		return
 	}
-	return len(ret.InsertedIDs), nil
+	ctx, col := m.sessionContext(ctx), m.Collection(table)
+	if len(records) == 1 || m.session != nil {
+		_, err = col.InsertMany(ctx, records)
+	} else {
+		err = m.UseSession(ctx, func(ctx context.Context) error {
+			_, err := mongo.SessionFromContext(ctx).WithTransaction(ctx, func(ctx context.Context) (any, error) {
+				return col.InsertMany(ctx, records)
+			})
+			return err
+		})
+		if hasNoTransactions(err) {
+			_, err = col.InsertMany(ctx, records, options.InsertMany().SetOrdered(false))
+			if ok, errResp := getBulkError(err); ok {
+				return len(records) - len(errResp.Elements), errResp
+			}
+		}
+	}
+	if err != nil {
+		return 0, convertToStatusError(table, err)
+	}
+	return len(records), nil
+}
+
+// hasNoTransactions: a server alone has none (IllegalOperation), and in the ones of
+// some servers no collection can be made (OperationNotSupportedInTransaction).
+func hasNoTransactions(err error) bool {
+	se, ok := errors.AsType[mongo.ServerError](err)
+	return ok && (se.HasErrorCode(20) || se.HasErrorCode(263))
 }
 
 func convertToStatusError(table string, err error) error {
@@ -71,6 +85,9 @@ func convertToStatusError(table string, err error) error {
 	}
 	if ctxErr := database.ContextError(err); ctxErr != nil {
 		return status.Errorf(status.Code(ctxErr), "%s error for %s", table, err.Error())
+	}
+	if _, ok := errors.AsType[mongo.MarshalError](err); ok {
+		return status.Errorf(codes.InvalidArgument, "%s: %s", table, err)
 	}
 	if isTransientTransactionError(err) || errors.Is(err, errOvertaken) {
 		return status.Errorf(codes.Aborted, "%s write conflict: %s", table, err.Error())
@@ -81,6 +98,12 @@ func convertToStatusError(table string, err error) error {
 	if IsNotFoundError(err) {
 		return status.Errorf(codes.NotFound, "%s may not found", table)
 	}
+	if mongo.IsTimeout(err) {
+		return status.Errorf(codes.DeadlineExceeded, "%s took too long: %s", table, err)
+	}
+	if isDisconnected(err) {
+		return status.Errorf(codes.Unavailable, "%s db error %s", table, err)
+	}
 	return status.Errorf(codes.Internal, "%s db error %s", table, err)
 }
 
@@ -88,15 +111,12 @@ func convertToStatusError(table string, err error) error {
 func (m *Mongo) InsertOne(ctx context.Context, table string, data any) error {
 	ctx = m.sessionContext(ctx)
 	col := m.Collection(table)
-	doc := m.transformData(data, false)
-	_, err := col.InsertOne(ctx, doc)
+	doc, err := m.transformData(data, false)
 	if err != nil {
-		if IsConflictError(err) {
-			return status.Errorf(codes.AlreadyExists, "%s may already exists for %s", table, err)
-		}
-		return status.Errorf(codes.Internal, "create %s db error %s", table, err)
+		return err
 	}
-	return nil
+	_, err = col.InsertOne(ctx, doc)
+	return convertToStatusError(table, err)
 }
 
 // Update update data
@@ -105,7 +125,11 @@ func (m *Mongo) Update(ctx context.Context, table string, conds database.C, data
 	if err != nil {
 		return 0, err
 	}
-	modified, err := m.updateMany(m.sessionContext(ctx), table, getCondition(m.project, conds), u)
+	filter, err := getCondition(m.project, conds)
+	if err != nil {
+		return 0, err
+	}
+	modified, err := m.updateMany(m.sessionContext(ctx), table, filter, u)
 	if err != nil {
 		return 0, convertToStatusError(table, err)
 	}
@@ -118,7 +142,11 @@ func (m *Mongo) UpdateOne(ctx context.Context, table string, conds database.C, d
 	if err != nil {
 		return 0, err
 	}
-	ret, err := m.updateOne(m.sessionContext(ctx), table, getCondition(m.project, conds), u)
+	filter, err := getCondition(m.project, conds)
+	if err != nil {
+		return 0, err
+	}
+	ret, err := m.updateOne(m.sessionContext(ctx), table, filter, u)
 	if err != nil {
 		return 0, convertToStatusError(table, err)
 	}
@@ -132,8 +160,14 @@ func (m *Mongo) UpdateOne(ctx context.Context, table string, conds database.C, d
 func (m *Mongo) ReplaceOne(ctx context.Context, table string, conds database.C, data any) (count int, err error) {
 	ctx = m.sessionContext(ctx)
 	col := m.Collection(table)
-	doc := m.transformData(data, false)
-	filter := getCondition(m.project, conds)
+	doc, err := m.transformData(data, false)
+	if err != nil {
+		return 0, err
+	}
+	filter, err := getCondition(m.project, conds)
+	if err != nil {
+		return 0, err
+	}
 	ret, err := col.ReplaceOne(ctx, filter, doc, options.Replace().SetUpsert(true))
 	if err != nil {
 		return 0, convertToStatusError(table, err)
@@ -187,17 +221,21 @@ func (m *Mongo) Replace(ctx context.Context, table string, indexKeys []string, d
 // getFilterByIndexKeys is the document that data becomes, and the filter for the
 // one with the same values in the index keys.
 func (m *Mongo) getFilterByIndexKeys(table string, indexKeys []string, data any) (filter, doc bson.D, err error) {
-	hasAnonymous := reflect.ValueOf(data).Elem().Type().Field(0).Anonymous
-	doc = transformDocument(data, m.project, hasAnonymous)
+	if data, err = m.transformData(data, true); err != nil {
+		return nil, nil, err
+	}
+	doc = data.(bson.D)
 	conds := make(database.C, len(indexKeys))
 	for i, key := range indexKeys {
 		at := slices.IndexFunc(doc, func(e bson.E) bool { return e.Key == key })
-		if at < 0 {
-			return nil, nil, status.Errorf(codes.InvalidArgument, "replace %s: the record has no %s", table, key)
+		if at < 0 || doc[at].Value == nil {
+			// null would find every record that has none.
+			return nil, nil, status.Errorf(codes.InvalidArgument, "%s: the record has no value in the key %q", table, key)
 		}
 		conds[i] = database.CE{Key: key, Value: doc[at].Value}
 	}
-	return getCondition(m.project, conds), doc, nil
+	filter, err = getCondition(m.project, conds)
+	return filter, doc, err
 }
 
 func getBulkError(err error) (ok bool, errorBulk *database.BulkError) {
@@ -221,7 +259,10 @@ func getBulkError(err error) (ok bool, errorBulk *database.BulkError) {
 func (m *Mongo) Delete(ctx context.Context, table string, conds database.C) (int, error) {
 	ctx = m.sessionContext(ctx)
 	col := m.Collection(table)
-	filter := getCondition(m.project, conds)
+	filter, err := getCondition(m.project, conds)
+	if err != nil {
+		return 0, err
+	}
 	ret, err := col.DeleteMany(ctx, filter)
 	if err != nil {
 		return 0, convertToStatusError(table, err)
@@ -233,7 +274,10 @@ func (m *Mongo) Delete(ctx context.Context, table string, conds database.C) (int
 func (m *Mongo) DeleteOne(ctx context.Context, table string, conds database.C) (int, error) {
 	ctx = m.sessionContext(ctx)
 	col := m.Collection(table)
-	filter := getCondition(m.project, conds)
+	filter, err := getCondition(m.project, conds)
+	if err != nil {
+		return 0, err
+	}
 	ret, err := col.DeleteOne(ctx, filter)
 	if err != nil {
 		return 0, convertToStatusError(table, err)
@@ -250,10 +294,13 @@ func (m *Mongo) Find(ctx context.Context, table string, conds database.C, order 
 	if err != nil {
 		return err
 	}
-	filter := getCondition(m.project, conds)
+	filter, err := getCondition(m.project, conds)
+	if err != nil {
+		return err
+	}
 	rows, err := m.findRows(ctx, table, filter, order, limit, eleType)
 	if err != nil {
-		return convertToStatusError(table, err)
+		return err
 	}
 	return collectRows(table, rows, arryPtr)
 }
@@ -293,6 +340,9 @@ func collectRows(table string, rows database.Row, arrayPtr any) error {
 		}
 		value = reflect.Append(value, item)
 	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
 	valuePtr.Elem().Set(value)
 	return nil
 }
@@ -301,9 +351,12 @@ func collectRows(table string, rows database.Row, arrayPtr any) error {
 func (m *Mongo) FindOne(ctx context.Context, table string, conds database.C, data any) error {
 	ctx = m.sessionContext(ctx)
 	col := m.Collection(table)
-	filter := getCondition(m.project, conds)
+	filter, err := getCondition(m.project, conds)
+	if err != nil {
+		return err
+	}
 	result := col.FindOne(ctx, filter)
-	err := result.Err()
+	err = result.Err()
 	if err != nil {
 		return convertToStatusError(table, err)
 	}
@@ -334,9 +387,11 @@ func (m *Mongo) FindOne(ctx context.Context, table string, conds database.C, dat
 func (m *Mongo) FindRows(ctx context.Context, table string, conds database.C, sortBy []string, limit int,
 	data any,
 ) (database.Row, error) {
-	ctx = m.sessionContext(ctx)
-	elemType := reflect.TypeOf(data).Elem()
-	return m.findRows(ctx, table, getCondition(m.project, conds), sortBy, limit, elemType)
+	filter, err := getCondition(m.project, conds)
+	if err != nil {
+		return nil, err
+	}
+	return m.findRows(m.sessionContext(ctx), table, filter, sortBy, limit, reflect.TypeOf(data).Elem())
 }
 
 // findRows find rows
@@ -373,39 +428,36 @@ func (m *Mongo) findRows(ctx context.Context, table string, filter bson.D, sortB
 	}
 	cur, err := col.Find(ctx, filter, opts)
 	if err != nil {
-		if IsNotFoundError(err) {
-			return nil, status.Errorf(codes.NotFound, "%s not found", table)
-		}
-		return nil, status.Errorf(codes.Internal, "db error %s", err.Error())
+		return nil, convertToStatusError(table, err)
 	}
-	return &monogRow{cur: cur, ctx: ctx, dataType: elemType}, nil
+	return &monogRow{cur: cur, ctx: ctx, table: table, dataType: elemType}, nil
 }
 
 // Exist check if cond exist
 func (m *Mongo) Exist(ctx context.Context, table string, conds database.C) (bool, error) {
 	ctx = m.sessionContext(ctx)
 	col := m.Collection(table)
-	filter := getCondition(m.project, conds)
-	err := col.FindOne(ctx, filter).Err()
+	filter, err := getCondition(m.project, conds)
 	if err != nil {
-		if IsNotFoundError(err) {
-			return false, nil
-		}
 		return false, err
 	}
-	return true, nil
+	err = col.FindOne(ctx, filter).Err()
+	if IsNotFoundError(err) {
+		return false, nil
+	}
+	return err == nil, convertToStatusError(table, err)
 }
 
 // Count data.
 func (m *Mongo) Count(ctx context.Context, table string, conds database.C) (int64, error) {
 	ctx = m.sessionContext(ctx)
 	col := m.Collection(table)
-	filter := getCondition(m.project, conds)
-	ret, err := col.CountDocuments(ctx, filter)
+	filter, err := getCondition(m.project, conds)
 	if err != nil {
-		return 0, status.Errorf(codes.Internal, "count %s error %s", table, err)
+		return 0, err
 	}
-	return ret, nil
+	ret, err := col.CountDocuments(ctx, filter)
+	return ret, convertToStatusError(table, err)
 }
 
 // IncrCounter adds count to a counter. A counter that does not exist yet
@@ -414,12 +466,7 @@ func (m *Mongo) Count(ctx context.Context, table string, conds database.C) (int6
 func (m *Mongo) IncrCounter(ctx context.Context, counterTable, key string, start, count int64) error {
 	ctx = m.sessionContext(ctx)
 	col := m.Collection(counterTable)
-	filter := getCondition(m.project, database.C{
-		{
-			Key:   "key",
-			Value: key,
-		},
-	})
+	filter := m.counter(key)
 	var docsNew counter
 	err := col.FindOneAndUpdate(ctx, filter, bson.M{"$inc": bson.M{"count": count}}).Decode(&docsNew)
 	if err != nil {
@@ -445,6 +492,15 @@ func (m *Mongo) IncrCounter(ctx context.Context, counterTable, key string, start
 	return nil
 }
 
+// counter is the filter for a counter.
+func (m *Mongo) counter(key string) bson.D {
+	filter := bson.D{{Key: "key", Value: key}}
+	if m.project != "" {
+		filter = append(bson.D{{Key: fieldProject, Value: m.project}}, filter...)
+	}
+	return filter
+}
+
 // counter
 type counter struct {
 	ID      bson.ObjectID `bson:"_id,omitempty"`
@@ -458,12 +514,7 @@ type counter struct {
 func (m *Mongo) DecrCounter(ctx context.Context, counterTable, key string, count int64) error {
 	ctx = m.sessionContext(ctx)
 	col := m.Collection(counterTable)
-	filter := getCondition(m.project, database.C{
-		{
-			Key:   "key",
-			Value: key,
-		},
-	})
+	filter := m.counter(key)
 	// A counter that does not exist matches nothing and stays absent. One
 	// that reaches zero or less stays: it used to be deleted here, in a
 	// second step that could drop an increment made in between, and the
@@ -480,20 +531,12 @@ func (m *Mongo) GetCounter(ctx context.Context, counterTable, key string) (int64
 	ctx = m.sessionContext(ctx)
 	col := m.Collection(counterTable)
 	doc := counter{}
-	filter := getCondition(m.project, database.C{
-		{
-			Key:   "key",
-			Value: key,
-		},
-	})
+	filter := m.counter(key)
 	err := col.FindOne(ctx, filter).Decode(&doc)
-	if err != nil {
-		if IsNotFoundError(err) {
-			return 0, nil
-		}
-		return 0, err
+	if IsNotFoundError(err) {
+		return 0, nil
 	}
-	return doc.Count, nil
+	return doc.Count, convertToStatusError(counterTable, err)
 }
 
 // StartTransaction start transaction
@@ -536,7 +579,7 @@ func (s *sessionTransaction) Commit() error {
 	ctx, cancel := s.endContext()
 	defer cancel()
 	defer s.session.EndSession(ctx)
-	return s.session.CommitTransaction(ctx)
+	return convertToStatusError("transaction", s.session.CommitTransaction(ctx))
 }
 
 // Rollback implements database.Transaction
@@ -567,9 +610,9 @@ const fieldProject = "project"
 // names a field once: what a server makes of a second one with the same name is
 // not defined. Several conditions on one field are therefore one document of
 // operators, {a: {$gt: x, $lte: y}}, and what has no place in it goes into $and.
-func getCondition(projectID string, conds database.C) bson.D {
+func getCondition(projectID string, conds database.C) (bson.D, error) {
 	var (
-		filter bson.D
+		filter = bson.D{}
 		rest   bson.A
 	)
 	if projectID != "" {
@@ -577,7 +620,15 @@ func getCondition(projectID string, conds database.C) bson.D {
 	}
 	operators := map[string]bool{} // the fields of filter whose value is a document of operators
 	for _, v := range conds {
-		e, operator := conditionElement(v)
+		if v.C == database.ContainsAll {
+			if members, err := v.Members(); err == nil && len(members) == 0 {
+				continue // every record has all of nothing; $all would find none
+			}
+		}
+		e, operator, err := conditionElement(v)
+		if err != nil {
+			return nil, err
+		}
 		i := slices.IndexFunc(filter, func(have bson.E) bool { return have.Key == e.Key })
 		switch {
 		case i < 0:
@@ -593,7 +644,7 @@ func getCondition(projectID string, conds database.C) bson.D {
 	if len(rest) > 0 {
 		filter = bson.D{{Key: "$and", Value: append(bson.A{filter}, rest...)}}
 	}
-	return filter
+	return filter, nil
 }
 
 var conditionOperators = map[database.Condition]string{
@@ -604,11 +655,14 @@ var conditionOperators = map[database.Condition]string{
 	database.Gte: "$gte",
 	database.In:  "$in",
 	database.Nin: "$nin",
+
+	database.ContainsAll: "$all",
+	database.ContainsAny: "$in",
 }
 
 // conditionElement is one condition, and whether its value is a document with
 // an operator.
-func conditionElement(v database.CE) (e bson.E, operator bool) {
+func conditionElement(v database.CE) (e bson.E, operator bool, err error) {
 	if alternatives, ok := v.Alternatives(); ok {
 		// $or needs an alternative; "in the empty set" is false for every document.
 		if len(alternatives) == 0 {
@@ -616,64 +670,54 @@ func conditionElement(v database.CE) (e bson.E, operator bool) {
 		}
 		filters := make(bson.A, len(alternatives))
 		for i, alternative := range alternatives {
-			filters[i] = getCondition("", alternative)
+			if filters[i], err = getCondition("", alternative); err != nil {
+				return e, false, err
+			}
 		}
-		return bson.E{Key: "$or", Value: filters}, false
+		return bson.E{Key: "$or", Value: filters}, false, nil
 	}
 	key := fixQueryKey(v.Key)
-	if name, ok := conditionOperators[v.C]; ok {
-		return bson.E{Key: key, Value: bson.D{{Key: name, Value: v.Value}}}, true
+	switch v.C {
+	case database.ContainsAll, database.ContainsAny:
+		if v.Value, err = v.Members(); err != nil {
+			return e, false, err
+		}
+	case database.Contains:
+		// Equality with a list holds when one of its members is equal. With null it
+		// would hold for a record without a list.
+		if v.Value == nil {
+			return bson.E{Key: key, Value: bson.D{{Key: "$elemMatch", Value: bson.D{{Key: "$eq", Value: nil}}}}}, true, nil
+		}
 	}
-	// Eq; and Contains, because equality with an array field holds when any of
-	// its elements equals the value.
-	return bson.E{Key: key, Value: v.Value}, false
+	if name, ok := conditionOperators[v.C]; ok {
+		return bson.E{Key: key, Value: bson.D{{Key: name, Value: v.Value}}}, true, nil
+	}
+	return bson.E{Key: key, Value: v.Value}, false, nil
 }
 
 func convertDocs(src database.D) bson.D {
 	result := make(bson.D, len(src))
 	for i, v := range src {
-		// {"-groups[*].id": "role"} means remove the groups if groups[*].id = role
-		if strings.HasPrefix(v.Key, "-") {
-			result[i].Key = "$pull"
-			dot := strings.Index(v.Key, ".")
-			subArrayIndex := strings.Index(v.Key, "[")
-			if dot < 0 || subArrayIndex < 0 {
-				slog.Warn("cannot convert to -key[*].subKey pattern", "key", v.Key)
-				continue
+		result[i] = bson.E{Key: v.Key, Value: v.Value}
+		if ts, ok := v.Value.(*timestamppb.Timestamp); ok {
+			if result[i].Value = nil; ts != nil {
+				result[i].Value = ts.AsTime()
 			}
-			jsonKey := v.Key[1:subArrayIndex]
-			jsonSubKey := v.Key[dot+1:]
-			result[i].Value = bson.D{{
-				Key: jsonKey,
-				Value: bson.D{{
-					Key:   jsonSubKey,
-					Value: v.Value,
-				}},
-			}}
-			continue
-		}
-		result[i].Key = v.Key
-		valueType := reflect.TypeOf(v.Value)
-		if valueType == timestampPtrType {
-			result[i].Value = v.Value.(*timestamppb.Timestamp).AsTime()
-		} else {
-			result[i].Value = v.Value
 		}
 	}
 	return result
 }
 
-var timestampPtrType = reflect.TypeFor[*timestamppb.Timestamp]()
-
 type monogRow struct {
 	cur      *mongo.Cursor
 	ctx      context.Context
+	table    string
 	dataType reflect.Type
 }
 
 // Close implements database.Row
 func (m *monogRow) Close() error {
-	return m.cur.Close(m.ctx)
+	return convertToStatusError(m.table, cmp.Or(m.cur.Err(), m.cur.Close(m.ctx)))
 }
 
 // Decode implements database.Row

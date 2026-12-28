@@ -1,13 +1,21 @@
 package sql
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"reflect"
+	"regexp"
 	"strings"
 	"time"
+
+	gomysql "github.com/go-sql-driver/mysql"
 
 	"github.com/ti/common-go/dependencies/mongo/codecs"
 
@@ -29,7 +37,6 @@ const (
 	queryAnd          = "AND "
 	queryJoinAnd      = " AND "
 	queryKey          = "`key` = ?"
-	queryAppendValues = ") VALUES ("
 	queryFieldProject = "`project`,"
 	limit1            = " LIMIT 1"
 	lenLayoutDateTime = len(time.DateTime)
@@ -37,84 +44,10 @@ const (
 
 var (
 	timeType         = reflect.TypeFor[time.Time]()
+	timePtrType      = reflect.TypeFor[*time.Time]()
 	timestampPtrType = reflect.TypeFor[*timestamppb.Timestamp]()
 	boolPtrType      = reflect.TypeFor[*wrapperspb.BoolValue]()
 )
-
-// InsertOne insert one data
-func (s *SQL) InsertOne(ctx context.Context, table string, data any) (err error) {
-	if err = checkTable(table); err != nil {
-		return err
-	}
-	var query strings.Builder
-	fmt.Fprintf(&query, "INSERT INTO `%s` (", table)
-	if s.project != "" {
-		query.WriteString(queryFieldProject)
-	}
-	querys, args := TransformSQLArgs(s.scheme, data, false, s.location())
-	query.WriteString(strings.Join(querys, ","))
-	query.WriteString(queryAppendValues)
-	if s.project != "" {
-		args = append([]any{s.project}, args...)
-	}
-	query.WriteString(strings.TrimSuffix(strings.Repeat("?,", len(args)), ","))
-	query.WriteString(`)`)
-	_, err = s.ExecQuery(ctx, query.String(), args...)
-	return
-}
-
-// Insert  single data or slice
-func (s *SQL) Insert(ctx context.Context, table string, docs any) (count int, err error) {
-	data := reflect.ValueOf(docs)
-	isSlice := data.Kind() == reflect.Slice
-	if !isSlice {
-		err = s.InsertOne(ctx, table, docs)
-		count = 1
-		return
-	}
-	if data.Len() == 0 {
-		return 0, errors.New("no insert data found")
-	}
-	if err = checkTable(table); err != nil {
-		return 0, err
-	}
-	querys, args := TransformSQLArgs(s.scheme, data.Index(0).Interface(),
-		false, s.location())
-	var query strings.Builder
-	fmt.Fprintf(&query, "INSERT INTO `%s` (", table)
-	if s.project != "" {
-		query.WriteString(queryFieldProject)
-	}
-	query.WriteString(strings.Join(querys, ","))
-	query.WriteString(") VALUES ")
-	var values strings.Builder
-	values.WriteString("(")
-	if s.project != "" {
-		values.WriteString("?,")
-	}
-	for i := range len(args) {
-		if i > 0 {
-			values.WriteString(",")
-		}
-		values.WriteString("?")
-	}
-	values.WriteString(")")
-	if s.project != "" {
-		args = append([]any{s.project}, args...)
-	}
-	queryValues := values.String()
-	query.WriteString(queryValues)
-	for i := 1; i < data.Len(); i++ {
-		_, dataArgs := TransformSQLArgs(s.scheme, data.Index(i).Interface(),
-			false, s.location())
-		if s.project != "" {
-			args = append(args, s.project)
-		}
-		args = append(args, dataArgs...)
-		query.WriteString("," + queryValues)
-	}
-	return s.ExecQuery(ctx, query.String(), args...)
-}
 
 var (
 	databaseDocType = reflect.TypeFor[database.D]()
@@ -145,12 +78,15 @@ func (s *SQL) update(ctx context.Context, table string, conds database.C, d any,
 			})
 		}
 	} else {
-		doc = TransformDocument(s.scheme, d, keepEmpty)
+		var err error
+		if doc, err = columnsOf(s.scheme, d, keepEmpty); err != nil {
+			return 0, err
+		}
 	}
 	if err := errors.Join(checkTable(table), checkSet(doc)); err != nil {
 		return 0, err
 	}
-	querySet, args, err := convertDocsToSet(s.scheme, s.compactMode, doc)
+	querySet, args, err := convertDocsToSet(s.scheme, s.compactMode, table, doc)
 	if err != nil {
 		return 0, err
 	}
@@ -203,8 +139,7 @@ func (s *SQL) Replace(ctx context.Context, table string, indexKeys []string, doc
 	}
 	isSlice := data.Kind() == reflect.Slice
 	if !isSlice {
-		conds, doc := s.getFilterByIndexKeys(indexKeysMap, docs)
-		return s.replace(ctx, table, conds, doc)
+		return s.replace(ctx, table, indexKeysMap, docs)
 	}
 	errResp := &database.BulkError{}
 	dataLen := data.Len()
@@ -212,9 +147,8 @@ func (s *SQL) Replace(ctx context.Context, table string, indexKeys []string, doc
 		return 0, errors.New("no insert data found")
 	}
 	for i := range dataLen {
-		conds, doc := s.getFilterByIndexKeys(indexKeysMap, data.Index(i).Interface())
 		// TODO: performance optimization
-		n, err := s.replace(ctx, table, conds, doc)
+		n, err := s.replace(ctx, table, indexKeysMap, data.Index(i).Interface())
 		if err != nil {
 			errResp.Elements = append(errResp.Elements, &database.BulkElement{
 				Index:   i,
@@ -229,10 +163,14 @@ func (s *SQL) Replace(ctx context.Context, table string, indexKeys []string, doc
 	return
 }
 
-// replace writes doc over the records that conds find, and returns how many they
-// are. MySQL leaves out those that already are what doc says, so when it answers
-// that there is none, they are counted.
-func (s *SQL) replace(ctx context.Context, table string, conds database.C, doc database.D) (int, error) {
+// replace writes data over the records with the same values in the index keys, and
+// returns how many they are. MySQL leaves out those that already are what data says,
+// so when it answers that there is none, they are counted.
+func (s *SQL) replace(ctx context.Context, table string, indexKeysMap map[string]int, data any) (int, error) {
+	conds, doc, err := s.getFilterByIndexKeys(table, indexKeysMap, data)
+	if err != nil {
+		return 0, err
+	}
 	n, err := s.update(ctx, table, conds, doc, true)
 	if err != nil || n > 0 || s.scheme != schemeMysql {
 		return n, err
@@ -241,17 +179,24 @@ func (s *SQL) replace(ctx context.Context, table string, conds database.C, doc d
 	return int(there), err
 }
 
-func (s *SQL) getFilterByIndexKeys(indexKeysMap map[string]int, data any) (database.C, database.D) {
-	doc := TransformDocument(s.scheme, data, true)
-	indexValues := make([]any, len(indexKeysMap))
+func (s *SQL) getFilterByIndexKeys(table string, indexKeysMap map[string]int, data any) (database.C, database.D, error) {
+	doc, err := columnsOf(s.scheme, data, true)
+	if err != nil {
+		return nil, nil, err
+	}
 	conds := make(database.C, len(indexKeysMap))
 	for _, field := range doc {
-		if iDoc, ok := indexKeysMap[field.Key]; ok {
-			indexValues[iDoc] = field.Value
-			conds[iDoc] = database.CE{Key: field.Key, Value: field.Value}
+		i, ok := indexKeysMap[field.Key]
+		if !ok {
+			continue
 		}
+		if field.Value == nil {
+			// It would find every record that has none.
+			return nil, nil, status.Errorf(codes.InvalidArgument, "replace %s: the record has no value in %s", table, field.Key)
+		}
+		conds[i] = database.CE{Key: field.Key, Value: field.Value}
 	}
-	return conds, doc
+	return conds, doc, nil
 }
 
 // FindOne find one data
@@ -266,14 +211,14 @@ func (s *SQL) FindOne(ctx context.Context, table string, conds database.C, data 
 	if where != "" {
 		query += " WHERE " + where
 	}
-	query += limit1
+	query += limit1 + s.lockSQL()
 	row := s.QueryRowContext(ctx, query, conArgs...)
 	if err := row.Err(); err != nil {
-		return convertSQLError(s.scheme, err)
+		return s.failure(ctx, err)
 	}
 	convertNullScanner(args)
 	if err := row.Scan(args...); err != nil {
-		return convertSQLError(s.scheme, err)
+		return s.failure(ctx, err)
 	}
 
 	return decodeExs(s.scheme, exs, s.location())
@@ -289,7 +234,7 @@ func (s *SQL) Find(ctx context.Context, table string, conds database.C, order []
 	if err != nil {
 		return err
 	}
-	return collectRows(rows, arryPtr)
+	return s.collectRows(ctx, rows, arryPtr)
 }
 
 // sliceElem returns the struct type of the elements of a *[]T or *[]*T.
@@ -309,7 +254,7 @@ func sliceElem(arrayPtr any) (elem reflect.Type, pointers bool, err error) {
 }
 
 // collectRows decodes all rows into *[]T or *[]*T and closes them.
-func collectRows(rows database.Row, arrayPtr any) error {
+func (s *SQL) collectRows(ctx context.Context, rows *DataRows, arrayPtr any) error {
 	defer func() {
 		_ = rows.Close()
 	}()
@@ -330,6 +275,9 @@ func collectRows(rows database.Row, arrayPtr any) error {
 		}
 		value = reflect.Append(value, item)
 	}
+	if err := rows.Err(); err != nil {
+		return s.failure(ctx, err)
+	}
 	valuePtr.Elem().Set(value)
 	return nil
 }
@@ -348,7 +296,7 @@ func (s *SQL) Count(ctx context.Context, table string, conds database.C) (int64,
 	var count int64
 	err = s.QueryRowContext(ctx, query, conArgs...).Scan(&count)
 	if err != nil {
-		return 0, convertSQLError(s.scheme, err)
+		return 0, s.failure(ctx, err)
 	}
 	return count, nil
 }
@@ -357,14 +305,17 @@ func (s *SQL) Count(ctx context.Context, table string, conds database.C) (int64,
 func (s *SQL) FindRows(ctx context.Context, table string, conds database.C, sortBy []string,
 	limit int, data any,
 ) (database.Row, error) {
-	eleType := reflect.TypeOf(data).Elem()
-	return s.findRows(ctx, table, conds, sortBy, limit, eleType)
+	rows, err := s.findRows(ctx, table, conds, sortBy, limit, reflect.TypeOf(data).Elem())
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 // findRows find rows data
 func (s *SQL) findRows(ctx context.Context, table string, conds database.C,
 	sortBy []string, limit int, eleType reflect.Type,
-) (database.Row, error) {
+) (*DataRows, error) {
 	where, conArgs, err := s.where(conds)
 	if err != nil {
 		return nil, err
@@ -376,7 +327,7 @@ func (s *SQL) findRows(ctx context.Context, table string, conds database.C,
 // [ORDER BY sortBy] [LIMIT limit].
 func (s *SQL) selectRows(ctx context.Context, table, where string, conArgs []any,
 	sortBy []string, limit int, eleType reflect.Type,
-) (database.Row, error) {
+) (*DataRows, error) {
 	if err := errors.Join(checkTable(table), checkFields("sort field", sortBy)); err != nil {
 		return nil, err
 	}
@@ -397,13 +348,14 @@ func (s *SQL) selectRows(ctx context.Context, table, where string, conArgs []any
 	if limit > 0 {
 		fmt.Fprintf(&query, " LIMIT %d", limit)
 	}
+	query.WriteString(s.lockSQL())
 	rows, err := s.QueryContext(ctx, query.String(), conArgs...)
 	if err != nil {
-		return nil, convertSQLError(s.scheme, err)
+		return nil, s.failure(ctx, err)
 	}
 	if err = rows.Err(); err != nil {
 		_ = rows.Close()
-		return nil, convertSQLError(s.scheme, err)
+		return nil, s.failure(ctx, err)
 	}
 	return &DataRows{
 		Rows:         rows,
@@ -471,7 +423,7 @@ func (s *SQL) Exist(ctx context.Context, table string, conds database.C) (bool, 
 		exist = data == 1
 	}
 	if err != nil {
-		return false, convertSQLError(s.scheme, err)
+		return false, s.failure(ctx, err)
 	}
 	return exist, nil
 }
@@ -483,10 +435,7 @@ func (s *SQL) Run(ctx context.Context, query string, args []any, arrayPtr any) e
 	eleType := reflect.TypeOf(arrayPtr).Elem().Elem().Elem()
 	sqlRows, err := s.QueryContext(ctx, query, args...)
 	if err != nil {
-		return convertSQLError(s.scheme, err)
-	}
-	if sqlRows.Err() != nil {
-		return convertSQLError(s.scheme, err)
+		return s.failure(ctx, err)
 	}
 	rows := &DataRows{
 		Rows:         sqlRows,
@@ -505,6 +454,9 @@ func (s *SQL) Run(ctx context.Context, query string, args []any, arrayPtr any) e
 		}
 		value = reflect.Append(value, reflect.ValueOf(rowData))
 	}
+	if err := rows.Err(); err != nil {
+		return s.failure(ctx, err)
+	}
 	valuePtr.Elem().Set(value)
 	return nil
 }
@@ -518,9 +470,13 @@ type DataRows struct {
 	timeLoc      *time.Location
 }
 
-// Close the data rows.
+// Close the data rows. When something has ended them early, it returns that error:
+// Next says only that no more records come.
 func (d *DataRows) Close() error {
-	return d.Rows.Close()
+	if err := cmp.Or(d.Err(), d.Rows.Close()); err != nil {
+		return convertSQLError(d.scheme, err)
+	}
+	return nil
 }
 
 // Decode the data rows.
@@ -551,39 +507,32 @@ func decodeExs(scheme string, exs []*EX, timeLoc *time.Location) error {
 			continue
 		}
 		if v.IsJSON {
-			sv := v.Field.Interface()
-			st := reflect.TypeOf(sv)
-			var newPtr reflect.Value
-			if v.IsMap {
-				newPtr = reflect.New(st)
-			} else if v.IsSlice {
-				newPtr = reflect.New(st)
-				var err error
-				if scheme == schemePostgres && len(vs) > 1 && vs[0] == '{' {
-					eleKind := reflect.TypeOf(sv).Elem().Kind()
-					if eleKind == reflect.String {
-						vs, err = postgres.ScanArrayToJSON(vs)
-						if err != nil {
-							return fmt.Errorf("convert field %s to array error %w", st.Name(), err)
-						}
-					} else {
-						vs = "[" + vs[1:len(vs)-1] + "]"
+			if v.IsSlice && !isBytes(v.Type) && scheme == schemePostgres && len(vs) > 1 && vs[0] == '{' {
+				switch v.Type.Elem().Kind() {
+				case reflect.String:
+					var err error
+					if vs, err = postgres.ScanArrayToJSON(vs); err != nil {
+						return unreadable(v, err)
 					}
+				case reflect.Bool:
+					vs = strings.NewReplacer("{", "[", "}", "]", "t", "true", "f", "false").Replace(vs)
+				default:
+					vs = "[" + vs[1:len(vs)-1] + "]"
 				}
-			} else {
-				newPtr = reflect.New(st.Elem())
 			}
-			if err := codecs.Unmarshal([]byte(vs), newPtr.Interface()); err == nil {
-				if v.IsMap {
-					v.Field.Set(newPtr.Elem())
-				} else if v.IsSlice {
-					v.Field.Set(newPtr.Elem())
-				} else {
-					v.Field.Set(newPtr)
-				}
-			} else {
-				return fmt.Errorf("error unmarshal %s for %w", vs, err)
+			isPointer := v.Kind == reflect.Pointer
+			t := v.Type
+			if isPointer {
+				t = t.Elem()
 			}
+			value := reflect.New(t)
+			if err := codecs.Unmarshal([]byte(vs), value.Interface()); err != nil {
+				return unreadable(v, err)
+			}
+			if !isPointer {
+				value = value.Elem()
+			}
+			v.Field.Set(value)
 		} else if v.IsTime {
 			parseLoc := timeLoc
 			if scheme == schemeSQLite {
@@ -597,11 +546,15 @@ func decodeExs(scheme string, exs []*EX, timeLoc *time.Location) error {
 			case timestampPtrType:
 				ts := &timestamppb.Timestamp{Seconds: t.UTC().Unix()}
 				v.Field.Set(reflect.ValueOf(ts))
-			case timeType:
+			case timeType, timePtrType:
 				if scheme == schemeSQLite && timeLoc != nil {
 					t = t.In(timeLoc)
 				}
-				v.Field.Set(reflect.ValueOf(t))
+				if v.Type == timePtrType {
+					v.Field.Set(reflect.ValueOf(&t))
+				} else {
+					v.Field.Set(reflect.ValueOf(t))
+				}
 			default:
 				return fmt.Errorf("error time type %s", v.Type)
 			}
@@ -610,7 +563,24 @@ func decodeExs(scheme string, exs []*EX, timeLoc *time.Location) error {
 	return nil
 }
 
+// place is how the parser of protobuf says where it has stopped.
+var place = regexp.MustCompile(`\(line \d+:\d+\)`)
+
+// unreadable is the error for a column that holds something else than its field. A
+// parser quotes what it cannot read, or the key of a map on the way there: somebody's
+// data, and no matter of a log. So there is only the place.
+func unreadable(v *EX, err error) error {
+	at := place.FindString(err.Error())
+	if e, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
+		at = fmt.Sprintf("(byte %d)", e.Offset)
+	} else if e, ok := errors.AsType[*json.SyntaxError](err); ok {
+		at = fmt.Sprintf("(byte %d)", e.Offset)
+	}
+	return errors.New(strings.TrimSpace(fmt.Sprintf("column %s: unreadable as %s %s", v.name, v.Type, at)))
+}
+
 func parseSQLTime(src string, timeLoc *time.Location) (t time.Time, err error) {
+	src = strings.Trim(src, `"`) // a column of text or JSON has a *time.Time of old as JSON
 	// "2006-01-02 15:04:05" with optional fractional seconds (the parser
 	// accepts a fraction after the seconds even though the layout has none).
 	if lenSrc := len(src); lenSrc >= lenLayoutDateTime && src[10] == ' ' {
@@ -653,22 +623,43 @@ func (s *SQL) Delete(ctx context.Context, table string, conds database.C) (int, 
 
 // ExecQuery query data
 func (s *SQL) ExecQuery(ctx context.Context, query string, args ...any) (int, error) {
-	var result sql.Result
-	var err error
+	result, err := s.exec(ctx, query, args...)
+	if err != nil {
+		return 0, s.failure(ctx, err)
+	}
+	count, _ := result.RowsAffected()
+	return int(count), nil
+}
+
+// exec runs a statement in the transaction of the handle, if it has one.
+func (s *SQL) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	// Compatible with non-MySQL databases
 	if s.scheme == schemePostgres {
 		query = postgres.ConvertSQL(query)
 	}
 	if s.tx != nil {
-		result, err = s.tx.ExecContext(ctx, query, args...)
-	} else {
-		result, err = s.ExecContext(ctx, query, args...)
+		return s.tx.ExecContext(ctx, query, args...)
 	}
-	if err != nil {
-		return 0, convertSQLError(s.scheme, err)
+	return s.ExecContext(ctx, query, args...)
+}
+
+// failure is the error of a call. When ctx has ended, a server that was asked to stop
+// says only that the statement was canceled, and database/sql, which has rolled the
+// transaction back, that it is over.
+func (s *SQL) failure(ctx context.Context, err error) error {
+	over := errors.Is(err, sql.ErrTxDone)
+	err = convertSQLError(s.scheme, err)
+	if ended := database.ContextError(ctx.Err()); ended != nil && (over || status.Code(err) == codes.DeadlineExceeded) {
+		return ended
 	}
-	count, _ := result.RowsAffected()
-	return int(count), nil
+	return err
+}
+
+// isDisconnected reports whether err is about the connection. The drivers say
+// ErrBadConn also for what a server has said last: that it shuts down.
+func isDisconnected(err error) bool {
+	_, isNet := errors.AsType[net.Error](err)
+	return isNet || errors.Is(err, driver.ErrBadConn) || errors.Is(err, gomysql.ErrInvalidConn) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 func convertSQLError(scheme string, err error) error {
@@ -679,6 +670,8 @@ func convertSQLError(scheme string, err error) error {
 	} else if errors.Is(err, sql.ErrNoRows) {
 		code = codes.NotFound
 		msg = "record not found"
+	} else if isDisconnected(err) {
+		return status.Error(codes.Unavailable, "db "+err.Error())
 	} else {
 		switch scheme {
 		case schemeMysql:
@@ -793,7 +786,7 @@ func (s *SQL) GetCounter(ctx context.Context, counterTable, key string) (int64, 
 		return 0, nil
 	}
 	if err != nil {
-		return 0, convertSQLError(s.scheme, err)
+		return 0, s.failure(ctx, err)
 	}
 	return count, nil
 }

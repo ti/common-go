@@ -1,6 +1,12 @@
 package database
 
-import "fmt"
+import (
+	"fmt"
+	"reflect"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
 
 // Transaction a Transaction interface
 type Transaction interface {
@@ -40,9 +46,9 @@ type Condition uint8
 
 // Condition
 const (
-	// Eq =
+	// Eq =. With nil it finds the records that have no value in the field.
 	Eq Condition = iota
-	// Ne !=
+	// Ne !=. With nil it finds the records that have a value in the field.
 	Ne
 	// Lt <
 	Lt
@@ -58,11 +64,17 @@ const (
 	Nin
 	// Contains: the field is an array that holds the value, for example
 	// {Key: "labels", Value: "work", C: Contains}. Arrays are native arrays
-	// on PostgreSQL (text[], ...), JSON on MySQL, arrays in MongoDB.
+	// on PostgreSQL (text[], ...), JSON on MySQL and SQLite, arrays in MongoDB.
 	Contains
 	// anyOf: at least one of the alternatives holds. AnyOf makes it, and
 	// Alternatives reads it.
 	anyOf
+	// ContainsAll: the field is an array that holds each value of a slice. An
+	// empty slice asks for nothing, so every record has it.
+	ContainsAll
+	// ContainsAny: the field is an array that holds at least one value of a
+	// slice. Of an empty slice there is none, so no record has it.
+	ContainsAny
 )
 
 // alternatives is the value of an anyOf element. The type is not exported, so
@@ -99,6 +111,24 @@ func AnyOf(alternative ...C) CE {
 func (e CE) Alternatives() ([]C, bool) {
 	list, ok := e.Value.(alternatives)
 	return list, ok && e.C == anyOf
+}
+
+// Members returns the values that a ContainsAll or ContainsAny element asks for.
+// It is for backends. What is no slice is InvalidArgument, and so is a nil among
+// the values, which the engines do not agree about.
+func (e CE) Members() ([]any, error) {
+	list := reflect.ValueOf(e.Value)
+	if kind := list.Kind(); kind != reflect.Slice && kind != reflect.Array {
+		return nil, status.Errorf(codes.InvalidArgument, "condition on %s: ContainsAll and ContainsAny need a slice", e.Key)
+	}
+	members := make([]any, list.Len())
+	for i := range members {
+		member := list.Index(i)
+		if members[i] = member.Interface(); members[i] == nil || member.Kind() == reflect.Pointer && member.IsNil() {
+			return nil, status.Errorf(codes.InvalidArgument, "condition on %s: member %d is nil", e.Key, i)
+		}
+	}
+	return members, nil
 }
 
 // BulkError error for bulk update

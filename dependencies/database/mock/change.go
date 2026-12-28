@@ -2,7 +2,6 @@ package mock
 
 import (
 	"reflect"
-	"strings"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -29,9 +28,6 @@ func apply(row, set map[string]any) error {
 // as it is: the snapshot of a transaction has the same one.
 func changed(field string, value any, change database.Change) (any, error) {
 	refused := status.Errorf(codes.InvalidArgument, "mock: %s: %s does not fit a field that holds %v", field, change, value)
-	if strings.ContainsAny(field, ".[") {
-		return nil, status.Errorf(codes.InvalidArgument, "mock: %s: %s is for a whole field", field, change)
-	}
 	have, operand := scalar(value), reflect.ValueOf(change.Operand())
 	switch change.Op() {
 	case database.OpInc:

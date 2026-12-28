@@ -10,6 +10,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/ti/common-go/dependencies/database"
 )
@@ -24,6 +26,7 @@ import (
 // is one step as well: where another writer was faster, it finds no record.
 type update struct {
 	set     bson.D
+	pull    bson.D     // what the keys "-list[*].field" remove
 	changes database.D // the value of each is a database.Change
 }
 
@@ -40,14 +43,22 @@ func (m *Mongo) newUpdate(data any) (*update, error) {
 			fields = append(fields, database.E{Key: key, Value: value})
 		}
 	default:
-		return &update{set: m.transformData(data, true).(bson.D)}, nil
+		set, err := m.transformData(data, true)
+		if err != nil {
+			return nil, err
+		}
+		return &update{set: set.(bson.D)}, nil
 	}
 	u, values := &update{}, make(database.D, 0, len(fields))
 	for _, e := range fields {
 		if _, ok := e.Value.(database.Change); ok {
 			u.changes = append(u.changes, e)
-		} else {
+		} else if key, ok := strings.CutPrefix(e.Key, "-"); !ok {
 			values = append(values, e)
+		} else if list, field, ok := strings.Cut(key, "[*]."); ok && field != "" {
+			u.pull = append(u.pull, bson.E{Key: list, Value: bson.D{{Key: field, Value: e.Value}}})
+		} else {
+			return nil, status.Errorf(codes.InvalidArgument, "update key %q: want -list[*].field", e.Key)
 		}
 	}
 	u.set = convertDocs(values)
@@ -56,10 +67,10 @@ func (m *Mongo) newUpdate(data any) (*update, error) {
 
 // document is the update of a record in which exactly these fields are null.
 func (u *update) document(null []string) bson.D {
-	if len(u.changes) == 0 {
+	if len(u.changes) == 0 && len(u.pull) == 0 {
 		return bson.D{{Key: "$set", Value: u.set}}
 	}
-	set, add, pull, inc := slices.Clone(u.set), bson.D{}, bson.D{}, bson.D{}
+	set, add, pull, inc := slices.Clone(u.set), bson.D{}, slices.Clone(u.pull), bson.D{}
 	for _, e := range u.changes {
 		change, empty := e.Value.(database.Change), slices.Contains(null, e.Key)
 		operand := change.Operand()
@@ -120,8 +131,6 @@ func (m *Mongo) updateOne(ctx context.Context, table string, filter bson.D, u *u
 	if len(u.changes) == 0 {
 		return col.UpdateOne(ctx, filter, u.document(nil))
 	}
-	// Read where it is written: a secondary can be behind.
-	primary := m.Database(m.defaultDatabase).Collection(table, options.Collection().SetReadPreference(readpref.Primary()))
 	var null []string
 	for range 10 {
 		where := []bson.D{filter}
@@ -136,7 +145,7 @@ func (m *Mongo) updateOne(ctx context.Context, table string, filter bson.D, u *u
 		if err != nil || ret.MatchedCount > 0 {
 			return ret, err
 		}
-		record, err := primary.FindOne(ctx, and(filter)).Raw()
+		record, err := m.primary(table).FindOne(ctx, and(filter)).Raw()
 		if errors.Is(err, mongo.ErrNoDocuments) {
 			return ret, nil
 		}
@@ -151,6 +160,11 @@ func (m *Mongo) updateOne(ctx context.Context, table string, filter bson.D, u *u
 		}
 	}
 	return nil, errOvertaken
+}
+
+// primary reads a collection where it is written: a secondary can be behind.
+func (m *Mongo) primary(table string) *mongo.Collection {
+	return m.Database(m.defaultDatabase).Collection(table, options.Collection().SetReadPreference(readpref.Primary()))
 }
 
 // updateMany changes every record that filter finds, and returns how many are

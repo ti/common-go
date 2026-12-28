@@ -2,7 +2,6 @@ package mock
 
 import (
 	"context"
-	"maps"
 	"slices"
 	"strings"
 
@@ -14,6 +13,7 @@ import (
 
 var (
 	_ database.KeysetFinder  = (*Mock)(nil)
+	_ database.Upserter      = (*Mock)(nil)
 	_ database.Indexer       = (*Mock)(nil)
 	_ database.HealthChecker = (*Mock)(nil)
 	_ database.SystemNamer   = (*Mock)(nil)
@@ -34,17 +34,13 @@ func (m *Mock) FindAfter(_ context.Context, tableName string, condition database
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	table, err := m.readTable(tableName)
+	matches, err := m.matching(tableName, condition, orderBy, 0)
 	if err != nil {
 		return err
 	}
-	var matches []map[string]any
-	for _, row := range table.data {
-		if matchConditions(row, condition) && (len(after) == 0 || comesAfter(row, orderBy, after)) {
-			matches = append(matches, maps.Clone(row))
-		}
+	if len(after) > 0 {
+		matches = slices.DeleteFunc(matches, func(row map[string]any) bool { return !comesAfter(row, orderBy, after) })
 	}
-	sortRows(matches, orderBy)
 	if limit > 0 && len(matches) > limit {
 		matches = matches[:limit]
 	}

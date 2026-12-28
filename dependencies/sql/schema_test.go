@@ -237,18 +237,6 @@ func TestCreateTableSQLRejects(t *testing.T) {
 				A string
 			}{}, sql.WithTableName("t"))
 		},
-		"embedded value": func() ([]string, error) {
-			return sql.CreateTableSQL(migrate.SQLite, struct {
-				SchemaAudit
-				ID string `json:"id"`
-			}{}, sql.WithTableName("t"))
-		},
-		"embedded later": func() ([]string, error) {
-			return sql.CreateTableSQL(migrate.SQLite, struct {
-				ID string `json:"id"`
-				*SchemaAudit
-			}{}, sql.WithTableName("t"))
-		},
 		"tag option": func() ([]string, error) {
 			return sql.CreateTableSQL(migrate.SQLite, struct {
 				A string `json:"a" sql:"primary"`
@@ -386,8 +374,11 @@ func TestConformanceSQLiteGeneratedTable(t *testing.T) {
 	if err := db.(*sql.SQL).EnsureTable(t.Context(), &dbtest.Item{}, sql.WithSchema(dbtest.Schema)); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.(*sql.SQL).EnsureTable(t.Context(), &dbtest.Member{}, sql.WithTableName(dbtest.MemberTable), sql.WithPrimaryKey("group_id", "user_id")); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.(*sql.SQL).EnsureCounterTable(t.Context(), dbtest.CounterTable); err != nil {
 		t.Fatal(err)
 	}
-	dbtest.Run(t, db, dbtest.Options{})
+	dbtest.Run(t, db, dbtest.Options{OneWriter: true})
 }

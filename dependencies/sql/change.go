@@ -49,9 +49,23 @@ var changeExprs = map[string]map[database.ChangeOp]string{
 	},
 }
 
+// removalExprs are the values of SET column = ... for the update key "-list[*].field",
+// by dialect: the list without the objects whose field is the operand, both of them as
+// a text. %[1]s is the column, %[2]s the field.
+var removalExprs = map[string]string{
+	// To MariaDB what comes out of JSON_TABLE is a text, and only the result of a
+	// function for JSON is JSON.
+	schemeMysql: "IF(JSON_TYPE(%[1]s) = 'ARRAY', (SELECT COALESCE(JSON_ARRAYAGG(JSON_EXTRACT(v, '$')), JSON_ARRAY())" +
+		" FROM JSON_TABLE(%[1]s, '$[*]' COLUMNS (v JSON PATH '$')) AS list" +
+		" WHERE COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v, '$.%[2]s')) COLLATE utf8mb4_bin <> ?, TRUE)), %[1]s)",
+	schemeSQLite: "(SELECT json_group_array(json(CASE WHEN type IN ('object', 'array') THEN value ELSE json_quote(value) END))" +
+		" FROM json_each(%[1]s) WHERE CASE WHEN type = 'object' THEN CAST(json_extract(value, '$.%[2]s') AS TEXT) END IS NOT ?)",
+}
+
 // changeSQL is the value of SET column = ... for a change, which the server
-// works out from the value that the column has.
-func changeSQL(scheme string, compact bool, column string, change database.Change) (string, []any, error) {
+// works out from the value that the column has. The column is named with its table:
+// in an upsert it could also be the one of the record that was not inserted.
+func changeSQL(scheme string, compact bool, table, column string, change database.Change) (string, []any, error) {
 	refused := func(why string) (string, []any, error) {
 		return "", nil, status.Errorf(codes.InvalidArgument, "%s: %s on %s: %s", column, change, scheme, why)
 	}
@@ -75,7 +89,7 @@ func changeSQL(scheme string, compact bool, column string, change database.Chang
 			operand = text
 		}
 	}
-	return fmt.Sprintf(expr, "`"+column+"`"), slices.Repeat([]any{operand}, strings.Count(expr, "?")), nil
+	return fmt.Sprintf(expr, "`"+table+"`.`"+column+"`"), slices.Repeat([]any{operand}, strings.Count(expr, "?")), nil
 }
 
 // listMember is a member as a list in a column holds it: as JSON, and as the
@@ -91,6 +105,12 @@ func listMember(v any) (text string, plain any, err error) {
 		var s string
 		err = json.Unmarshal(data, &s)
 		return text, s, err
+	}
+	switch text {
+	case "null":
+		return text, nil, nil
+	case "true", "false":
+		return text, text == "true", nil
 	}
 	if n, err := strconv.ParseInt(text, 10, 64); err == nil {
 		return text, n, nil

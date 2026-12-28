@@ -28,12 +28,12 @@ func TestChangeSQLRefused(t *testing.T) {
 		"no change":                     {schemeSQLite, false, "n", database.Change{}},
 		"another dialect":               {"oracle", false, "labels", database.AddToSet("a")},
 	} {
-		_, _, err := changeSQL(tc.scheme, tc.compact, tc.column, tc.change)
+		_, _, err := changeSQL(tc.scheme, tc.compact, "t", tc.column, tc.change)
 		if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), tc.scheme) {
 			t.Errorf("%s: %v, want InvalidArgument that names %s", name, err, tc.scheme)
 		}
 	}
-	if expr, args, err := changeSQL(schemeMysql, true, "n", database.Inc(1)); err != nil || len(args) != 1 {
+	if expr, args, err := changeSQL(schemeMysql, true, "t", "n", database.Inc(1)); err != nil || len(args) != 1 {
 		t.Errorf("Inc in compact mode: %q, %v, %v", expr, args, err)
 	}
 }
@@ -45,7 +45,7 @@ func TestUpdateOfWhatCannotBeWritten(t *testing.T) {
 		"a change inside another value": map[string]any{"n": database.Inc(1)},
 		"a function":                    []func(){nil, func() {}},
 	} {
-		_, _, err := convertDocsToSet(schemeSQLite, false, database.D{{Key: "title", Value: "t"}, {Key: "stats", Value: value}})
+		_, _, err := convertDocsToSet(schemeSQLite, false, "t", database.D{{Key: "title", Value: "t"}, {Key: "stats", Value: value}})
 		if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "stats") {
 			t.Errorf("%s: %v, want InvalidArgument that names the field", name, err)
 		}
