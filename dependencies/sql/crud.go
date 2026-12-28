@@ -611,22 +611,24 @@ func (s *SQL) Delete(ctx context.Context, table string, conds database.C) (int, 
 
 // ExecQuery query data
 func (s *SQL) ExecQuery(ctx context.Context, query string, args ...any) (int, error) {
-	var result sql.Result
-	var err error
-	// Compatible with non-MySQL databases
-	if s.scheme == schemePostgres {
-		query = postgres.ConvertSQL(query)
-	}
-	if s.tx != nil {
-		result, err = s.tx.ExecContext(ctx, query, args...)
-	} else {
-		result, err = s.ExecContext(ctx, query, args...)
-	}
+	result, err := s.exec(ctx, query, args...)
 	if err != nil {
 		return 0, s.failure(ctx, err)
 	}
 	count, _ := result.RowsAffected()
 	return int(count), nil
+}
+
+// exec runs a statement in the transaction of the handle, if it has one.
+func (s *SQL) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	// Compatible with non-MySQL databases
+	if s.scheme == schemePostgres {
+		query = postgres.ConvertSQL(query)
+	}
+	if s.tx != nil {
+		return s.tx.ExecContext(ctx, query, args...)
+	}
+	return s.ExecContext(ctx, query, args...)
 }
 
 // failure is the error of a call. A server that was asked to stop because ctx has

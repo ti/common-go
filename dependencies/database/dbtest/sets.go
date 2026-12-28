@@ -538,8 +538,10 @@ func (s *suite) testLocks(t *testing.T) {
 		t.Errorf("after %d transactions, each of which counts one more: %+v, %v; want rank %d", callers, item, err, 1+callers)
 	}
 
-	// Several workers take from one queue, and nothing twice.
-	queue := database.C{{Key: "title", Value: "", C: database.Ne}, {Key: "body", Value: "body"}}
+	// Several workers take from one queue, and nothing twice. The order is the one of
+	// an index: MySQL locks every record that it looks at, and without the index it
+	// looks at all of them to sort them.
+	queue := database.C{{Key: "owner", Value: "alice"}, {Key: "body", Value: "body"}}
 	if err := atOnce(6, func(i int) error {
 		for range 20 {
 			taken := 0
@@ -549,7 +551,7 @@ func (s *suite) testLocks(t *testing.T) {
 					return err
 				}
 				var rows []*Item
-				if err := locked.Find(ctx, Table, queue, []string{"id"}, 1, &rows); err != nil {
+				if err := locked.Find(ctx, Table, queue, Schema.OrderBy, 1, &rows); err != nil {
 					return err
 				}
 				for _, r := range rows {
@@ -613,28 +615,28 @@ func (s *suite) testTwoTransactions(t *testing.T) {
 	ids := func(db database.Database, limit int) []string {
 		t.Helper()
 		var rows []*Item
-		if err := db.Find(ctx, Table, all, []string{"id"}, limit, &rows); err != nil {
+		if err := db.Find(ctx, Table, all, Schema.OrderBy, limit, &rows); err != nil {
 			t.Fatal(err)
 		}
 		return itemIDs(rows)
 	}
 	first, plain, locked := begin(database.ForUpdate)
 	defer func() { _ = first.Rollback() }()
-	if got := ids(locked, 2); !slices.Equal(got, []string{"i001", "i002"}) {
+	if got := ids(locked, 2); !slices.Equal(got, []string{"i004", "i003"}) {
 		t.Fatalf("the first transaction locks %v", got)
 	}
-	if _, err := plain.UpdateOne(ctx, Table, database.C{{Key: "id", Value: "i002"}}, database.D{{Key: "title", Value: "changed"}}); err != nil {
+	if _, err := plain.UpdateOne(ctx, Table, database.C{{Key: "id", Value: "i003"}}, database.D{{Key: "title", Value: "changed"}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := ids(s.db, 0); len(got) != 4 {
 		t.Errorf("outside of a transaction there is %v, want all four", got)
 	}
 	second, _, skipping := begin(database.SkipLocked)
-	if got := ids(skipping, 0); !slices.Equal(got, []string{"i003", "i004"}) {
+	if got := ids(skipping, 0); !slices.Equal(got, []string{"i002", "i001"}) {
 		t.Errorf("the second transaction finds %v, want what is not locked", got)
 	}
 	var one Item
-	wantCode(t, skipping.FindOne(ctx, Table, database.C{{Key: "id", Value: "i001"}}, &one), codes.NotFound, "FindOne of what is locked")
+	wantCode(t, skipping.FindOne(ctx, Table, database.C{{Key: "id", Value: "i004"}}, &one), codes.NotFound, "FindOne of what is locked")
 	if err := second.Commit(); err != nil {
 		t.Fatal(err)
 	}
@@ -647,7 +649,7 @@ func (s *suite) testTwoTransactions(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return locked.FindOne(ctx, Table, database.C{{Key: "id", Value: "i002"}}, &item)
+			return locked.FindOne(ctx, Table, database.C{{Key: "id", Value: "i003"}}, &item)
 		})
 		waited <- fmt.Sprint(item.Title, " ", err)
 	}()

@@ -119,7 +119,7 @@ func buildWhere(scheme, project string, conds database.C, compact bool) (string,
 		}
 		switch c.C {
 		case database.Contains, database.ContainsAll, database.ContainsAny:
-			q, a, err := containsSQL(scheme, compact, c)
+			q, a, err := containsSQL(scheme, c)
 			if err != nil {
 				return "", nil, err
 			}
@@ -177,47 +177,57 @@ func anyOfSQL(scheme string, alternatives []database.C, compact bool) (string, [
 	return "(" + strings.Join(parts, " OR ") + ")", args, nil
 }
 
-// containsSQL is the predicate "the array column holds the value", or all of
-// several values, or one of them. PostgreSQL stores slices of scalars as arrays
-// (text[], bigint[]); MySQL and SQLite store them as JSON.
-//
-// PostgreSQL has another way to say it, ? = ANY(column), for which it uses no index.
-func containsSQL(scheme string, compact bool, c database.CE) (string, []any, error) {
-	if c.C == database.Contains && scheme != schemePostgres {
-		switch {
-		case scheme == schemeSQLite:
-			return fmt.Sprintf("EXISTS (SELECT 1 FROM json_each(`%s`) WHERE value = ?)", c.Key), []any{c.Value}, nil
-		case compact:
-			return fmt.Sprintf("JSON_CONTAINS(`%s`, JSON_QUOTE(?))", c.Key), []any{c.Value}, nil
-		default:
-			return fmt.Sprintf("? MEMBER OF(`%s`)", c.Key), []any{c.Value}, nil
+// containsExprs are the predicates "the list in a column has all of the members"
+// and "one of them", by dialect: %s is the column, ? the members as a list of their
+// own. PostgreSQL stores slices of scalars as arrays (text[], bigint[]); MySQL and
+// SQLite store them as JSON. PostgreSQL and MySQL can use an index for these: GIN,
+// or one on CAST(column AS ... ARRAY). PostgreSQL has none for ? = ANY(column).
+var containsExprs = map[string]map[database.Condition]string{
+	schemePostgres: {
+		database.ContainsAll: "%s @> ?",
+		database.ContainsAny: "%s && ?",
+	},
+	schemeMysql: {
+		database.ContainsAll: "JSON_CONTAINS(%s, ?)",
+		database.ContainsAny: "JSON_OVERLAPS(%s, ?)",
+	},
+	schemeSQLite: {
+		database.ContainsAll: "NOT EXISTS (SELECT 1 FROM json_each(?) AS want WHERE NOT EXISTS" +
+			" (SELECT 1 FROM json_each(" + sqliteList + ") AS have WHERE have.value IS want.value))",
+		database.ContainsAny: "EXISTS (SELECT 1 FROM json_each(?) AS want, json_each(" + sqliteList + ") AS have WHERE have.value = want.value)",
+	},
+}
+
+// containsSQL is a condition on what the list in a column holds. Contains is
+// ContainsAll of one member.
+func containsSQL(scheme string, c database.CE) (string, []any, error) {
+	members := []any{c.Value}
+	if c.C == database.Contains {
+		c.C = database.ContainsAll
+	} else {
+		var err error
+		if members, err = c.Members(); err != nil {
+			return "", nil, err
 		}
-	}
-	list := reflect.ValueOf([]any{c.Value})
-	if c.C != database.Contains {
-		list = reflect.ValueOf(c.Value)
-		if !list.IsValid() || (list.Kind() != reflect.Slice && list.Kind() != reflect.Array) {
-			return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: ContainsAll/ContainsAny need a slice", c.Key)
-		}
-		if list.Len() == 0 {
+		if len(members) == 0 {
 			return map[bool]string{true: "1 = 1", false: "1 = 0"}[c.C == database.ContainsAll], nil, nil
 		}
 	}
-	members := make([]any, list.Len())
-	for i := range members {
+	texts := make([]string, len(members))
+	for i, member := range members {
 		var err error
-		if _, members[i], err = listMember(list.Index(i).Interface()); err != nil {
+		if texts[i], members[i], err = listMember(member); err != nil {
 			return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: %s", c.Key, err)
 		}
 	}
-	if scheme != schemePostgres {
-		return "", nil, status.Errorf(codes.Unimplemented, "ContainsAll and ContainsAny on %s", scheme)
+	list := "[" + strings.Join(texts, ",") + "]"
+	if scheme == schemePostgres {
+		var err error
+		if list, err = postgres.Array(members); err != nil {
+			return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: %s", c.Key, err)
+		}
 	}
-	array, err := postgres.Array(members)
-	if err != nil {
-		return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: %s", c.Key, err)
-	}
-	return "`" + c.Key + "` " + map[bool]string{true: "&&", false: "@>"}[c.C == database.ContainsAny] + " ?", []any{array}, nil
+	return fmt.Sprintf(containsExprs[scheme][c.C], "`"+c.Key+"`"), []any{list}, nil
 }
 
 // FindAfter implements database.KeysetFinder.

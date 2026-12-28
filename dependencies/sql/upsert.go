@@ -2,9 +2,12 @@ package sql
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
+	gomysql "github.com/go-sql-driver/mysql"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -13,15 +16,12 @@ import (
 
 // InsertNew implements database.Upserter.
 func (s *SQL) InsertNew(ctx context.Context, table string, keys []string, doc any) (inserted bool, err error) {
-	return s.insertUnlessThere(ctx, table, keys, doc, "NOTHING", nil)
+	return s.insertUnlessThere(ctx, table, keys, doc, "", nil)
 }
 
 // Upsert implements database.Upserter.
 func (s *SQL) Upsert(ctx context.Context, table string, keys []string, doc any, set database.D) error {
-	if err := database.CheckUpdate(set); err != nil {
-		return err
-	}
-	if err := checkSet(set); err != nil {
+	if err := errors.Join(database.CheckUpdate(set), checkSet(set)); err != nil {
 		return err
 	}
 	if len(set) == 0 {
@@ -31,20 +31,18 @@ func (s *SQL) Upsert(ctx context.Context, table string, keys []string, doc any, 
 	if err != nil {
 		return err
 	}
-	_, err = s.insertUnlessThere(ctx, table, keys, doc, "UPDATE SET "+query, args)
+	_, err = s.insertUnlessThere(ctx, table, keys, doc, query, args)
 	return err
 }
 
-// insertUnlessThere inserts doc, or does what then says when the unique index on
-// keys has a record with the same values. It reports whether a record was written.
+// insertUnlessThere inserts doc, or changes the record with the same keys as set
+// says, or leaves it when set is empty. It reports whether doc was inserted, or on
+// PostgreSQL and SQLite whether a record was written.
 func (s *SQL) insertUnlessThere(ctx context.Context, table string, keys []string, doc any,
-	then string, thenArgs []any,
+	set string, setArgs []any,
 ) (bool, error) {
 	if err := checkTable(table); err != nil {
 		return false, err
-	}
-	if s.scheme == schemeMysql {
-		return false, status.Error(codes.Unimplemented, "InsertNew and Upsert on mysql")
 	}
 	r, err := s.keyedRecord(table, keys, doc)
 	if err != nil {
@@ -55,9 +53,55 @@ func (s *SQL) insertUnlessThere(ctx context.Context, table string, keys []string
 		keys = append([]string{"project"}, keys...)
 	}
 	query, args := insertSQL(table, []database.D{r})
-	query += " ON CONFLICT (`" + strings.Join(keys, "`,`") + "`) DO " + then
-	n, err := s.ExecQuery(ctx, query, s.timeArgs(append(args, thenArgs...))...)
+	switch conflict := " ON CONFLICT (`" + strings.Join(keys, "`,`") + "`) DO "; {
+	case s.scheme == schemeMysql:
+		query += " ON DUPLICATE KEY UPDATE " + sameKeysSQL(table, keys)
+		if set != "" {
+			query += ", " + set
+		}
+	case set == "":
+		query += conflict + "NOTHING"
+	default:
+		query += conflict + "UPDATE SET " + set
+	}
+	result, err := s.exec(ctx, query, s.timeArgs(append(args, setArgs...))...)
+	if err != nil {
+		if e, ok := errors.AsType[*gomysql.MySQLError](err); ok && e.Number == otherKeys {
+			return false, status.Errorf(codes.AlreadyExists, "%s: another unique index than the one on %s has a record like this", table, keys)
+		}
+		return false, s.failure(ctx, err)
+	}
+	if s.scheme == schemeMysql {
+		id, err := result.LastInsertId()
+		return id != wasThere, err
+	}
+	n, err := result.RowsAffected()
 	return n > 0, err
+}
+
+const (
+	// wasThere is what LastInsertId says on MySQL when the record was there. No
+	// counter comes that far.
+	wasThere = 1 << 62
+	// otherKeys is the error of MySQL for a subquery with two records.
+	otherKeys = 1242
+)
+
+// sameKeysSQL is the first assignment after ON DUPLICATE KEY UPDATE. It leaves the
+// record as it is and says what the statement cannot be asked for:
+//
+//   - MySQL changes the record that is in the way in any unique index, and cannot
+//     be told which one is meant. Where the keys differ it is another record, and
+//     the assignment is an error on purpose.
+//   - The number of changed records is the same for one that was inserted and one
+//     that was there, if the connection counts what was found (clientFoundRows).
+func sameKeysSQL(table string, keys []string) string {
+	same := make([]string, len(keys))
+	for i, key := range keys {
+		same[i] = fmt.Sprintf("`%s`.`%s` = VALUES(`%s`)", table, key, key)
+	}
+	return fmt.Sprintf("`%[1]s` = IF(%[2]s AND LAST_INSERT_ID(%[3]d), %[4]s, (SELECT %[4]s UNION ALL SELECT %[4]s))",
+		keys[0], strings.Join(same, queryJoinAnd), wasThere, "`"+table+"`.`"+keys[0]+"`")
 }
 
 // keyedRecord is what InsertOne writes of doc, and each of the keys: one that is 0
