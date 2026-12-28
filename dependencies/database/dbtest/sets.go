@@ -537,6 +537,21 @@ func (s *suite) testLocks(t *testing.T) {
 			return oneRank(rows, err)
 		},
 		func(tx database.Database) (int64, error) {
+			rows, err := tx.FindRows(ctx, Table, id, []string{"id"}, 1, &Item{})
+			if err != nil {
+				return 0, err
+			}
+			defer func() { _ = rows.Close() }()
+			if !rows.Next() {
+				return 0, errors.New("no record")
+			}
+			item, err := rows.Decode()
+			if err != nil {
+				return 0, err
+			}
+			return item.(*Item).Rank, nil
+		},
+		func(tx database.Database) (int64, error) {
 			item, err := s.items.WithDB(tx).Scope("alice").Get(ctx, "i001")
 			if err != nil {
 				return 0, err

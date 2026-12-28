@@ -1,6 +1,8 @@
 package sql_test
 
 import (
+	"context"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/ti/common-go/dependencies/database"
 	"github.com/ti/common-go/dependencies/database/dbtest"
+	"github.com/ti/common-go/dependencies/database/query"
 	"github.com/ti/common-go/dependencies/sql"
 	"github.com/ti/common-go/dependencies/sql/migrate"
 	_ "github.com/ti/common-go/dependencies/sql/sqlite"
@@ -193,6 +196,73 @@ func TestPageQueryEmptyIn(t *testing.T) {
 		}
 		_, _ = raw.ExecContext(ctx, "DROP TABLE IF EXISTS dbtest_pages")
 	})
+}
+
+// Page and stream queries lock what they return, like Find. SQLite has no such lock.
+func TestQueriesWithLock(t *testing.T) {
+	type row struct {
+		ID string `json:"id"`
+	}
+	const table = "dbtest_locked_queries"
+	reads := map[string]func(ctx context.Context, db database.Database, limit int) (int, error){
+		"PageQuery": func(ctx context.Context, db database.Database, limit int) (int, error) {
+			out, err := query.PageQuery[row](ctx, db, table, &database.PageQueryRequest{Limit: limit, Sort: []string{"_id"}})
+			if err != nil {
+				return 0, err
+			}
+			return len(out.Data), nil
+		},
+		"StreamQuery": func(ctx context.Context, db database.Database, limit int) (int, error) {
+			out, err := query.StreamQuery[row](ctx, db, table, &database.StreamQueryRequest{Limit: limit})
+			if err != nil {
+				return 0, err
+			}
+			return len(out.Data), nil
+		},
+	}
+	for _, env := range []string{"TEST_POSTGRES_URI", "TEST_MYSQL_URI"} {
+		t.Run(env, func(t *testing.T) {
+			ctx := t.Context()
+			db, err := database.New(ctx, envURI(t, env))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = db.Close(context.Background()) })
+			raw := db.(*sql.SQL)
+			_, _ = raw.ExecContext(ctx, "DROP TABLE IF EXISTS "+table)
+			if err := raw.EnsureTable(ctx, &row{}, sql.WithTableName(table), sql.WithAutoID()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Insert(ctx, table, []*row{{ID: "1"}, {ID: "2"}, {ID: "3"}}); err != nil {
+				t.Fatal(err)
+			}
+			// read reads with a lock in a transaction and calls then before its end.
+			read := func(name string, lock database.Lock, limit, want int, then func() error) error {
+				return database.Transact(ctx, db, func(ctx context.Context, tx database.Database) error {
+					locked, err := database.WithLock(tx, lock)
+					if err != nil {
+						return err
+					}
+					n, err := reads[name](ctx, locked, limit)
+					if err != nil {
+						return err
+					}
+					if n != want {
+						return fmt.Errorf("lock %d: %d records, want %d", lock, n, want)
+					}
+					return then()
+				})
+			}
+			for name := range reads {
+				if err := read(name, database.ForUpdate, 1, 1, func() error {
+					return read(name, database.SkipLocked, 10, 2, func() error { return nil })
+				}); err != nil {
+					t.Errorf("%s: %v", name, err)
+				}
+			}
+			_, _ = raw.ExecContext(ctx, "DROP TABLE IF EXISTS "+table)
+		})
+	}
 }
 
 // With updateTime=, UpdateOne on MySQL reports NotFound for a record that
