@@ -160,7 +160,7 @@ func decodeData[T any](ctx context.Context, in *database.StreamQueryRequest,
 			break
 		}
 		result := new(T)
-		err := cur.Decode(result)
+		err := decodeRecord(cur.Decode, result)
 		lastResult = result
 		if err != nil {
 			return status.Errorf(codes.Internal, "find cursor error %s", err)

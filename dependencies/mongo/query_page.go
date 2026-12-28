@@ -95,7 +95,7 @@ func parseData[T any](ctx context.Context, out *database.PageQueryResponse[T], c
 	}()
 	for cur.Next(ctx) {
 		result := new(T)
-		err := cur.Decode(result)
+		err := decodeRecord(cur.Decode, result)
 		if err != nil {
 			return status.Errorf(codes.Internal, "find cursor error %s", err)
 		}

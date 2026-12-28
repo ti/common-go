@@ -190,3 +190,100 @@ func (s *suite) testPartOfRecord(t *testing.T) {
 	}
 	same("FindAfter", all, want[1], want[2])
 }
+
+// ItemHead is embedded in the records below, whose fields are those of an Item.
+type ItemHead struct {
+	ID    string `json:"id"`
+	Owner string `json:"owner"`
+	Rank  int64  `json:"rank"`
+}
+
+type (
+	headFirst struct {
+		ItemHead
+		Title      string    `json:"title"`
+		CreateTime time.Time `json:"create_time"`
+	}
+	headPointer struct {
+		*ItemHead
+		Title      string    `json:"title"`
+		CreateTime time.Time `json:"create_time"`
+	}
+	// headLast needs the tag for MongoDB, where without it only the first field is
+	// taken apart.
+	headLast struct {
+		Title      string    `json:"title"`
+		CreateTime time.Time `json:"create_time"`
+		ItemHead   `bson:",inline"`
+	}
+)
+
+// testEmbedded: the fields of an embedded struct are fields of the record. They are
+// keys, conditions and an order as all others are, and are read into the same places.
+func (s *suite) testEmbedded(t *testing.T) {
+	at := s.base.Truncate(time.Second)
+	t.Run("First", func(t *testing.T) {
+		checkEmbedded(t, s, func(head ItemHead, title string) *headFirst { return &headFirst{head, title, at} },
+			func(r *headFirst) (ItemHead, string) { return r.ItemHead, r.Title })
+	})
+	t.Run("Pointer", func(t *testing.T) {
+		checkEmbedded(t, s, func(head ItemHead, title string) *headPointer { return &headPointer{&head, title, at} },
+			func(r *headPointer) (ItemHead, string) { return *r.ItemHead, r.Title })
+	})
+	t.Run("Last", func(t *testing.T) {
+		checkEmbedded(t, s, func(head ItemHead, title string) *headLast { return &headLast{title, at, head} },
+			func(r *headLast) (ItemHead, string) { return r.ItemHead, r.Title })
+	})
+}
+
+func checkEmbedded[T any](t *testing.T, s *suite, record func(head ItemHead, title string) *T, parts func(*T) (ItemHead, string)) {
+	t.Helper()
+	s.reset(t)
+	ctx := t.Context()
+	same := func(what string, got *T, want ItemHead, title string) {
+		t.Helper()
+		if head, its := parts(got); head != want || its != title {
+			t.Errorf("%s: %+v with the title %q, want %+v with %q", what, head, its, want, title)
+		}
+	}
+	one, two := ItemHead{"one", "a", 1}, ItemHead{"two", "a", 2}
+
+	if err := s.db.InsertOne(ctx, Table, record(one, "old")); err != nil {
+		t.Fatalf("InsertOne: %v", err)
+	}
+	if n, err := s.db.Replace(ctx, Table, []string{"id"}, []*T{record(one, "first")}); err != nil || n != 1 {
+		t.Fatalf("Replace: %d, %v", n, err)
+	}
+	for _, want := range []bool{true, false} {
+		added, err := database.InsertNew(ctx, s.db, Table, []string{"id"}, record(two, "second"))
+		if err != nil || added != want {
+			t.Fatalf("InsertNew: %v, %v, want %v", added, err, want)
+		}
+	}
+	two.Owner = "b"
+	if n, err := s.db.UpdateOne(ctx, Table, database.C{{Key: "id", Value: "two"}, {Key: "rank", Value: int64(2)}}, database.D{{Key: "owner", Value: "b"}}); err != nil || n != 1 {
+		t.Fatalf("UpdateOne: %d, %v", n, err)
+	}
+
+	var all []*T
+	if err := s.db.Find(ctx, Table, database.C{{Key: "rank", Value: int64(0), C: database.Gt}}, []string{"-rank"}, 0, &all); err != nil || len(all) != 2 {
+		t.Fatalf("Find: %d, %v", len(all), err)
+	}
+	same("Find", all[0], two, "second")
+	same("Find", all[1], one, "first")
+
+	found := new(T)
+	if err := s.db.FindOne(ctx, Table, database.C{{Key: "owner", Value: "b"}}, found); err != nil {
+		t.Fatalf("FindOne: %v", err)
+	}
+	same("FindOne", found, two, "second")
+
+	// The record is the same whichever type it is read into.
+	var whole Item
+	if err := s.db.FindOne(ctx, Table, database.C{{Key: "id", Value: "one"}}, &whole); err != nil {
+		t.Fatalf("FindOne: %v", err)
+	}
+	if whole.ID != "one" || whole.Owner != "a" || whole.Rank != 1 || whole.Title != "first" {
+		t.Errorf("read as an Item it is %+v", whole)
+	}
+}

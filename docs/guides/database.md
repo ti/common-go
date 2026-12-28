@@ -107,19 +107,28 @@ Errors are gRPC status errors (for example `NotFound` when `FindOne` matches not
 `Find`, `FindOne`, `FindRows` and `FindAfter` fill the fields that the type has, so a list can have a type of its own with the few fields that it shows. SQL reads the columns of the type and no others. MongoDB sends whole records, long texts too, unless the type says that it is a part of its record:
 
 ```go
-// documentTitle is what a list of documents shows.
-type documentTitle struct {
+// DocumentTitle is what a list of documents shows.
+type DocumentTitle struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
 }
 
-func (documentTitle) PartOfRecord() {} // database.PartOfRecord
+func (DocumentTitle) PartOfRecord() {} // database.PartOfRecord
 
-var titles []*documentTitle
+var titles []*DocumentTitle
 err := db.Find(ctx, "documents", database.C{{Key: "owner", Value: me}}, []string{"-created_at"}, 100, &titles)
 ```
 
 Conditions and the order can use fields that the type does not have. An index that has all of them, and the fields of the type, answers alone.
+
+The whole record can be made of its part. The fields of an embedded struct, whose type has to be exported, are fields of the record on every backend. MongoDB takes only the first field apart by itself; anywhere else it needs the tag `bson:",inline"`:
+
+```go
+type Document struct {
+	DocumentTitle        // PartOfRecord comes with it, and all of the fields are read
+	Text          string `json:"text"`
+}
+```
 
 ## Conditions and portability
 

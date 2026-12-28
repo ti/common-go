@@ -27,15 +27,15 @@ type StreamQuerier interface {
 // PartOfRecord is implemented by the type of a record that has only some of the
 // fields of its table, and says that nobody asks for the others:
 //
-//	// documentTitle is what a list of documents shows.
-//	type documentTitle struct {
+//	// DocumentTitle is what a list of documents shows.
+//	type DocumentTitle struct {
 //		ID    string `json:"id"`
 //		Title string `json:"title"`
 //	}
 //
-//	func (documentTitle) PartOfRecord() {}
+//	func (DocumentTitle) PartOfRecord() {}
 //
-//	var titles []*documentTitle
+//	var titles []*DocumentTitle
 //	err := db.Find(ctx, "documents", nil, []string{"title"}, 100, &titles)
 //
 // The fields of the type have the same values as without the method. The

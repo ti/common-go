@@ -3,7 +3,6 @@ package mongo
 import (
 	"reflect"
 	"slices"
-	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
@@ -37,44 +36,32 @@ func partOf(t reflect.Type) bson.D {
 	return part
 }
 
-// fieldNames are the names that the driver reads the fields of a struct from, with
-// those of the structs that are inlined or embedded. all: it takes every field there
-// is, into a map.
+// fieldNames are the names that the fields of a struct have in a record, with those of
+// the structs in it that are taken apart. all: it takes every field there is, into a map.
 func fieldNames(t reflect.Type) (names []string, all bool) {
-	for sf := range t.Fields() {
-		if !sf.IsExported() {
+	_, takesFirst := embeddedFirst(t)
+	for i := range t.NumField() {
+		field := t.Field(i)
+		name, inline := fieldTag(field)
+		if !field.IsExported() || name == "-" {
 			continue
 		}
-		tag, tagged := sf.Tag.Lookup("bson")
-		if !tagged {
-			tag = sf.Tag.Get("json")
-		}
-		if tag == "-" {
+		if !inline && (i > 0 || !takesFirst) {
+			names = append(names, name)
 			continue
 		}
-		name, flags, _ := strings.Cut(tag, ",")
-		inline := slices.Contains(strings.Split(flags, ","), "inline")
-		ft := sf.Type
-		if ft.Kind() == reflect.Pointer {
-			ft = ft.Elem()
+		inner := field.Type
+		if inner.Kind() == reflect.Pointer {
+			inner = inner.Elem()
 		}
-		if inline && ft.Kind() == reflect.Map {
+		if inner.Kind() != reflect.Struct { // a map
 			return nil, true
 		}
-		// An embedded struct has its fields in the record too (isFirstFieldAnonymous).
-		if inline || sf.Anonymous && ft.Kind() == reflect.Struct {
-			inner, all := fieldNames(ft)
-			if all {
-				return nil, true
-			}
-			names = append(names, inner...)
+		its, all := fieldNames(inner)
+		if all {
+			return nil, true
 		}
-		if !inline {
-			if name == "" {
-				name = strings.ToLower(sf.Name)
-			}
-			names = append(names, name)
-		}
+		names = append(names, its...)
 	}
 	return names, false
 }

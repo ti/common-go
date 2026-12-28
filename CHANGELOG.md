@@ -8,7 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
-| [Some fields of a record](#some-fields-of-a-record-unreleased) | unreleased | 2026-12-28 |
+| [Some fields of a record, and embedded structs](#some-fields-of-a-record-and-embedded-structs-unreleased) | unreleased | 2026-12-28 |
 | [SQL: a connection that ends while it is opened](#sql-a-connection-that-ends-while-it-is-opened-unreleased) | unreleased | 2026-12-28 |
 | [Kafka: in order, and none lost](#kafka-in-order-and-none-lost-unreleased) | unreleased | 2026-12-28 |
 | [Locks, upserts and conditions on lists](#locks-upserts-and-conditions-on-lists-unreleased) | unreleased | 2026-12-27 |
@@ -58,11 +58,19 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
 
-## Some fields of a record (unreleased)
+## Some fields of a record, and embedded structs (unreleased)
+
+Rows U28 to U30 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#40-some-fields-of-a-record-and-embedded-structs).
 
 ### Added
 
 - **A record type with the method `PartOfRecord()`** has only its own fields read from MongoDB, by `Find`, `FindOne`, `FindRows` and `FindAfter`. The server sends the whole record for any other type, and what the type has no field for is thrown away: a list of titles costs as much as the documents. SQL reads the columns of the type and no others already. Types without the method are read as before ([guide](docs/guides/database.md#some-fields-of-a-record)).
+
+### Fixed
+
+- **MongoDB: a record whose first field is an embedded struct could not be written**, by any method: it was a panic. And only `FindOne` read the fields of the embedded struct; `Find`, `FindAfter`, `FindRows`, `PageQuery` and `StreamQuery` left them empty.
+- **The mock took an embedded struct for one field with the name of its type.** A condition, a key or an order on one of its fields found nothing, or was `InvalidArgument`. Its fields are fields of the record now, as on SQL.
+- The conformance suite has embedded structs for all backends.
 
 ## SQL: a connection that ends while it is opened (unreleased)
 

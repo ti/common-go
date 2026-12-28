@@ -34,9 +34,11 @@ type (
 		Inlined  short  `bson:",inline"`
 	}
 	Size     struct{ Bytes int64 }
+	Short    = short
 	embedded struct {
 		Size
-		ID int `bson:"_id"`
+		ID    int `bson:"_id"`
+		Short     // not the first: a document of its own
 	}
 	everything struct {
 		Name string         `json:"name"`
@@ -66,7 +68,7 @@ func TestPartOf(t *testing.T) {
 			{Key: "by_bson", Value: 1}, {Key: "by_json", Value: 1}, {Key: "untagged", Value: 1}, {Key: "nested", Value: 1}, {Key: "name", Value: 1},
 			{Key: "_id", Value: 0},
 		}},
-		{embedded{}, bson.D{{Key: "bytes", Value: 1}, {Key: "size", Value: 1}, {Key: "_id", Value: 1}}},
+		{embedded{}, bson.D{{Key: "bytes", Value: 1}, {Key: "_id", Value: 1}, {Key: "short", Value: 1}}},
 		{everything{}, nil}, // its map takes all that the record has
 	} {
 		if got := partOf(reflect.TypeOf(tt.of)); !reflect.DeepEqual(got, tt.want) {
