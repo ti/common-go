@@ -34,6 +34,9 @@ func (m *Mock) Insert(ctx context.Context, tableName string, docs any) (count in
 			records[i] = v.Index(i).Interface()
 		}
 	}
+	if len(records) == 0 {
+		return 0, errors.New("no insert data found")
+	}
 	after := &table{data: slices.Clone(current.data)}
 	for _, record := range records {
 		row, err := structToMap(record)

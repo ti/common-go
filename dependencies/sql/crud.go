@@ -505,39 +505,29 @@ func decodeExs(scheme string, exs []*EX, timeLoc *time.Location) error {
 			continue
 		}
 		if v.IsJSON {
-			sv := v.Field.Interface()
-			st := reflect.TypeOf(sv)
-			var newPtr reflect.Value
-			if v.IsMap {
-				newPtr = reflect.New(st)
-			} else if v.IsSlice {
-				newPtr = reflect.New(st)
-				var err error
-				if scheme == schemePostgres && len(vs) > 1 && vs[0] == '{' {
-					eleKind := reflect.TypeOf(sv).Elem().Kind()
-					if eleKind == reflect.String {
-						vs, err = postgres.ScanArrayToJSON(vs)
-						if err != nil {
-							return fmt.Errorf("convert field %s to array error %w", st.Name(), err)
-						}
-					} else {
-						vs = "[" + vs[1:len(vs)-1] + "]"
+			if v.IsSlice && scheme == schemePostgres && len(vs) > 1 && vs[0] == '{' {
+				if v.Type.Elem().Kind() == reflect.String {
+					var err error
+					if vs, err = postgres.ScanArrayToJSON(vs); err != nil {
+						return fmt.Errorf("convert field %s to array error %w", v.Type, err)
 					}
-				}
-			} else {
-				newPtr = reflect.New(st.Elem())
-			}
-			if err := codecs.Unmarshal([]byte(vs), newPtr.Interface()); err == nil {
-				if v.IsMap {
-					v.Field.Set(newPtr.Elem())
-				} else if v.IsSlice {
-					v.Field.Set(newPtr.Elem())
 				} else {
-					v.Field.Set(newPtr)
+					vs = "[" + vs[1:len(vs)-1] + "]"
 				}
-			} else {
+			}
+			isPointer := v.Kind == reflect.Pointer
+			t := v.Type
+			if isPointer {
+				t = t.Elem()
+			}
+			value := reflect.New(t)
+			if err := codecs.Unmarshal([]byte(vs), value.Interface()); err != nil {
 				return fmt.Errorf("error unmarshal %s for %w", vs, err)
 			}
+			if !isPointer {
+				value = value.Elem()
+			}
+			v.Field.Set(value)
 		} else if v.IsTime {
 			parseLoc := timeLoc
 			if scheme == schemeSQLite {
@@ -569,6 +559,7 @@ func decodeExs(scheme string, exs []*EX, timeLoc *time.Location) error {
 }
 
 func parseSQLTime(src string, timeLoc *time.Location) (t time.Time, err error) {
+	src = strings.Trim(src, `"`) // a column of text or JSON has a *time.Time of old as JSON
 	// "2006-01-02 15:04:05" with optional fractional seconds (the parser
 	// accepts a fraction after the seconds even though the layout has none).
 	if lenSrc := len(src); lenSrc >= lenLayoutDateTime && src[10] == ' ' {
@@ -631,11 +622,13 @@ func (s *SQL) exec(ctx context.Context, query string, args ...any) (sql.Result, 
 	return s.ExecContext(ctx, query, args...)
 }
 
-// failure is the error of a call. A server that was asked to stop because ctx has
-// ended says only that the statement was canceled.
+// failure is the error of a call. When ctx has ended, a server that was asked to stop
+// says only that the statement was canceled, and database/sql, which has rolled the
+// transaction back, that it is over.
 func (s *SQL) failure(ctx context.Context, err error) error {
+	over := errors.Is(err, sql.ErrTxDone)
 	err = convertSQLError(s.scheme, err)
-	if ended := database.ContextError(ctx.Err()); ended != nil && status.Code(err) == codes.DeadlineExceeded {
+	if ended := database.ContextError(ctx.Err()); ended != nil && (over || status.Code(err) == codes.DeadlineExceeded) {
 		return ended
 	}
 	return err

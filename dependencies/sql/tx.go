@@ -16,12 +16,31 @@ func (s *SQL) StartTransaction(ctx context.Context) (tx database.Transaction, er
 	if err != nil {
 		return nil, s.failure(ctx, err)
 	}
-	return dbTx, err
+	return &transaction{Tx: dbTx, failure: func(err error) error { return s.failure(ctx, err) }}, nil
 }
 
-// WithTransaction returns a handle whose reads and writes run inside tx.
+// transaction is a *sql.Tx whose Commit fails as every other call does: a server can
+// find a conflict as late as that.
+type transaction struct {
+	*sql.Tx
+	failure func(err error) error
+}
+
+// Commit implements database.Transaction.
+func (t *transaction) Commit() error {
+	if err := t.Tx.Commit(); err != nil {
+		return t.failure(err)
+	}
+	return nil
+}
+
+// WithTransaction returns a handle whose reads and writes run inside tx, which
+// StartTransaction has begun, or BeginTx with options of its own.
 func (s *SQL) WithTransaction(_ context.Context, tx database.Transaction) database.Database {
 	c := *s
+	if t, ok := tx.(*transaction); ok {
+		tx = t.Tx
+	}
 	c.tx, c.lock = tx.(*sql.Tx), 0
 	// See GetDatabase: updateTime= applies to the root handle only.
 	c.updateDifferent = false

@@ -37,7 +37,7 @@ func (s *SQL) Upsert(ctx context.Context, table string, keys []string, doc any, 
 
 // insertUnlessThere inserts doc, or changes the record with the same keys as set
 // says, or leaves it when set is empty. It reports whether doc was inserted, or on
-// PostgreSQL and SQLite whether a record was written.
+// SQLite whether a record was written.
 func (s *SQL) insertUnlessThere(ctx context.Context, table string, keys []string, doc any,
 	set string, setArgs []any,
 ) (bool, error) {
@@ -51,6 +51,9 @@ func (s *SQL) insertUnlessThere(ctx context.Context, table string, keys []string
 	if s.project != "" {
 		// The unique indexes of a table with projects have it too (WithProjectColumn).
 		keys = append([]string{"project"}, keys...)
+	}
+	if s.scheme == schemePostgres {
+		return s.insertOrFind(ctx, table, keys, r, set, setArgs)
 	}
 	query, args := insertSQL(table, []database.D{r})
 	switch conflict := " ON CONFLICT (`" + strings.Join(keys, "`,`") + "`) DO "; {
@@ -67,7 +70,7 @@ func (s *SQL) insertUnlessThere(ctx context.Context, table string, keys []string
 	result, err := s.exec(ctx, query, s.timeArgs(append(args, setArgs...))...)
 	if err != nil {
 		if e, ok := errors.AsType[*gomysql.MySQLError](err); ok && e.Number == otherKeys {
-			return false, status.Errorf(codes.AlreadyExists, "%s: another unique index than the one on %s has a record like this", table, keys)
+			return false, inOtherIndex(table, keys)
 		}
 		return false, s.failure(ctx, err)
 	}
@@ -77,6 +80,50 @@ func (s *SQL) insertUnlessThere(ctx context.Context, table string, keys []string
 	}
 	n, err := result.RowsAffected()
 	return n > 0, err
+}
+
+func inOtherIndex(table string, keys []string) error {
+	return status.Errorf(codes.AlreadyExists, "%s: another unique index than the one on %s has a record like this", table, keys)
+}
+
+// insertOrFind is insertUnlessThere on PostgreSQL. ON CONFLICT (keys) looks at one
+// index only. Where the table has another unique one, and two callers have the same
+// record at once, the server can say to one of them that this other index has it: an
+// error, which ends a transaction. Without keys it looks at all of them. The
+// statement begins with an insert of nothing, which the server refuses when there is
+// no unique index on the keys.
+func (s *SQL) insertOrFind(ctx context.Context, table string, keys []string, r database.D,
+	set string, setArgs []any,
+) (bool, error) {
+	insert, args := insertSQL(table, []database.D{r})
+	args = append(args, setArgs...)
+	where := make([]string, len(keys))
+	for i, key := range keys {
+		where[i] = "`" + key + "` = ?"
+		args = append(args, r[slices.IndexFunc(r, func(e database.E) bool { return e.Key == key })].Value)
+	}
+	find := fmt.Sprintf("SELECT 1 FROM `%s` WHERE %s", table, strings.Join(where, queryJoinAnd))
+	if set != "" {
+		find = fmt.Sprintf("UPDATE `%s` SET %s WHERE %s AND NOT EXISTS (SELECT 1 FROM _inserted) RETURNING 1",
+			table, set, strings.Join(where, queryJoinAnd))
+	}
+	query := fmt.Sprintf("WITH _index AS (INSERT INTO `%[1]s` (%[2]s) SELECT %[2]s FROM `%[1]s` WHERE FALSE ON CONFLICT (%[2]s) DO NOTHING),"+
+		" _inserted AS (%[3]s ON CONFLICT DO NOTHING RETURNING 1), _found AS (%[4]s)"+
+		" SELECT (SELECT count(*) FROM _inserted), (SELECT count(*) FROM _found)",
+		table, "`"+strings.Join(keys, "`,`")+"`", insert, find)
+	args = s.timeArgs(args)
+	for range 3 {
+		var inserted, found int
+		if err := s.QueryRowContext(ctx, query, args...).Scan(&inserted, &found); err != nil {
+			return false, s.failure(ctx, err)
+		}
+		if inserted+found > 0 {
+			return inserted > 0, nil
+		}
+		// What another caller has inserted while the statement ran is in the way of an
+		// insert, but only the next statement finds it.
+	}
+	return false, inOtherIndex(table, keys)
 }
 
 const (

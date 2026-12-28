@@ -3,7 +3,6 @@ package mongo
 import (
 	"context"
 	"errors"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -31,10 +30,6 @@ type update struct {
 	changes database.D // the value of each is a database.Change
 }
 
-// removalRE is the key of an update that removes the objects with a value in one of
-// their fields from a list.
-var removalRE = regexp.MustCompile(`^-([^.\[]+)\[[^\]]*\]\.(.+)$`)
-
 func (m *Mongo) newUpdate(data any) (*update, error) {
 	if err := database.CheckUpdate(data); err != nil {
 		return nil, err
@@ -54,10 +49,10 @@ func (m *Mongo) newUpdate(data any) (*update, error) {
 	for _, e := range fields {
 		if _, ok := e.Value.(database.Change); ok {
 			u.changes = append(u.changes, e)
-		} else if !strings.HasPrefix(e.Key, "-") {
+		} else if key, ok := strings.CutPrefix(e.Key, "-"); !ok {
 			values = append(values, e)
-		} else if key := removalRE.FindStringSubmatch(e.Key); key != nil {
-			u.pull = append(u.pull, bson.E{Key: key[1], Value: bson.D{{Key: key[2], Value: e.Value}}})
+		} else if list, field, ok := strings.Cut(key, "[*]."); ok && field != "" {
+			u.pull = append(u.pull, bson.E{Key: list, Value: bson.D{{Key: field, Value: e.Value}}})
 		} else {
 			return nil, status.Errorf(codes.InvalidArgument, "update key %q: want -list[*].field", e.Key)
 		}

@@ -1,8 +1,10 @@
 package sql
 
 import (
+	"errors"
 	"net"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +34,14 @@ func TestEmbeddedAnywhere(t *testing.T) {
 		Name string `json:"name"`
 	}
 	s := open(t, "sqlite::memory:?loc=UTC")
-	s.mustExec(t, "CREATE TABLE notes (id integer PRIMARY KEY, name text, `by` text, at text)")
+	if err := s.EnsureTable(t.Context(), &last{}, WithTableName("notes")); err != nil {
+		t.Fatal(err)
+	}
+	pointer, _ := CreateTableSQL(schemeSQLite, &last{}, WithTableName("notes"))
+	value, err := CreateTableSQL(schemeSQLite, byValue{}, WithTableName("notes"))
+	if err != nil || !slices.Equal(pointer, value) || !strings.Contains(value[0], "`by`") {
+		t.Errorf("the tables of the two are %s and %s, %v; want the same, with the embedded fields", pointer, value, err)
+	}
 	if _, err := s.Insert(t.Context(), "notes", []*last{{ID: 1, Audit: &Audit{By: "a", At: at}, Name: "one"}, {ID: 2, Name: "two"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -51,6 +60,38 @@ func TestEmbeddedAnywhere(t *testing.T) {
 			t.Errorf("record %d = %+v %+v and %+v, want %+v", i+1, p, p.Audit, values[i], want)
 		}
 	}
+}
+
+// What is not a text, a number or a bool is JSON in its column, whether the field is a
+// pointer to a struct, a struct, an array or an interface.
+func TestNestedValues(t *testing.T) {
+	type place struct {
+		City  string  `json:"city"`
+		Rooms []int64 `json:"rooms"`
+	}
+	type record struct {
+		ID    int64          `json:"id"`
+		Home  place          `json:"home"`
+		Work  *place         `json:"work"`
+		Pair  [2]int64       `json:"pair"`
+		Extra any            `json:"extra"`
+		More  map[string]any `json:"more"`
+	}
+	check := func(t *testing.T, s *SQL) {
+		s.mustExec(t, "DROP TABLE IF EXISTS dbtest_nested")
+		if err := s.EnsureTable(t.Context(), &record{}, WithTableName("dbtest_nested")); err != nil {
+			t.Fatal(err)
+		}
+		defer s.mustExec(t, "DROP TABLE dbtest_nested")
+		want, got := []*record{{ID: 1}, {ID: 2, Home: place{"Rome", []int64{1, 2}}, Work: &place{City: "Oslo"}, Pair: [2]int64{3, 4},
+			Extra: map[string]any{"a": 1.5}, More: map[string]any{"b": "c"}}}, []*record(nil)
+		_, err := s.Insert(t.Context(), "dbtest_nested", want)
+		if err = errors.Join(err, s.Find(t.Context(), "dbtest_nested", nil, []string{"id"}, 0, &got)); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("read %+v, %v; want %+v", got, err, want)
+		}
+	}
+	t.Run("sqlite", func(t *testing.T) { check(t, open(t, "sqlite::memory:")) })
+	eachServer(t, check)
 }
 
 // A field that no column can hold is an error that names it. It used to be left out,
@@ -94,6 +135,20 @@ func TestZeroTimeIsNoValue(t *testing.T) {
 	var there int
 	if err := s.QueryRowContext(t.Context(), "SELECT count(*) FROM notes WHERE at IS NULL").Scan(&there); err != nil || there != 2 {
 		t.Errorf("%d records have no time, %v; want both", there, err)
+	}
+}
+
+// A *time.Time was written as JSON once. What is in a column of text is still read.
+func TestTimePointerOfOld(t *testing.T) {
+	type record struct {
+		At *time.Time `json:"at"`
+	}
+	s := open(t, "sqlite::memory:?loc=UTC")
+	s.mustExec(t, "CREATE TABLE notes (at text)", `INSERT INTO notes VALUES ('"2026-03-04T05:06:07.5Z"')`)
+	var got record
+	want := time.Date(2026, 3, 4, 5, 6, 7, 5e8, time.UTC)
+	if err := s.FindOne(t.Context(), "notes", nil, &got); err != nil || got.At == nil || !got.At.Equal(want) {
+		t.Errorf("read %v, %v; want %v", got.At, err, want)
 	}
 }
 

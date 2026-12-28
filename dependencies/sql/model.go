@@ -187,26 +187,16 @@ func convertDocsToSet(scheme string, compact bool, table string, d database.D) (
 			args = append(args, values...)
 			continue
 		}
-		// add: set -key[*].subKey='test'
-		if strings.HasPrefix(v.Key, "-") {
-			dot := strings.Index(v.Key, ".")
-			subArrayIndex := strings.Index(v.Key, "[")
-			if dot < 0 || subArrayIndex < 0 {
+		if key, ok := strings.CutPrefix(v.Key, "-"); ok {
+			list, field, ok := strings.Cut(key, "[*].")
+			if !ok || field == "" {
 				return "", nil, status.Errorf(codes.InvalidArgument, "update key %q: want -list[*].field", v.Key)
 			}
-			jsonKey := v.Key[1:subArrayIndex]
-			jsonSubKey := v.Key[dot+1:]
-			v.Key = jsonKey
-			// for exp: UPDATE test.account SET `groups` = JSON_REMOVE(`groups`,
-			// JSON_UNQUOTE(JSON_SEARCH(JSON_EXTRACT(`groups` ,'$[*].id'), 'one', '2333'))) WHERE `sub` = 'xx_1';
-			// The searched value is a bound parameter (it used to be pasted
-			// into the statement).
-			expr := fmt.Sprintf("JSON_REMOVE(`%s`, JSON_UNQUOTE(JSON_SEARCH(JSON_EXTRACT(`%s` ,'$[*].%s'), 'one', ?)))",
-				jsonKey, jsonKey, jsonSubKey)
-			if scheme == schemeSQLite {
-				expr = sqliteArrayRemove(jsonKey, jsonSubKey)
+			expr, ok := removalExprs[scheme]
+			if !ok {
+				return "", nil, status.Errorf(codes.Unimplemented, "update key %q on %s", v.Key, scheme)
 			}
-			query += fmt.Sprintf("%s`%s` = %s ", cond, jsonKey, expr)
+			query += fmt.Sprintf("%s`%s` = %s ", cond, list, fmt.Sprintf(expr, "`"+table+"`.`"+list+"`", field))
 			args = append(args, fmt.Sprint(v.Value))
 			continue
 		}
@@ -252,68 +242,6 @@ func asTime(v any) (t time.Time, ok bool) {
 		}
 	}
 	return t, false
-}
-
-func tidySQLConds(conds database.C, compactMode bool) (query string, args []any) {
-	for i, v := range conds {
-		condQuery := tidySQLCond(v, compactMode)
-		if i > 0 {
-			query += queryAnd
-		}
-		query += condQuery + " "
-		if v.C == database.In || v.C == database.Nin {
-			data := reflect.ValueOf(v.Value)
-			for i := range data.Len() {
-				args = append(args, data.Index(i).Interface())
-			}
-		} else {
-			args = append(args, v.Value)
-		}
-	}
-	return
-}
-
-// tidySQLConn support test=1 or test.id=1 or test[*].id = 1
-func tidySQLCond(cond database.CE, compactMode bool) string {
-	key := cond.Key
-	i := strings.Index(key, ".")
-	condition := conditionMap[cond.C]
-	if i <= 0 {
-		if cond.C == database.In || cond.C == database.Nin {
-			data := reflect.ValueOf(cond.Value)
-			n := data.Len()
-			var holder strings.Builder
-			holder.WriteString("?")
-			for j := 1; j < n; j++ {
-				holder.WriteString(",?")
-			}
-			return fmt.Sprintf("`%s` %s (%s)", key, condition, holder.String())
-		}
-		return fmt.Sprintf("`%s` %s ?", key, condition)
-	}
-	jsonKey := key[0:i]
-	jsonSubKey := key[i+1:]
-	subArrayIndex := strings.Index(jsonKey, "[")
-	if subArrayIndex < 0 {
-		if compactMode {
-			return fmt.Sprintf("JSON_SEARCH(json_extract(`%s`,'$.%s'), 'one', ?) is not null", jsonKey, jsonSubKey)
-		}
-		return fmt.Sprintf("`%s`->'$.%s' %s ?", jsonKey, jsonSubKey, condition)
-	}
-	jsonKey = jsonKey[0:subArrayIndex]
-	queryDot := "."
-	if jsonSubKey == "" {
-		queryDot = ""
-	}
-	if compactMode {
-		if queryDot == "" {
-			return fmt.Sprintf("JSON_CONTAINS(`%s`, '?', '$')", jsonKey)
-		}
-		// same as MariaDB: JSON_CONTAINS(json_extract(`groups`,'$[*].id'), '"?"', '$');
-		// same as Mysql: JSON_CONTAINS(`groups`->'$[*].id', '"?"');
-		return fmt.Sprintf("JSON_SEARCH(json_extract(`%s`,'$[*]%s%s'), 'one', ?) is not null", jsonKey, queryDot, jsonSubKey)
-	}
-	return fmt.Sprintf("? MEMBER OF(`%s`->'$[*]%s%s')", jsonKey, queryDot, jsonSubKey)
 }
 
 var jsonKinds = map[reflect.Kind]bool{

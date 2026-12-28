@@ -272,6 +272,9 @@ func (s *suite) testInsertMany(t *testing.T) {
 		t.Fatalf("Insert of values = %d, %v; want %d", n, err, len(want))
 	}
 	s.are(t, "a slice of values", "values", as("values")...)
+	if n, err := s.db.Insert(ctx, MemberTable, []*Member{}); err == nil || n != 0 {
+		t.Errorf("Insert of an empty slice = %d, %v; want an error", n, err)
+	}
 
 	if !s.opts.NoTransactions {
 		refused := of("refused")

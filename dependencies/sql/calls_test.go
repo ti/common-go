@@ -2,11 +2,14 @@ package sql
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -186,6 +189,129 @@ func TestGivenUp(t *testing.T) {
 				t.Errorf("%s: %v, want %s", tc.name, err, tc.want)
 			}
 			_ = tx.Rollback()
+		}
+	})
+}
+
+// What is found only when a transaction ends has a code too.
+func TestCommitThatFails(t *testing.T) {
+	type row struct {
+		ID int64 `json:"id"`
+		N  int64 `json:"n"`
+	}
+	t.Run("TEST_POSTGRES_URI", func(t *testing.T) {
+		s := open(t, env(t, "TEST_POSTGRES_URI"))
+		s.mustExec(t, "DROP TABLE IF EXISTS dbtest_ends", "CREATE TABLE dbtest_ends (id bigint UNIQUE DEFERRABLE INITIALLY DEFERRED, n bigint)")
+		defer s.mustExec(t, "DROP TABLE dbtest_ends")
+		insert := func(ctx context.Context, tx database.Database) error {
+			return errors.Join(tx.InsertOne(ctx, "dbtest_ends", &row{ID: 1}), tx.InsertOne(ctx, "dbtest_ends", &row{ID: 1}))
+		}
+		if err := database.Transact(t.Context(), s, insert); status.Code(err) != codes.AlreadyExists {
+			t.Errorf("a key that is there twice at the end: %v, want AlreadyExists", err)
+		}
+
+		// Each of two counts what is there, and inserts one more: one of them has to do it again.
+		var txs []database.Transaction
+		for id := range 2 {
+			tx, err := s.StartTransaction(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			in := s.WithTransaction(t.Context(), tx).(*SQL)
+			in.mustExec(t, "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+			n, err := in.Count(t.Context(), "dbtest_ends", nil)
+			if err = errors.Join(err, in.InsertOne(t.Context(), "dbtest_ends", &row{ID: int64(id + 1), N: n + 1})); err != nil {
+				t.Fatal(err)
+			}
+			txs = append(txs, tx)
+		}
+		if err := txs[0].Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := txs[1].Commit(); !database.IsConflict(err) {
+			t.Errorf("the second of two that depend on each other: %v, want a conflict", err)
+		}
+	})
+	eachServer(t, func(t *testing.T, s *SQL) {
+		end := map[string]string{schemePostgres: "SELECT pg_terminate_backend(pg_backend_pid())", schemeMysql: "KILL CONNECTION_ID()"}[s.scheme]
+		err := database.Transact(t.Context(), s, func(ctx context.Context, tx database.Database) error {
+			_, _ = tx.(*SQL).ExecQuery(ctx, end)
+			return nil
+		})
+		if status.Code(err) != codes.Unavailable {
+			t.Errorf("a connection that is gone: %v, want Unavailable", err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		err = database.Transact(ctx, s, func(context.Context, database.Database) error {
+			cancel()
+			time.Sleep(20 * time.Millisecond) // the pool rolls it back meanwhile
+			return nil
+		})
+		if status.Code(err) != codes.Canceled {
+			t.Errorf("a caller who has gone before the end: %v, want Canceled", err)
+		}
+	})
+}
+
+// The same record from several callers at once, in a table with two unique indexes: one
+// inserts it, the others find it, whichever index says so first.
+func TestSameRecordAtOnce(t *testing.T) {
+	type row struct {
+		ID    int64  `json:"id"`
+		Email string `json:"email"`
+		N     int64  `json:"n"`
+	}
+	const rounds, callers = 50, 8
+	keys, more := []string{"id"}, database.D{{Key: "n", Value: database.Inc(1)}}
+	eachServer(t, func(t *testing.T, s *SQL) {
+		s.mustExec(t, "DROP TABLE IF EXISTS dbtest_same", "CREATE TABLE dbtest_same (id bigint PRIMARY KEY, email varchar(20) UNIQUE, n bigint)")
+		defer s.mustExec(t, "DROP TABLE dbtest_same")
+		var inserted atomic.Int64
+		errs := make(chan error, 2*rounds*callers)
+		for round := range int64(rounds) {
+			var wg sync.WaitGroup
+			for caller := range callers {
+				call := func(ctx context.Context, db database.Database) error {
+					ok, err := database.InsertNew(ctx, db, "dbtest_same", keys, &row{ID: 2 * round, Email: fmt.Sprint(2 * round), N: 1})
+					if ok {
+						inserted.Add(1)
+					}
+					other := &row{ID: 2*round + 1, Email: fmt.Sprint(2*round + 1), N: 1}
+					return errors.Join(err, database.Upsert(ctx, db, "dbtest_same", keys, other, more))
+				}
+				wg.Go(func() {
+					if caller%2 == 0 {
+						errs <- call(t.Context(), s)
+					} else {
+						errs <- database.Transact(t.Context(), s, call)
+					}
+				})
+			}
+			wg.Wait()
+		}
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		var sum int64
+		if err := s.QueryRowContext(t.Context(), "SELECT sum(n) FROM dbtest_same").Scan(&sum); err != nil || sum != rounds*(1+callers) || inserted.Load() != rounds {
+			t.Errorf("%d inserted, and all together %d, %v; want %d and %d", inserted.Load(), sum, err, rounds, rounds*(1+callers))
+		}
+
+		// An address that somebody else has is an error, and the transaction goes on.
+		if err := database.Transact(t.Context(), s, func(ctx context.Context, tx database.Database) error {
+			_, err := database.InsertNew(ctx, tx, "dbtest_same", keys, &row{ID: -1, Email: "1"})
+			for _, err := range []error{err, database.Upsert(ctx, tx, "dbtest_same", keys, &row{ID: -1, Email: "1"}, more)} {
+				if status.Code(err) != codes.AlreadyExists {
+					t.Errorf("an address that is taken: %v, want AlreadyExists", err)
+				}
+			}
+			return database.Upsert(ctx, tx, "dbtest_same", keys, &row{ID: 1, Email: "1"}, more)
+		}); err != nil {
+			t.Error(err)
 		}
 	})
 }

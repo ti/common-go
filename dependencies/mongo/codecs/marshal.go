@@ -47,7 +47,7 @@ func Unmarshal(data []byte, val any) error {
 
 func isProtoSlice(arr any) bool {
 	arrType := reflect.TypeOf(arr)
-	if arrType.Kind() != reflect.Slice {
+	if arrType == nil || arrType.Kind() != reflect.Slice {
 		return false
 	}
 	elemType := arrType.Elem()

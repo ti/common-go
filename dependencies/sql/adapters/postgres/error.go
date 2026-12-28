@@ -30,6 +30,10 @@ func ConvertError(err error) error {
 		// not_null_violation
 		case "23502":
 			code = codes.InvalidArgument
+		// object_not_in_prerequisite_state, invalid_column_reference: ON CONFLICT with
+		// a constraint that is deferrable, or without a unique index
+		case "55000", "42P10":
+			code = codes.FailedPrecondition
 		// undefined_table
 		case "42P01":
 			code = codes.NotFound

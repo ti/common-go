@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -163,35 +164,80 @@ func condSQL(scheme string, c database.CE, compact bool) (string, []any, error) 
 	if isNil(c.Value) && (c.C == database.Eq || c.C == database.Ne) {
 		return "`" + c.Key + "`" + isNullSQL[c.C], nil, nil
 	}
-	q, args := tidySQLConds(database.C{c}, compact)
-	return strings.TrimSpace(q), args, nil
+	op, args := compareSQL(c)
+	return "`" + c.Key + "`" + op, args, nil
 }
 
 var isNullSQL = map[database.Condition]string{database.Eq: " IS NULL", database.Ne: " IS NOT NULL"}
 
+// compareSQL is what follows the left side of a comparison. The values of In and Nin
+// are at least one, as condSQL gives them.
+func compareSQL(c database.CE) (string, []any) {
+	if c.C != database.In && c.C != database.Nin {
+		return " " + conditionMap[c.C] + " ?", []any{c.Value}
+	}
+	values := c.Value.([]any)
+	return " " + conditionMap[c.C] + " (" + strings.TrimSuffix(strings.Repeat("?,", len(values)), ",") + ")", values
+}
+
 // pathSQL is a condition on a value inside a JSON column: on a field of the object
-// that it holds (a.b), or on one of the objects of its list (a[*].b).
+// that it holds (a.b), on one of the objects of its list, whichever it is (a[*].b),
+// or on the one at a place (a[2].b).
 func pathSQL(scheme string, c database.CE, compact bool) (string, []any, error) {
-	column, sub, _ := strings.Cut(c.Key, ".")
-	inList := strings.Contains(column, "[")
+	column, field, _ := strings.Cut(c.Key, ".")
+	column, place, inList := strings.Cut(column, "[")
+	path := "$"
+	if inList {
+		path += "[" + place
+	}
+	if field != "" {
+		path += "." + field
+	}
+	value, anyOne := fmt.Sprintf("JSON_EXTRACT(`%s`, '%s')", column, path), place == "*]"
+	op, args := compareSQL(c)
 	switch noValue := isNil(c.Value) && (c.C == database.Eq || c.C == database.Ne); {
 	case scheme == schemePostgres:
 		return "", nil, status.Errorf(codes.Unimplemented, "condition on %s: a value inside a column on postgres", c.Key)
-	case noValue && inList:
+	case slices.ContainsFunc(args, func(v any) bool { _, ok := asTime(v); return ok }):
+		// In JSON a time is a text with a zone of its own, so the order is not that of times.
+		return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: a time inside a column on %s", c.Key, scheme)
+	case noValue && anyOne:
 		return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: nil inside a list", c.Key)
 	case noValue && scheme == schemeSQLite:
-		return fmt.Sprintf("json_extract(`%s`, '$.%s')", column, sub) + isNullSQL[c.C], nil, nil
+		return value + isNullSQL[c.C], nil, nil
 	case noValue: // the null of JSON is no NULL
-		return fmt.Sprintf("NULLIF(JSON_TYPE(JSON_EXTRACT(`%s`, '$.%s')), 'NULL')", column, sub) + isNullSQL[c.C], nil, nil
+		return "NULLIF(JSON_TYPE(" + value + "), 'NULL')" + isNullSQL[c.C], nil, nil
 	case scheme == schemeSQLite:
-		q, args := sqliteJSONCond(c)
-		return q, args, nil
-	case c.C != database.Eq && (inList || compact):
-		// The functions that look for a value have no other operator.
-		return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: only Eq on %s", c.Key, scheme)
+		if !anyOne {
+			return value + op, args, nil
+		}
+		member := "value"
+		if field != "" {
+			member = "json_extract(value, '$." + field + "')"
+		}
+		return fmt.Sprintf("EXISTS (SELECT 1 FROM json_each(`%s`) WHERE %s%s)", column, member, op), args, nil
+	case c.C != database.Eq && (anyOne || compact), c.C == database.In, c.C == database.Nin:
+		// The functions that look for a value have no other operator, and JSON has no IN.
+		return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: this operator inside a column on %s", c.Key, scheme)
+	case compact:
+		text, _, err := listMember(c.Value)
+		if err != nil {
+			return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: %s", c.Key, err)
+		}
+		return "JSON_CONTAINS(" + value + ", ?)", []any{text}, nil
 	}
-	q, args := tidySQLConds(database.C{c}, compact)
-	return strings.TrimSpace(q), args, nil
+	operand := "?"
+	if truth := reflect.ValueOf(c.Value); truth.Kind() == reflect.Bool {
+		operand, c.Value = "CAST(? AS JSON)", fmt.Sprint(truth) // a bool is sent as 1, which is no true of JSON
+	}
+	if anyOne {
+		return operand + " MEMBER OF(" + value + ")", []any{c.Value}, nil
+	}
+	where := value + " " + conditionMap[c.C] + " " + operand
+	if c.C != database.Eq { // the null of JSON is another value here, and less than all of them
+		where = "(JSON_TYPE(" + value + ") != 'NULL' AND " + where + ")"
+	}
+	return where, []any{c.Value}, nil
 }
 
 // anyOfSQL is the predicate "at least one of the alternatives holds", in

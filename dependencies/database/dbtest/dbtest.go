@@ -65,7 +65,7 @@ type Options struct {
 	TimePrecision time.Duration
 	// NoTransactions skips the transaction tests (a standalone MongoDB).
 	NoTransactions bool
-	// NoLocks: a transaction cannot lock what it only reads (MongoDB).
+	// NoLocks: the backend is no database.Locker (MongoDB, the mock).
 	NoLocks bool
 	// OneWriter: a second transaction waits at its beginning (SQLite).
 	OneWriter bool

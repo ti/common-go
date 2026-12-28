@@ -134,7 +134,7 @@ func TestRemoveFromAListOfObjects(t *testing.T) {
 			t.Errorf("after %v: %s, %v; want %s", step.set, got, err, step.want)
 		}
 	}
-	for _, key := range []string{"-groups", "-groups.id", "-groups[*]"} {
+	for _, key := range []string{"-groups", "-groups.id", "-groups[*]", "-groups[2].id"} {
 		_, err := m.UpdateOne(t.Context(), table, one, database.D{{Key: key, Value: "a"}})
 		if status.Code(err) != codes.InvalidArgument {
 			t.Errorf("update key %q: %v, want InvalidArgument", key, err)

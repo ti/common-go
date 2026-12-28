@@ -237,18 +237,6 @@ func TestCreateTableSQLRejects(t *testing.T) {
 				A string
 			}{}, sql.WithTableName("t"))
 		},
-		"embedded value": func() ([]string, error) {
-			return sql.CreateTableSQL(migrate.SQLite, struct {
-				SchemaAudit
-				ID string `json:"id"`
-			}{}, sql.WithTableName("t"))
-		},
-		"embedded later": func() ([]string, error) {
-			return sql.CreateTableSQL(migrate.SQLite, struct {
-				ID string `json:"id"`
-				*SchemaAudit
-			}{}, sql.WithTableName("t"))
-		},
 		"tag option": func() ([]string, error) {
 			return sql.CreateTableSQL(migrate.SQLite, struct {
 				A string `json:"a" sql:"primary"`
