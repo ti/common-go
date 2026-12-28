@@ -307,12 +307,8 @@ func columnType(dialect string, t reflect.Type, size int, identity, indexed bool
 		return pick("bigint", "bigint unsigned", "integer")
 	case scalarKind(kind):
 		return pick("bigint", "bigint", "integer")
-	case kind == reflect.Slice || kind == reflect.Array:
-		// Slices of scalars are native arrays on PostgreSQL; everything else
-		// is JSON. ([]byte is written as a JSON string.)
-		if elem := t.Elem().Kind(); scalarKind(elem) && elem != reflect.Uint8 {
-			return pick(columnType(dialect, t.Elem(), 0, false, false)+"[]", "json", "text")
-		}
+	case isArray(t):
+		return pick(columnType(dialect, t.Elem(), 0, false, false)+"[]", "json", "text")
 	}
 	return pick("jsonb", "json", "text")
 }

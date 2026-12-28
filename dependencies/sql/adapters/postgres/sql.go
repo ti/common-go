@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -31,19 +32,18 @@ func ScanArrayToJSON(src string) (string, error) {
 	return string(result), nil
 }
 
-// TextArray converts a JSON list of strings to a postgres array. Both put a
+// TextArray converts a JSON list that has strings in it to a postgres array. Both put a
 // string in quotes, but in an array a backslash only says that the next character
 // stands for itself: \n of JSON would be an n, and \u0026, which is &, a u0026.
 func TextArray(list []byte) ([]byte, error) {
-	var data []string
-	if err := json.Unmarshal(list, &data); err != nil {
+	var data []any
+	decoder := json.NewDecoder(bytes.NewReader(list))
+	decoder.UseNumber()
+	if err := decoder.Decode(&data); err != nil {
 		return nil, err
 	}
-	array, err := pq.StringArray(data).Value()
-	if err != nil {
-		return nil, err
-	}
-	return fmt.Append(nil, array), nil
+	array, err := Array(data)
+	return []byte(array), err
 }
 
 // Array is a postgres array of texts and numbers, for a parameter. The server gives

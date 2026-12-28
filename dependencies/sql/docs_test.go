@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"encoding/json"
 	"errors"
 	"net"
 	"reflect"
@@ -11,6 +12,8 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/ti/common-go/dependencies/database"
 )
 
 // Audit is embedded in the record of the test.
@@ -76,6 +79,13 @@ func TestNestedValues(t *testing.T) {
 		Pair  [2]int64       `json:"pair"`
 		Extra any            `json:"extra"`
 		More  map[string]any `json:"more"`
+
+		Raw   json.RawMessage `json:"raw"`
+		Flags []bool          `json:"flags"`
+		Times []time.Time     `json:"times"`
+		Rows  [][]string      `json:"rows"`
+		Mixed []any           `json:"mixed"`
+		Words []string        `json:"words"`
 	}
 	check := func(t *testing.T, s *SQL) {
 		s.mustExec(t, "DROP TABLE IF EXISTS dbtest_nested")
@@ -83,15 +93,47 @@ func TestNestedValues(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer s.mustExec(t, "DROP TABLE dbtest_nested")
-		want, got := []*record{{ID: 1}, {ID: 2, Home: place{"Rome", []int64{1, 2}}, Work: &place{City: "Oslo"}, Pair: [2]int64{3, 4},
-			Extra: map[string]any{"a": 1.5}, More: map[string]any{"b": "c"}}}, []*record(nil)
-		_, err := s.Insert(t.Context(), "dbtest_nested", want)
-		if err = errors.Join(err, s.Find(t.Context(), "dbtest_nested", nil, []string{"id"}, 0, &got)); err != nil || !reflect.DeepEqual(got, want) {
-			t.Errorf("read %+v, %v; want %+v", got, err, want)
+		want := []*record{
+			{ID: 1},
+			{
+				ID: 2, Home: place{"Rome", []int64{1, 2}}, Work: &place{City: "Oslo"}, Pair: [2]int64{3, 4},
+				Extra: map[string]any{"a": 1.5}, More: map[string]any{"b": "c"},
+				Raw: json.RawMessage("{}"), Flags: []bool{true, false}, Times: []time.Time{time.Date(2026, 3, 4, 5, 6, 7, 5e8, time.UTC)},
+				Rows: [][]string{{"a", "b"}, {"c"}}, Mixed: []any{"a\nb", 1.5, true}, Words: []string{"e"},
+			},
+			{ID: 3, Extra: []any{"a", "b"}, Raw: json.RawMessage("[1]")},
 		}
+		read := func(what string, err error) {
+			var got []*record
+			err = errors.Join(err, s.Find(t.Context(), "dbtest_nested", nil, []string{"id"}, 0, &got))
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: read %s, %v; want %s", what, asJSON(t, got), err, asJSON(t, want))
+			}
+		}
+		_, err := s.Insert(t.Context(), "dbtest_nested", want)
+		read("Insert", err)
+		_, err = s.Replace(t.Context(), "dbtest_nested", []string{"id"}, want[1])
+		read("Replace", err)
+		// An update does not know the column. Raw JSON and a list of lists can only be JSON,
+		// another list is for a list of texts or numbers.
+		want[0].Extra, want[0].Raw, want[0].Rows, want[0].Words = []any{"a"}, json.RawMessage("[2]"), [][]string{{"d"}}, []string{"a\nb", "c&d"}
+		_, err = s.UpdateOne(t.Context(), "dbtest_nested", database.C{{Key: "id", Value: 1}}, database.D{
+			{Key: "extra", Value: json.RawMessage(`["a"]`)}, {Key: "raw", Value: want[0].Raw},
+			{Key: "rows", Value: want[0].Rows}, {Key: "words", Value: []any{"a\nb", "c&d"}},
+		})
+		read("UpdateOne", err)
 	}
 	t.Run("sqlite", func(t *testing.T) { check(t, open(t, "sqlite::memory:")) })
 	eachServer(t, check)
+}
+
+func asJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 // A field that no column can hold is an error that names it. It used to be left out,

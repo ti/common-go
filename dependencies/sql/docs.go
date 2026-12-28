@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"bytes"
 	"errors"
 	"log/slog"
 	"reflect"
@@ -210,6 +211,9 @@ func columnValue(scheme string, t reflect.Type, v any) (any, error) {
 	case boolPtrType:
 		return v.(*wrapperspb.BoolValue).Value, nil
 	}
+	if !isArray(t) {
+		scheme = "" // JSON on every engine
+	}
 	data, err := marshal(scheme, v)
 	if err != nil {
 		return nil, err
@@ -217,29 +221,36 @@ func columnValue(scheme string, t reflect.Type, v any) (any, error) {
 	return string(data), nil
 }
 
-// marshal is the value of a column for a list, a map or a struct: JSON, and for
-// a list of scalars on PostgreSQL, whose column is an array there, its literal.
+// marshal is JSON for a list, a map or a struct, and on PostgreSQL the literal of an
+// array for a list. Lists of objects and of lists stay JSON, and so do bytes, which are
+// a text in it or are JSON themselves.
 func marshal(scheme string, val any) ([]byte, error) {
 	data, err := codecs.Marshal(val)
 	if err != nil || scheme != schemePostgres {
 		return data, err
 	}
 	t := reflect.TypeOf(val)
-	// Bytes, and a type that writes itself as a text, are no list in JSON.
-	if data[0] != '[' && (string(data) != "null" || isBytes(t)) {
-		return data, nil
-	}
-	if (t.Kind() != reflect.Slice && t.Kind() != reflect.Array) || isDocument(t.Elem()) || len(data) > 1 && data[1] == '{' {
+	if (t.Kind() != reflect.Slice && t.Kind() != reflect.Array) || isBytes(t) || isDocument(t.Elem()) {
 		return data, nil
 	}
 	if string(data) == "null" {
 		return []byte("{}"), nil
 	}
-	if t.Elem().Kind() == reflect.String && data[1] == '"' {
+	if data[0] != '[' || data[1] == '{' || data[1] == '[' { // a type can write itself in its own way
+		return data, nil
+	}
+	if bytes.Contains(data, []byte(`"`)) {
 		return postgres.TextArray(data)
 	}
 	data[0], data[len(data)-1] = '{', '}'
 	return data, nil
+}
+
+// isArray reports whether the column of a field of type t is an array on PostgreSQL. It
+// is one for a list of texts, numbers or bools, and JSON for every other.
+func isArray(t reflect.Type) bool {
+	return (t.Kind() == reflect.Slice || t.Kind() == reflect.Array) &&
+		scalarKind(t.Elem().Kind()) && t.Elem().Kind() != reflect.Uint8
 }
 
 func isBytes(t reflect.Type) bool {

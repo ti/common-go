@@ -268,7 +268,16 @@ func Transact(ctx context.Context, db Database, fn func(ctx context.Context, tx 
 		}
 		return err
 	}
+	if c, ok := db.(committer); ok {
+		return c.Commit(ctx, tx)
+	}
 	return tx.Commit()
+}
+
+// committer is implemented by a backend whose Transaction is the one of its driver, and
+// has no code for what goes wrong.
+type committer interface {
+	Commit(ctx context.Context, tx Transaction) error
 }
 
 func unimplemented(what string, db Database) error {

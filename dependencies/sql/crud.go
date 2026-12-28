@@ -505,13 +505,16 @@ func decodeExs(scheme string, exs []*EX, timeLoc *time.Location) error {
 			continue
 		}
 		if v.IsJSON {
-			if v.IsSlice && scheme == schemePostgres && len(vs) > 1 && vs[0] == '{' {
-				if v.Type.Elem().Kind() == reflect.String {
+			if v.IsSlice && !isBytes(v.Type) && scheme == schemePostgres && len(vs) > 1 && vs[0] == '{' {
+				switch v.Type.Elem().Kind() {
+				case reflect.String:
 					var err error
 					if vs, err = postgres.ScanArrayToJSON(vs); err != nil {
 						return fmt.Errorf("convert field %s to array error %w", v.Type, err)
 					}
-				} else {
+				case reflect.Bool:
+					vs = strings.NewReplacer("{", "[", "}", "]", "t", "true", "f", "false").Replace(vs)
+				default:
 					vs = "[" + vs[1:len(vs)-1] + "]"
 				}
 			}

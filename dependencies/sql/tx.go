@@ -10,26 +10,21 @@ import (
 	"github.com/ti/common-go/dependencies/database"
 )
 
-// StartTransaction with database transaction
+// StartTransaction begins a transaction. It is a *sql.Tx, for a program that has more to
+// say to the server in it than the calls of this package do.
 func (s *SQL) StartTransaction(ctx context.Context) (tx database.Transaction, err error) {
-	dbTx, err := s.BeginTx(ctx, nil)
+	begun, err := s.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, s.failure(ctx, err)
 	}
-	return &transaction{Tx: dbTx, failure: func(err error) error { return s.failure(ctx, err) }}, nil
+	return begun, nil
 }
 
-// transaction is a *sql.Tx whose Commit fails as every other call does: a server can
-// find a conflict as late as that.
-type transaction struct {
-	*sql.Tx
-	failure func(err error) error
-}
-
-// Commit implements database.Transaction.
-func (t *transaction) Commit() error {
-	if err := t.Tx.Commit(); err != nil {
-		return t.failure(err)
+// Commit commits tx, and fails as every other call does, with a code, which a *sql.Tx
+// has not: a server can find a conflict as late as that. database.Transact does it.
+func (s *SQL) Commit(ctx context.Context, tx database.Transaction) error {
+	if err := tx.Commit(); err != nil {
+		return s.failure(ctx, err)
 	}
 	return nil
 }
@@ -38,9 +33,6 @@ func (t *transaction) Commit() error {
 // StartTransaction has begun, or BeginTx with options of its own.
 func (s *SQL) WithTransaction(_ context.Context, tx database.Transaction) database.Database {
 	c := *s
-	if t, ok := tx.(*transaction); ok {
-		tx = t.Tx
-	}
 	c.tx, c.lock = tx.(*sql.Tx), 0
 	// See GetDatabase: updateTime= applies to the root handle only.
 	c.updateDifferent = false

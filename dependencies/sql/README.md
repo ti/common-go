@@ -163,10 +163,12 @@ err := db.(*sql.SQL).Migrate(ctx, migrations, migrate.WithDir("migrations"))
 |---|---|---|---|
 | `string`, numbers, `bool` | `text`/`varchar`, `bigint`, `boolean` | `varchar`, `bigint`, `tinyint(1)` | `text`, `integer`, `real` |
 | `time.Time`, `*time.Time`, `*timestamppb.Timestamp` | `timestamptz(6)` | `datetime(6)` | `text` |
-| `[]string`, `[]int64` (scalars) | `text[]`, `bigint[]` | `json` | `text` |
-| structs, maps, slices of structs | `jsonb` / `json` | `json` | `text` |
+| lists of texts, numbers or bools: `[]string`, `[]int64`, `[]bool` | `text[]`, `bigint[]`, `boolean[]` | `json` | `text` |
+| everything else: structs, maps, `any`, `json.RawMessage`, `[]byte`, and lists of these, of times or of lists | `jsonb` / `json` | `json` | `text` |
 
 Times are written with microseconds in the `loc` zone (PostgreSQL also gets the UTC offset); set `loc=UTC`. A `Timestamp` is written to the second. SQLite always stores UTC.
+
+An update with a `database.D` does not know the column. On PostgreSQL a list in it is an array, unless it has objects or lists in it, and a text is a text everywhere. For a column with JSON give it as JSON: `{Key: "extra", Value: json.RawMessage(data)}`.
 
 `database.AddToSet` and `database.Pull` change a list in the `UPDATE` itself: with `array_append` and `array_remove` on PostgreSQL, with JSON functions on MySQL and SQLite. With `compact` they are refused, because these functions are not tested on MariaDB. `database.Inc` is `COALESCE(col, 0) + ?`.
 

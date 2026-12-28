@@ -74,7 +74,8 @@ Rows U4 to U23 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#37-locks-u
 - **Removing an object from a list on MySQL** (`-list[*].field`) removes the objects with this value. It made the list NULL when there was none, and could remove another object. **What to do:** look for lists that have become NULL.
 - **`PageQuery` for the different values of a field on MongoDB** has the filter and the project of the handle. It returned the values of all projects. **What to do:** do not wait with this update when several projects share a database.
 - **A result that ends early is an error.** `Find` and its relatives returned the records that had come before the connection was gone, without an error. `Close` of a `Row` says it for `FindRows`.
-- Errors have the code of what has happened: a lock that does not come is `Aborted`, a statement that the server gives up `DeadlineExceeded`, a server that is gone or full `Unavailable`. A failed `Commit` on SQL has a code too.
+- Errors have the code of what has happened: a lock that does not come is `Aborted`, a statement that the server gives up `DeadlineExceeded`, a server that is gone or full `Unavailable`. A commit that fails in `database.Transact` has a code too.
+- **On PostgreSQL a `json.RawMessage`, a `[]bool`, and lists of times, of lists or of `any` can be read.** The first two were written and then no record with them could be read; the others were refused by a `jsonb` column. **What to do:** a column with an array for one of the others has to become `jsonb`.
 - Conditions inside a JSON column that an engine does not have are errors. MySQL took another operator for them, a time was compared as a text of another form, and the mock found nothing.
 - The mock refuses what the servers refuse, and a slice that it inserts is written whole or not at all.
 - Smaller ones are in the table of the upgrade note: structs as values and embedded ones, times of 1970, fields that cannot be written.

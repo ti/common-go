@@ -2,6 +2,7 @@ package sql
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/url"
@@ -229,7 +230,7 @@ func TestCommitThatFails(t *testing.T) {
 		if err := txs[0].Commit(); err != nil {
 			t.Fatal(err)
 		}
-		if err := txs[1].Commit(); !database.IsConflict(err) {
+		if err := s.Commit(t.Context(), txs[1]); !database.IsConflict(err) {
 			t.Errorf("the second of two that depend on each other: %v, want a conflict", err)
 		}
 	})
@@ -252,6 +253,18 @@ func TestCommitThatFails(t *testing.T) {
 			t.Errorf("a caller who has gone before the end: %v, want Canceled", err)
 		}
 	})
+}
+
+// A program that has more to say in a transaction takes it as what it is.
+func TestTransactionOfTheDriver(t *testing.T) {
+	tx, err := open(t, "sqlite::memory:").StartTransaction(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, ok := tx.(*sql.Tx); !ok {
+		t.Errorf("StartTransaction gives a %T, want a *sql.Tx", tx)
+	}
 }
 
 // The same record from several callers at once, in a table with two unique indexes: one
