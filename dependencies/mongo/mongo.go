@@ -15,6 +15,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/ti/common-go/dependencies/database"
 )
@@ -84,8 +86,9 @@ func (m *Mongo) Init(ctx context.Context, u *url.URL) error {
 	return nil
 }
 
-// transformDocument transform any object to bson documents
-func (m *Mongo) transformData(val any, forceDoc bool) any {
+// transformData is a record as it is written. One that MongoDB cannot hold, because of
+// a number that is too large for example, is InvalidArgument.
+func (m *Mongo) transformData(val any, forceDoc bool) (any, error) {
 	if v := reflect.ValueOf(val); v.Kind() == reflect.Struct {
 		pointer := reflect.New(v.Type()) // the encoder takes the address of a Timestamp
 		pointer.Elem().Set(v)
@@ -93,7 +96,7 @@ func (m *Mongo) transformData(val any, forceDoc bool) any {
 	}
 	hasAnonymous := reflect.ValueOf(val).Elem().Type().Field(0).Anonymous
 	if !forceDoc && !hasAnonymous && m.project == "" {
-		return val
+		return val, nil
 	}
 	return transformDocument(val, m.project, hasAnonymous)
 }
@@ -119,10 +122,10 @@ func isFirstFieldAnonymous(val any) (firstField, newValue reflect.Value, isPoint
 }
 
 // transformDocument transform any object to bson documents
-func transformDocument(val any, project string, hasAnonymous bool) bson.D {
+func transformDocument(val any, project string, hasAnonymous bool) (bson.D, error) {
 	dis, err := codecs.EncodeToDocument(val)
 	if err != nil {
-		panic(err)
+		return nil, status.Errorf(codes.InvalidArgument, "%T cannot be written: %s", val, err)
 	}
 	if hasAnonymous {
 		disOther := dis[1:]
@@ -132,7 +135,7 @@ func transformDocument(val any, project string, hasAnonymous bool) bson.D {
 	if project != "" {
 		dis = append(bson.D{{Key: "project", Value: project}}, dis...)
 	}
-	return dis
+	return dis, nil
 }
 
 // Collection get Collection

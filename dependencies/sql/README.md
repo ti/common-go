@@ -95,7 +95,10 @@ type User struct {
 
 - A zero `time.Time` is no value either: an insert leaves the column to its default, a replacement writes NULL.
 - A `*string` is stored as JSON, with its quotes, so a condition with the text does not find it. Use a `string` for what you look for.
-- A value that no column can hold (a function or a channel in a map) is `InvalidArgument`, and nothing is written.
+- A list of messages has the JSON names of their fields (`userId`), a single message those of the proto (`user_id`). A condition inside the column needs the name that is stored: `members[*].userId`, `owner.user_id`. On MongoDB both have those of the proto.
+- A value that no column can hold (a function or a channel in a map, a message with a text that is not UTF-8) is `InvalidArgument`, and nothing is written.
+- A struct or a message in a column is read without the fields that it does not have here, which a newer version may have written. Who writes this column again writes it without them; an update with a `database.D` leaves the columns alone that it does not name.
+- The error for a column that cannot be read has its name, its type and the place in it, `column profile: unreadable as *pb.Profile (line 1:20)`, and not what is there.
 
 ## Tables from structs
 

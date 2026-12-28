@@ -39,11 +39,15 @@ func Unmarshal(data []byte, val any) error {
 	rv := reflect.ValueOf(val)
 	if kind := rv.Kind(); kind == reflect.Pointer {
 		if pv, ok := val.(proto.Message); ok {
-			return protojson.Unmarshal(data, pv)
+			return unmarshalProto(data, pv)
 		}
 	}
 	return json.Unmarshal(data, &val)
 }
+
+// unmarshalProto leaves out a field that the message does not have here, as encoding/json
+// does: while a new version is rolled out, the old one reads what the new one has written.
+var unmarshalProto = protojson.UnmarshalOptions{DiscardUnknown: true}.Unmarshal
 
 func isProtoSlice(arr any) bool {
 	arrType := reflect.TypeOf(arr)
@@ -94,7 +98,7 @@ func unmarshalProtoArray(rawBytes []byte, data any) error {
 	elemType := sliceValue.Type().Elem().Elem()
 	for i, r := range raw {
 		newElement := reflect.New(elemType).Interface()
-		err = protojson.Unmarshal(r, newElement.(proto.Message))
+		err = unmarshalProto(r, newElement.(proto.Message))
 		if err != nil {
 			return fmt.Errorf("failed to unmarshal raw JSON at index %d: %w", i, err)
 		}

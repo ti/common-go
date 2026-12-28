@@ -57,7 +57,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 ## Locks, upserts and conditions on lists (unreleased)
 
-Rows U4 to U23 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#37-locks-upserts-and-conditions-on-lists), with what to do for each.
+Rows U4 to U26 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#37-locks-upserts-and-conditions-on-lists), with what to do for each.
 
 ### Added
 
@@ -77,9 +77,11 @@ Rows U4 to U23 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#37-locks-u
 - **A result that ends early is an error.** `Find` and its relatives returned the records that had come before the connection was gone, without an error. `Close` of a `Row` says it for `FindRows`.
 - Errors have the code of what has happened: a lock that does not come is `Aborted`, a statement that the server gives up `DeadlineExceeded`, a server that is gone or full `Unavailable`. A commit that fails in `database.Transact` has a code too.
 - **On PostgreSQL a `json.RawMessage`, a `[]bool`, and lists of times, of lists or of `any` can be read.** The first two were written and then no record with them could be read; the others were refused by a `jsonb` column. **What to do:** a column with an array for one of the others has to become `jsonb`.
+- **A message in a column is read although it has a field that this version does not know**, without the field, as a struct is. It was an error on SQL, so while a new version was rolled out the old one could not read what the new one had written.
+- **The error for a column that cannot be read does not quote the column.** All of its text was in the error, and so in the log. It has the name, the type and the place now. **What to do:** look for `unreadable` where you looked for `error unmarshal`.
 - Conditions inside a JSON column that an engine does not have are errors. MySQL took another operator for them, a time was compared as a text of another form, and the mock found nothing.
 - The mock refuses what the servers refuse, and a slice that it inserts is written whole or not at all.
-- Smaller ones are in the table of the upgrade note: structs as values and embedded ones, times of 1970, fields that cannot be written.
+- Smaller ones are in the table of the upgrade note: structs as values and embedded ones, times of 1970, values that cannot be written.
 
 ### Changed
 

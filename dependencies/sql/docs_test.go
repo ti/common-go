@@ -3,6 +3,7 @@ package sql
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"reflect"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/typepb"
 
 	"github.com/ti/common-go/dependencies/database"
 )
@@ -140,23 +142,87 @@ func asJSON(t *testing.T, v any) []byte {
 // with a line in the log.
 func TestFieldThatCannotBeWritten(t *testing.T) {
 	type record struct {
-		ID   int64          `json:"id"`
-		Meta map[string]any `json:"meta"`
+		ID   int64             `json:"id"`
+		Meta map[string]any    `json:"meta"`
+		Part *typepb.EnumValue `json:"part"`
 	}
 	s := open(t, "sqlite::memory:")
-	s.mustExec(t, "CREATE TABLE notes (id integer PRIMARY KEY, meta text)")
-	bad := &record{ID: 2, Meta: map[string]any{"f": func() {}}}
-	_, insert := s.Insert(t.Context(), "notes", []*record{{ID: 1}, bad})
-	_, replace := s.Replace(t.Context(), "notes", []string{"id"}, bad)
-	for name, err := range map[string]error{
-		"InsertOne": s.InsertOne(t.Context(), "notes", bad), "Insert": insert, "Replace": replace,
+	s.mustExec(t, "CREATE TABLE notes (id integer PRIMARY KEY, meta text, part text)")
+	for field, bad := range map[string]*record{
+		"meta": {ID: 2, Meta: map[string]any{"f": func() {}}},
+		"part": {ID: 2, Part: &typepb.EnumValue{Name: "a\xffb"}}, // not UTF-8
 	} {
-		if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "meta") {
-			t.Errorf("%s: %v, want InvalidArgument for the field meta", name, err)
+		_, insert := s.Insert(t.Context(), "notes", []*record{{ID: 1}, bad})
+		_, replace := s.Replace(t.Context(), "notes", []string{"id"}, bad)
+		_, update := s.UpdateOne(t.Context(), "notes", database.C{{Key: "id", Value: 2}}, bad)
+		for name, err := range map[string]error{
+			"InsertOne": s.InsertOne(t.Context(), "notes", bad), "Insert": insert, "Replace": replace, "UpdateOne": update,
+		} {
+			if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), field) {
+				t.Errorf("%s: %v, want InvalidArgument for the field %s", name, err, field)
+			}
 		}
 	}
 	if n, err := s.Count(t.Context(), "notes", nil); err != nil || n != 0 {
 		t.Errorf("%d records are there, %v; want none", n, err)
+	}
+}
+
+// A message is read although a newer version has written a field that this one does
+// not have.
+func TestFieldOfANewerVersion(t *testing.T) {
+	type record struct {
+		ID   int64               `json:"id"`
+		One  *typepb.EnumValue   `json:"one"`
+		Many []*typepb.EnumValue `json:"many"`
+	}
+	s := open(t, "sqlite::memory:")
+	s.mustExec(t, "CREATE TABLE notes (id integer PRIMARY KEY, one text, many text)",
+		`INSERT INTO notes VALUES (1, '{"name":"a","color":{"red":1}}', '[{"name":"b","color":[2]}]')`)
+	var got record
+	err := s.FindOne(t.Context(), "notes", database.C{{Key: "id", Value: 1}}, &got)
+	if err != nil || got.One.GetName() != "a" || len(got.Many) != 1 || got.Many[0].GetName() != "b" {
+		t.Errorf("read %s, %v", asJSON(t, got), err)
+	}
+}
+
+// The error for a column that cannot be read says where that is, and not what is there.
+func TestColumnThatCannotBeRead(t *testing.T) {
+	type record struct {
+		One   *typepb.EnumValue   `json:"one"`
+		Many  []*typepb.EnumValue `json:"many"`
+		Plain struct {
+			Count int64 `json:"count"`
+		} `json:"plain"`
+		Words []string         `json:"words"`
+		Tally map[string]int64 `json:"tally"`
+		Count int64            `json:"count"`
+		Size  uint32           `json:"size"`
+		Rate  float64          `json:"rate"`
+		Done  bool             `json:"done"`
+	}
+	s := open(t, "sqlite::memory:")
+	for _, tc := range []struct{ column, holds, want string }{
+		{"one", `{"name":"a","number":"secret"}`, "column one: unreadable as *typepb.EnumValue (line 1:22)"},
+		{"one", `secret`, "column one: unreadable as *typepb.EnumValue (line 1:1)"},
+		{"many", `[{"number":"secret"}]`, "column many: unreadable as []*typepb.EnumValue (line 1:11)"},
+		{"plain", `{"count":"secret"}`, "column plain: unreadable as struct"},
+		{"words", `"secret"`, "column words: unreadable as []string (byte"},
+		{"tally", `{"a":1,"secret":true}`, "column tally: unreadable as map[string]int64 (byte"}, // the key is data too
+		{"tally", `{"a":1,"secret`, "column tally: unreadable as map[string]int64 (byte 14)"},    // cut off
+		{"count", "secret", `name "count": converting driver.Value type string to a int64: invalid syntax`},
+		{"size", "secret", `name "size": converting driver.Value type string to a uint32: invalid syntax`},
+		{"rate", "secret", `name "rate": converting driver.Value type string to a float64: invalid syntax`},
+		{"done", "secret", `name "done": converting driver.Value type string to a bool`},
+	} {
+		s.mustExec(t, "DROP TABLE IF EXISTS notes",
+			"CREATE TABLE notes (one text, many text, plain text, words text, tally text, count text, size text, rate text, done text)",
+			fmt.Sprintf("INSERT INTO notes (%s) VALUES ('%s')", tc.column, tc.holds))
+		var rows []*record
+		err := s.Find(t.Context(), "notes", nil, nil, 0, &rows)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: %v\nwant %s", tc.holds, err, tc.want)
+		}
 	}
 }
 

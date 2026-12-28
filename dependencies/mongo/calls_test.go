@@ -17,6 +17,42 @@ import (
 	"github.com/ti/common-go/dependencies/database"
 )
 
+// A value that MongoDB cannot hold is the fault of the caller, whichever way it is written.
+// It used to be a panic in most of them.
+func TestValueThatCannotBeWritten(t *testing.T) {
+	const table = "dbtest_large"
+	type large struct {
+		ID string `json:"id"`
+		N  uint64 `json:"n"`
+	}
+	m, id := connect(t, table), database.C{{Key: "id", Value: "a"}}
+	bad := &large{ID: "a", N: 1 << 63}
+	project, err := m.GetDatabase(t.Context(), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, db := range []database.Database{m, project} {
+		_, insert := db.Insert(t.Context(), table, []*large{{ID: "b"}, bad})
+		_, update := db.UpdateOne(t.Context(), table, id, bad)
+		_, field := db.UpdateOne(t.Context(), table, id, database.D{{Key: "n", Value: bad.N}})
+		_, replaceOne := db.ReplaceOne(t.Context(), table, id, bad)
+		_, replace := db.Replace(t.Context(), table, []string{"id"}, bad)
+		_, insertNew := database.InsertNew(t.Context(), db, table, []string{"id"}, bad)
+		for name, err := range map[string]error{
+			"InsertOne": db.InsertOne(t.Context(), table, bad), "Insert": insert, "UpdateOne": update, "UpdateOne with a D": field,
+			"ReplaceOne": replaceOne, "Replace": replace, "InsertNew": insertNew,
+			"Upsert": database.Upsert(t.Context(), db, table, []string{"id"}, bad, database.D{{Key: "n", Value: 1}}),
+		} {
+			if status.Code(err) != codes.InvalidArgument {
+				t.Errorf("%s: %v, want InvalidArgument", name, err)
+			}
+		}
+	}
+	if n, err := m.Count(t.Context(), table, nil); err != nil || n != 0 {
+		t.Errorf("%d records are there, %v; want none", n, err)
+	}
+}
+
 // connect opens the server that is configured, with an empty table.
 func connect(t *testing.T, table string) *Mongo {
 	t.Helper()

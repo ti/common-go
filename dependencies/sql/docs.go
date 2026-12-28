@@ -90,6 +90,7 @@ func isEmbedded(sf reflect.StructField) bool {
 
 // EX element the kv value
 type EX struct {
+	name    string
 	Value   any
 	Holder  any
 	Type    reflect.Type
@@ -139,6 +140,7 @@ func TransformSQLDocument(ptrVal any, hasQuery bool,
 			continue
 		}
 		if ex := fillHolders(sf.Type, sfv); ex != nil {
+			ex.name = name
 			args = append(args, ex.Holder)
 			exs = append(exs, ex)
 		} else {

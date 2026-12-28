@@ -43,7 +43,11 @@ func (m *Mongo) newUpdate(data any) (*update, error) {
 			fields = append(fields, database.E{Key: key, Value: value})
 		}
 	default:
-		return &update{set: m.transformData(data, true).(bson.D)}, nil
+		set, err := m.transformData(data, true)
+		if err != nil {
+			return nil, err
+		}
+		return &update{set: set.(bson.D)}, nil
 	}
 	u, values := &update{}, make(database.D, 0, len(fields))
 	for _, e := range fields {

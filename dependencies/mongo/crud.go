@@ -45,7 +45,9 @@ func (m *Mongo) Insert(ctx context.Context, table string, docs any) (count int, 
 	}
 	records := make([]any, data.Len())
 	for i := range records {
-		records[i] = m.transformData(data.Index(i).Interface(), false)
+		if records[i], err = m.transformData(data.Index(i).Interface(), false); err != nil {
+			return 0, err
+		}
 	}
 	ctx, col := m.sessionContext(ctx), m.Collection(table)
 	if len(records) == 1 || m.session != nil {
@@ -84,6 +86,9 @@ func convertToStatusError(table string, err error) error {
 	if ctxErr := database.ContextError(err); ctxErr != nil {
 		return status.Errorf(status.Code(ctxErr), "%s error for %s", table, err.Error())
 	}
+	if _, ok := errors.AsType[mongo.MarshalError](err); ok {
+		return status.Errorf(codes.InvalidArgument, "%s: %s", table, err)
+	}
 	if isTransientTransactionError(err) || errors.Is(err, errOvertaken) {
 		return status.Errorf(codes.Aborted, "%s write conflict: %s", table, err.Error())
 	}
@@ -106,8 +111,11 @@ func convertToStatusError(table string, err error) error {
 func (m *Mongo) InsertOne(ctx context.Context, table string, data any) error {
 	ctx = m.sessionContext(ctx)
 	col := m.Collection(table)
-	doc := m.transformData(data, false)
-	_, err := col.InsertOne(ctx, doc)
+	doc, err := m.transformData(data, false)
+	if err != nil {
+		return err
+	}
+	_, err = col.InsertOne(ctx, doc)
 	return convertToStatusError(table, err)
 }
 
@@ -152,7 +160,10 @@ func (m *Mongo) UpdateOne(ctx context.Context, table string, conds database.C, d
 func (m *Mongo) ReplaceOne(ctx context.Context, table string, conds database.C, data any) (count int, err error) {
 	ctx = m.sessionContext(ctx)
 	col := m.Collection(table)
-	doc := m.transformData(data, false)
+	doc, err := m.transformData(data, false)
+	if err != nil {
+		return 0, err
+	}
 	filter, err := getCondition(m.project, conds)
 	if err != nil {
 		return 0, err
@@ -210,7 +221,10 @@ func (m *Mongo) Replace(ctx context.Context, table string, indexKeys []string, d
 // getFilterByIndexKeys is the document that data becomes, and the filter for the
 // one with the same values in the index keys.
 func (m *Mongo) getFilterByIndexKeys(table string, indexKeys []string, data any) (filter, doc bson.D, err error) {
-	doc = m.transformData(data, true).(bson.D)
+	if data, err = m.transformData(data, true); err != nil {
+		return nil, nil, err
+	}
+	doc = data.(bson.D)
 	conds := make(database.C, len(indexKeys))
 	for i, key := range indexKeys {
 		at := slices.IndexFunc(doc, func(e bson.E) bool { return e.Key == key })

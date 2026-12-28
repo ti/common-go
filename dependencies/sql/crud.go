@@ -5,11 +5,13 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"reflect"
+	"regexp"
 	"strings"
 	"time"
 
@@ -510,7 +512,7 @@ func decodeExs(scheme string, exs []*EX, timeLoc *time.Location) error {
 				case reflect.String:
 					var err error
 					if vs, err = postgres.ScanArrayToJSON(vs); err != nil {
-						return fmt.Errorf("convert field %s to array error %w", v.Type, err)
+						return unreadable(v, err)
 					}
 				case reflect.Bool:
 					vs = strings.NewReplacer("{", "[", "}", "]", "t", "true", "f", "false").Replace(vs)
@@ -525,7 +527,7 @@ func decodeExs(scheme string, exs []*EX, timeLoc *time.Location) error {
 			}
 			value := reflect.New(t)
 			if err := codecs.Unmarshal([]byte(vs), value.Interface()); err != nil {
-				return fmt.Errorf("error unmarshal %s for %w", vs, err)
+				return unreadable(v, err)
 			}
 			if !isPointer {
 				value = value.Elem()
@@ -559,6 +561,22 @@ func decodeExs(scheme string, exs []*EX, timeLoc *time.Location) error {
 		}
 	}
 	return nil
+}
+
+// place is how the parser of protobuf says where it has stopped.
+var place = regexp.MustCompile(`\(line \d+:\d+\)`)
+
+// unreadable is the error for a column that holds something else than its field. A
+// parser quotes what it cannot read, or the key of a map on the way there: somebody's
+// data, and no matter of a log. So there is only the place.
+func unreadable(v *EX, err error) error {
+	at := place.FindString(err.Error())
+	if e, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
+		at = fmt.Sprintf("(byte %d)", e.Offset)
+	} else if e, ok := errors.AsType[*json.SyntaxError](err); ok {
+		at = fmt.Sprintf("(byte %d)", e.Offset)
+	}
+	return errors.New(strings.TrimSpace(fmt.Sprintf("column %s: unreadable as %s %s", v.name, v.Type, at)))
 }
 
 func parseSQLTime(src string, timeLoc *time.Location) (t time.Time, err error) {
