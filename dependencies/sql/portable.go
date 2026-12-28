@@ -315,15 +315,6 @@ func containsSQL(scheme string, c database.CE) (string, []any, error) {
 }
 
 // FindAfter implements database.KeysetFinder.
-//
-// For the order (a, b, c) and the position (x, y, z) the predicate is
-//
-//	a >= x AND (a > x OR (a = x AND b > y) OR (a = x AND b = y AND c > z))
-//
-// with < for descending fields. The expansion is used instead of the row
-// value form (a, b, c) > (x, y, z) because it allows mixed directions and
-// because MySQL does not use an index for row values; the redundant leading
-// bound lets both engines start the index scan at the position.
 func (s *SQL) FindAfter(ctx context.Context, table string, conds database.C, orderBy []string,
 	after []any, limit int, arrayPtr any,
 ) error {
@@ -346,7 +337,7 @@ func (s *SQL) FindAfter(ctx context.Context, table string, conds database.C, ord
 			return status.Errorf(codes.InvalidArgument, "find after in %s: %d cursor values for %d order fields",
 				table, len(after), len(orderBy))
 		}
-		keyset, keysetArgs := keysetSQL(orderBy, after)
+		keyset, keysetArgs := keysetSQL(s.scheme, orderBy, after)
 		if where != "" {
 			where += queryJoinAnd
 		}
@@ -360,7 +351,19 @@ func (s *SQL) FindAfter(ctx context.Context, table string, conds database.C, ord
 	return s.collectRows(ctx, rows, arrayPtr)
 }
 
-func keysetSQL(orderBy []string, after []any) (string, []any) {
+// keysetSQL is the condition "after this position", for the order (a, b, c) and the
+// position (x, y, z). When all fields go in one direction it is
+//
+//	(a, b, c) > (x, y, z)
+//
+// with < for descending ones, and an index is read from the position on. In both
+// directions there is no such comparison, and MySQL uses no index for it. Then it is
+//
+//	a >= x AND (a > x OR (a = x AND b > y) OR (a = x AND b = y AND c > z))
+//
+// which MySQL makes into ranges of the index that begin at the position. The others
+// begin at x, thanks to the first part, and read again what comes before y.
+func keysetSQL(scheme string, orderBy []string, after []any) (string, []any) {
 	names := make([]string, len(orderBy))
 	ops := make([]string, len(orderBy))
 	for i, o := range orderBy {
@@ -368,6 +371,10 @@ func keysetSQL(orderBy []string, after []any) (string, []any) {
 		if strings.HasPrefix(o, "-") {
 			ops[i] = "<"
 		}
+	}
+	if scheme != schemeMysql && !slices.ContainsFunc(ops, func(op string) bool { return op != ops[0] }) {
+		return fmt.Sprintf("(`%s`) %s (%s)", strings.Join(names, "`,`"), ops[0],
+			strings.TrimSuffix(strings.Repeat("?,", len(names)), ",")), slices.Clone(after)
 	}
 	var (
 		b    strings.Builder

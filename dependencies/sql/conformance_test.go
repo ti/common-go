@@ -2,6 +2,7 @@ package sql_test
 
 import (
 	"context"
+	stdsql "database/sql"
 	"fmt"
 	"net/url"
 	"os"
@@ -9,6 +10,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/lib/pq"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/ti/common-go/dependencies/database"
 	"github.com/ti/common-go/dependencies/database/dbtest"
@@ -30,6 +36,90 @@ func TestConformanceMySQL(t *testing.T) { runConformance(t, envURI(t, "TEST_MYSQ
 func TestConformanceSQLite(t *testing.T) { runConformance(t, sqliteURI(t)) }
 
 func TestConformanceSQLiteMemory(t *testing.T) { runConformance(t, "sqlite::memory:") }
+
+// The same over a pool that the program has opened itself.
+func TestConformanceOver(t *testing.T) {
+	eachEngine(t, func(t *testing.T, uri string) {
+		scheme, _, _ := strings.Cut(uri, ":")
+		runSuite(t, uri, func() (database.Database, error) { return sql.Over(openPool(t, uri), scheme) })
+	})
+}
+
+// openPool opens the pool of a program with a connector of its own.
+func openPool(t *testing.T, uri string) *stdsql.DB {
+	t.Helper()
+	u, err := url.Parse(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch u.Scheme {
+	case "postgres":
+		connector, err := pq.NewConnector(uri)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stdsql.OpenDB(connector)
+	case "mysql":
+		config := mysql.NewConfig()
+		config.User, config.Net, config.Addr, config.DBName = u.User.Username(), "tcp", u.Host, u.Path[1:]
+		config.Passwd, _ = u.User.Password()
+		connector, err := mysql.NewConnector(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stdsql.OpenDB(connector)
+	}
+	pool, err := stdsql.Open("sqlite", "file:"+u.Path+"?_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pool
+}
+
+// Over a pool the times are in UTC, what needs an address is refused, and Close closes
+// the pool.
+func TestOver(t *testing.T) {
+	type row struct {
+		ID string    `json:"id"`
+		At time.Time `json:"at"`
+	}
+	ctx, pool := t.Context(), openPool(t, sqliteURI(t))
+	if _, err := sql.Over(pool, "oracle"); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("a scheme that is none: %v, want InvalidArgument", err)
+	}
+	db, err := sql.Over(pool, "sqlite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got row
+	_, err = db.ExecContext(ctx, "CREATE TABLE notes (id text PRIMARY KEY, at text)")
+	if err == nil {
+		err = db.InsertOne(ctx, "notes", &row{ID: "a", At: time.Now()})
+	}
+	if err == nil {
+		err = db.FindOne(ctx, "notes", database.C{{Key: "id", Value: "a"}}, &got)
+	}
+	if err != nil || got.At.Location() != time.UTC {
+		t.Errorf("read %s, %v; want it in UTC", got.At, err)
+	}
+	server, err := sql.Over(pool, "mysql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, err := range map[string]error{
+		"EnsureDatabase": server.EnsureDatabase(ctx), "AutoExpirieData": server.AutoExpirieData(ctx, "notes", "at"),
+	} {
+		if status.Code(err) != codes.FailedPrecondition {
+			t.Errorf("%s: %v, want FailedPrecondition", name, err)
+		}
+	}
+	if err := db.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.PingContext(ctx); err == nil {
+		t.Error("the pool is open after Close")
+	}
+}
 
 func envURI(t *testing.T, env string) string {
 	t.Helper()
@@ -70,9 +160,13 @@ func withParam(t *testing.T, uri, key, value string) string {
 }
 
 func runConformance(t *testing.T, uri string) {
+	runSuite(t, uri, func() (database.Database, error) { return database.New(t.Context(), uri) })
+}
+
+func runSuite(t *testing.T, uri string, connect func() (database.Database, error)) {
 	open := func(t *testing.T) database.Database {
 		t.Helper()
-		db, err := database.New(t.Context(), uri)
+		db, err := connect()
 		if err != nil {
 			t.Fatal(err)
 		}

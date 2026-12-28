@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -13,9 +12,22 @@ import (
 
 // ConvertSQL convert sql to pgsql
 func ConvertSQL(query string) string {
-	query = strings.ReplaceAll(query, "`", `"`)
-	query = replaceQuestionMarks(query)
-	return query
+	var b strings.Builder
+	b.Grow(len(query) + 16)
+	params := 0
+	for i := range len(query) {
+		switch c := query[i]; c {
+		case '`':
+			b.WriteByte('"')
+		case '?':
+			params++
+			b.WriteByte('$')
+			b.WriteString(strconv.Itoa(params))
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 // ScanArrayToJSON convert postgres array to JSON
@@ -54,15 +66,4 @@ func Array(members []any) (string, error) {
 		return "", err
 	}
 	return fmt.Sprint(array), nil
-}
-
-func replaceQuestionMarks(sql string) string {
-	re := regexp.MustCompile(`\?`)
-	count := 0
-	// Replace ? with $n, where n is an incrementing number
-	sql = re.ReplaceAllStringFunc(sql, func(match string) string {
-		count++
-		return "$" + strconv.Itoa(count)
-	})
-	return sql
 }

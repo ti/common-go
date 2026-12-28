@@ -16,7 +16,7 @@ import _ "github.com/ti/common-go/dependencies/sql/sqlite"
 db, err := database.New(ctx, "sqlite:///var/lib/app/app.db")
 ```
 
-`sql.New(ctx, uri)` does the same without the registry. `Init` opens a `database/sql` pool and pings it with the given context.
+`sql.New(ctx, uri)` does the same without the registry. `Init` opens a `database/sql` pool and pings it with the given context. `sql.Over` takes [a pool that is open](#a-pool-of-your-own).
 
 ## Connection strings
 
@@ -30,6 +30,23 @@ db, err := database.New(ctx, "sqlite:///var/lib/app/app.db")
   - `updateTime=<field>`: says that every write of yours changes this field, so that an `UpdateOne` which changes nothing has found no record. It is `NotFound` then, and `ReplaceOne` inserts. The adapter does not write the field, and a handle of `GetDatabase` or of a transaction does without the option.
 
 The database name in the path is required for queries; `EnsureDatabase` creates it.
+
+## A pool of your own
+
+`sql.Over(pool, scheme)` is the adapter over a `*sql.DB` that the program has opened itself, for what an address cannot say: a connector that sets an option of the socket, a setting for each connection, a driver that traces.
+
+```go
+connector, err := pq.NewConnector(uri)
+...
+pool := sql.OpenDB(connector) // database/sql
+pool.SetMaxOpenConns(20)
+db, err := commonsql.Over(pool, "postgres") // this package
+```
+
+- The scheme is `mysql`, `postgres` or `sqlite`. The pool is of the driver that `New` has for it, because the codes of errors come from its types; a driver around it has to pass them on.
+- Times are written and read in UTC. The driver of MySQL must not have another `loc`; it is UTC by default.
+- On SQLite the program sets what the adapter adds to an address (the table below), `_txlock=immediate` and the `busy_timeout` above all.
+- `Close` closes the pool. `EnsureDatabase` and `AutoExpirieData` need an address, and are `FailedPrecondition`.
 
 ## SQLite
 
@@ -215,6 +232,7 @@ Everything else is the shared interface ([docs/guides/database.md](../../docs/gu
   - PostgreSQL: `ON CONFLICT DO NOTHING`, together with the look at the record or its `UPDATE`, also for a table with partitions. With keys it would fail now and then in a table that has another unique index, when two callers have the same record at once. Without the index it is `FailedPrecondition`, and so it is for a table with a unique constraint that is `DEFERRABLE`.
   - MySQL: `ON DUPLICATE KEY UPDATE`, which knows no keys. Without the index it inserts a second record, and when another unique index refuses the record the result is `AlreadyExists`, also if the keys are there too.
 - **`WithLock`** is `FOR UPDATE` or `FOR UPDATE SKIP LOCKED`. MySQL locks every record that it looks at, not only those that it returns. A queue therefore needs an index on the fields of its conditions followed by those of its order, `(state, create_time)` for example; without it the first worker locks the whole queue.
+- **`FindAfter`**, and with it `Repo.List`, begins at the position of the page in an index on the fields of the conditions followed by those of the order. For an order in both directions PostgreSQL and SQLite begin at the first field, and read again on each page what has the same value there; so does SQLite when the key is an `integer PRIMARY KEY`.
 - **`UpdateOne`, `DeleteOne` and `ReplaceOne`** change every record that the conditions find. Name one, by a unique key.
 
 Errors are gRPC statuses:

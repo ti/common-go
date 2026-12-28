@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -57,6 +58,44 @@ func (s *SQL) mustExec(t *testing.T, statements ...string) {
 	}
 }
 
+// analyze tells the server how many records there are, so that its plan is one for many.
+func (s *SQL) analyze(t *testing.T, table string) {
+	t.Helper()
+	s.mustExec(t, map[string]string{schemePostgres: "ANALYZE ", schemeMysql: "ANALYZE TABLE ", schemeSQLite: "ANALYZE "}[s.scheme]+table)
+}
+
+// plan is how the engine runs a statement.
+func (s *SQL) plan(t *testing.T, query string, args ...any) string {
+	t.Helper()
+	explain := map[string]string{schemePostgres: "EXPLAIN ", schemeMysql: "EXPLAIN FORMAT=TREE ", schemeSQLite: "EXPLAIN QUERY PLAN "}[s.scheme]
+	rows, err := s.QueryContext(t.Context(), explain+query, args...)
+	if err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	defer func() { _ = rows.Close() }()
+	columns, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan strings.Builder
+	for rows.Next() {
+		var line string // the last column
+		into := make([]any, len(columns))
+		for i := range into {
+			into[i] = new(any)
+		}
+		into[len(into)-1] = &line
+		if err := rows.Scan(into...); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(line + "\n")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return plan.String()
+}
+
 // The three conditions on a list use an index, on texts and on numbers.
 func TestListsUseTheIndex(t *testing.T) {
 	type row struct {
@@ -69,10 +108,10 @@ func TestListsUseTheIndex(t *testing.T) {
 		rows[i] = &row{ID: int64(i + 1), Labels: []string{fmt.Sprintf("l%d", i), fmt.Sprintf("m%d", i)}, Numbers: []int64{int64(i), int64(-i)}}
 	}
 	eachServer(t, func(t *testing.T, s *SQL) {
-		types, index, explain := "labels text[], numbers bigint[]", "USING gin (%s)", "EXPLAIN "
+		types, index := "labels text[], numbers bigint[]", "USING gin (%s)"
 		casts := map[string]string{"labels": "labels", "numbers": "numbers"}
 		if s.scheme == schemeMysql {
-			types, index, explain = "labels json, numbers json", "((%s))", "EXPLAIN FORMAT=TREE "
+			types, index = "labels json, numbers json", "((%s))"
 			casts = map[string]string{"labels": "CAST(labels AS CHAR(64) ARRAY)", "numbers": "CAST(numbers AS SIGNED ARRAY)"}
 		}
 		s.mustExec(t, "DROP TABLE IF EXISTS dbtest_lists", "CREATE TABLE dbtest_lists (id bigint PRIMARY KEY, "+types+")")
@@ -83,7 +122,7 @@ func TestListsUseTheIndex(t *testing.T) {
 		for column, cast := range casts {
 			s.mustExec(t, fmt.Sprintf("CREATE INDEX dbtest_lists_%s ON dbtest_lists "+index, column, cast))
 		}
-		s.mustExec(t, map[string]string{schemePostgres: "ANALYZE dbtest_lists", schemeMysql: "ANALYZE TABLE dbtest_lists"}[s.scheme])
+		s.analyze(t, "dbtest_lists")
 		for _, tc := range []struct {
 			cond database.CE
 			want int
@@ -99,28 +138,75 @@ func TestListsUseTheIndex(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var plan []string
-			result, err := s.QueryContext(t.Context(), explain+"SELECT id FROM dbtest_lists WHERE "+where, args...)
-			if err != nil {
-				t.Fatalf("%s: %v", where, err)
-			}
-			for result.Next() {
-				plan = append(plan, "")
-				if err := result.Scan(&plan[len(plan)-1]); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := result.Err(); err != nil {
-				t.Fatal(err)
-			}
-			if want := "dbtest_lists_" + tc.cond.Key; !strings.Contains(strings.Join(plan, "\n"), want) {
-				t.Errorf("%s: the plan does not use %s:\n%s", where, want, strings.Join(plan, "\n"))
+			plan := s.plan(t, "SELECT id FROM dbtest_lists WHERE "+where, args...)
+			if want := "dbtest_lists_" + tc.cond.Key; !strings.Contains(plan, want) {
+				t.Errorf("%s: the plan does not use %s:\n%s", where, want, plan)
 			}
 			if n, err := s.Count(t.Context(), "dbtest_lists", database.C{tc.cond}); err != nil || n != int64(tc.want) {
 				t.Errorf("%s: %d records, %v; want %d", where, n, err, tc.want)
 			}
 		}
 	})
+}
+
+// Each page goes on after the last record of the one before. In one direction it begins
+// there in the index too, and reads none again of the many that have the same time.
+func TestPagesOfOneMoment(t *testing.T) {
+	const table = "dbtest_moments"
+	type row struct {
+		Owner string    `json:"owner"`
+		At    time.Time `json:"at"`
+		ID    string    `json:"id"`
+		Body  string    `json:"body"`
+	}
+	rows := make([]*row, 2500)
+	for i := range rows {
+		rows[i] = &row{Owner: "a", At: time.Date(2026, 3, 4, 5, i/1200, 0, 0, time.UTC), ID: fmt.Sprintf("%04d", i), Body: "b"}
+	}
+	owner := database.C{{Key: "owner", Value: "a"}}
+	begins := map[string][2]string{ // what the plan has, and what it has not
+		schemePostgres: {"AND (ROW(at, id) ", "Filter:"},
+		schemeMysql:    {"Index range scan", "Filter:"}, // the ranges are of all the columns
+		schemeSQLite:   {"(owner=? AND (at,id)", "USE TEMP B-TREE"},
+	}
+	check := func(t *testing.T, s *SQL) {
+		s.mustExec(t, "DROP TABLE IF EXISTS "+table)
+		if err := s.EnsureTable(t.Context(), &row{}, WithTableName(table), WithPrimaryKey("id"),
+			WithIndexes(database.Index{Fields: []string{"owner", "at", "id"}})); err != nil {
+			t.Fatal(err)
+		}
+		defer s.mustExec(t, "DROP TABLE "+table)
+		if _, err := s.Insert(t.Context(), table, rows); err != nil {
+			t.Fatal(err)
+		}
+		s.analyze(t, table)
+		for _, order := range [][]string{{"at", "id"}, {"-at", "-id"}, {"-at", "id"}} {
+			var all, paged []*row
+			err := s.Find(t.Context(), table, owner, order, 0, &all)
+			for after := []any(nil); err == nil; {
+				var page []*row
+				err = s.FindAfter(t.Context(), table, owner, order, after, 700, &page)
+				if paged = append(paged, page...); len(page) < 700 {
+					break
+				}
+				after = []any{page[len(page)-1].At, page[len(page)-1].ID}
+			}
+			if err != nil || len(all) != len(rows) || !reflect.DeepEqual(paged, all) {
+				t.Errorf("%v: %d records in pages, %d at once, %v; want the same %d", order, len(paged), len(all), err, len(rows))
+			}
+			if order[0] == "-at" && order[1] == "id" {
+				continue // no comparison says that, so the page begins at the time
+			}
+			where, args := keysetSQL(s.scheme, order, []any{rows[600].At, rows[600].ID})
+			plan := s.plan(t, fmt.Sprintf("SELECT * FROM %s WHERE owner = ? AND %s ORDER BY %s, %s LIMIT 50",
+				table, where, getSortValue(order[0]), getSortValue(order[1])), s.timeArgs(append([]any{"a"}, args...))...)
+			if want := begins[s.scheme]; !strings.Contains(plan, want[0]) || strings.Contains(plan, want[1]) {
+				t.Errorf("%v: %s is not looked up in the index:\n%s", order, where, plan)
+			}
+		}
+	}
+	t.Run("sqlite", func(t *testing.T) { check(t, open(t, "sqlite::memory:?loc=UTC")) })
+	eachServer(t, check)
 }
 
 // What a server says when it gives up a statement, by the reason.

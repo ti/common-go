@@ -315,7 +315,7 @@ page, err := notes.Scope(owner).List(ctx, database.ListRequest{
 ```
 
 - The order is `Schema.OrderBy` (or `ListRequest.OrderBy`), always ending in the key, so it is total. Order fields must be strings, numbers, bools or `time.Time` (not pointers: a keyset has no place for NULL); other types are refused by `NewCollection` and by `List`.
-- The position is the last record of the page, not an offset: records created or deleted while a client pages never shift or repeat later pages. Create the matching index, e.g. `(owner, create_time DESC, id DESC)`.
+- The position is the last record of the page, not an offset: records created or deleted while a client pages never shift or repeat later pages. Create the matching index, e.g. `(owner, create_time DESC, id DESC)`. An order in one direction reads the least: in both, PostgreSQL and SQLite read again on each page what has the same first value.
 - Tokens are opaque (AES-GCM sealed) and bound to the query: a token that was altered, or is used with another scope, filter or order, is `InvalidArgument` (`database.IsInvalidPageToken`). The page size may change between pages.
 - Set `Schema.TokenKey` (the same secret on every replica) to make tokens unforgeable. Without it they are sealed with a constant of the library: still opaque and still bound to the query, but forgeable by somebody who reads the source. That is acceptable when a position is not sensitive, because scope and filter are applied by the server on every page.
 - Tokens do not expire and are not valid across a change of `TokenKey`.

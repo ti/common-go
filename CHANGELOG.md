@@ -64,6 +64,7 @@ Rows U4 to U23 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#37-locks-u
 - **`database.WithLock(tx, database.ForUpdate)`** returns a handle of the same transaction whose reads lock the records that they return, and with `database.SkipLocked` they leave out what somebody else has locked, so that several workers take from one queue ([guide](docs/guides/database.md#locks)). On PostgreSQL, MySQL and SQLite; `Unimplemented` on MongoDB and in the mock.
 - **`database.InsertNew` and `database.Upsert`** insert a record unless one with the same keys is there, and then do nothing, or change that one. They are one step for the callers at the same time, and do not end a transaction on PostgreSQL ([guide](docs/guides/database.md#a-record-that-may-be-there)).
 - **`database.ContainsAll` and `database.ContainsAny`** are conditions on a list: it holds all, or one, of several values.
+- **`sql.Over(pool, scheme)`** is the adapter over a `*sql.DB` that the program has opened itself, with a connector that traces or sets an option of the socket. `New` opens the pool from an address alone ([dependencies/sql](dependencies/sql/README.md#a-pool-of-your-own)).
 - Conditions on lists can use an index: GIN on PostgreSQL, a multi-valued index on MySQL ([dependencies/sql](dependencies/sql/README.md#conditions-on-lists)). For `Contains` on PostgreSQL there was none.
 
 ### Fixed
@@ -83,6 +84,7 @@ Rows U4 to U23 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#37-locks-u
 ### Changed
 
 - **`Insert` of a slice writes all of the records or none, on MongoDB too.** There it is a transaction, and a duplicate is `AlreadyExists`; the other records were written, and the error was a `*database.BulkError`. A server without transactions does as before. **What to do:** to write what is new and leave the rest, call `InsertNew` for each record.
+- **A page of `Repo.List`, `ListAfter` and `FindAfter` reads no other records on PostgreSQL and SQLite**, when the order goes in one direction. It read again all that have the same value in the first field of the order: 4,531 records for a page of 51, where 5,000 have the same.
 - `Replace` on SQL writes NULL for a zero `time.Time`. The column kept its time. **What to do:** a column that is `NOT NULL` needs a time.
 
 ## A message over WebSocket that cannot be read (unreleased)
