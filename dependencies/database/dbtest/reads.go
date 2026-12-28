@@ -2,6 +2,7 @@ package dbtest
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -119,4 +120,73 @@ func (s *suite) checkRead(t *testing.T, how string, record func() reflect.Value,
 	if !equal {
 		t.Errorf("%s: read %#v, want %#v", how, got, want)
 	}
+}
+
+// itemLine is what a list shows of an Item.
+type itemLine struct {
+	ID    string                 `json:"id"`
+	Title string                 `json:"title"`
+	Due   *timestamppb.Timestamp `json:"due_time"`
+}
+
+func (itemLine) PartOfRecord() {}
+
+// testPartOfRecord reads some fields of the records, whichever way there is: they are
+// found, sorted and paged by fields that are not among them, and have their values.
+func (s *suite) testPartOfRecord(t *testing.T) {
+	s.reset(t)
+	ctx := t.Context()
+	want := make([]*itemLine, 3)
+	for i := range want {
+		item := s.item(i, "a")
+		item.DueTime = timestamppb.New(s.base.Truncate(time.Second))
+		if err := s.db.InsertOne(ctx, Table, item); err != nil {
+			t.Fatal(err)
+		}
+		want[i] = &itemLine{ID: item.ID, Title: item.Title, Due: item.DueTime}
+	}
+	same := func(what string, got []*itemLine, want ...*itemLine) {
+		t.Helper()
+		if !slices.EqualFunc(got, want, func(a, b *itemLine) bool {
+			return a.ID == b.ID && a.Title == b.Title && a.Due.AsTime().Equal(b.Due.AsTime())
+		}) {
+			t.Errorf("%s: %v, want %v", what, got, want)
+		}
+	}
+	owned := database.C{{Key: "owner", Value: "a"}}
+
+	var one itemLine
+	if err := s.db.FindOne(ctx, Table, database.C{{Key: "id", Value: want[1].ID}}, &one); err != nil {
+		t.Fatalf("FindOne: %v", err)
+	}
+	same("FindOne", []*itemLine{&one}, want[1])
+
+	var all []*itemLine
+	if err := s.db.Find(ctx, Table, owned, []string{"-rank"}, 2, &all); err != nil {
+		t.Fatalf("Find: %v", err)
+	}
+	same("Find", all, want[2], want[1])
+
+	rows, err := s.db.FindRows(ctx, Table, owned, []string{"rank"}, 0, &itemLine{})
+	if err != nil {
+		t.Fatalf("FindRows: %v", err)
+	}
+	all = nil
+	for rows.Next() {
+		row, err := rows.Decode()
+		if err != nil {
+			t.Fatalf("FindRows: %v", err)
+		}
+		all = append(all, row.(*itemLine))
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("FindRows: %v", err)
+	}
+	same("FindRows", all, want...)
+
+	all = nil
+	if err := database.FindAfter(ctx, s.db, Table, owned, []string{"rank", "id"}, []any{int64(0), want[0].ID}, 0, &all); err != nil {
+		t.Fatalf("FindAfter: %v", err)
+	}
+	same("FindAfter", all, want[1], want[2])
 }

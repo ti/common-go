@@ -355,7 +355,11 @@ func (m *Mongo) FindOne(ctx context.Context, table string, conds database.C, dat
 	if err != nil {
 		return err
 	}
-	result := col.FindOne(ctx, filter)
+	opts := options.FindOne()
+	if part := partOf(reflect.TypeOf(data)); part != nil {
+		opts.SetProjection(part)
+	}
+	result := col.FindOne(ctx, filter, opts)
 	err = result.Err()
 	if err != nil {
 		return convertToStatusError(table, err)
@@ -425,6 +429,9 @@ func (m *Mongo) findRows(ctx context.Context, table string, filter bson.D, sortB
 	opts.SetSort(sortFields)
 	if limit > 0 {
 		opts.SetLimit(int64(limit))
+	}
+	if part := partOf(elemType); part != nil {
+		opts.SetProjection(part)
 	}
 	cur, err := col.Find(ctx, filter, opts)
 	if err != nil {

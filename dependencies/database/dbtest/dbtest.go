@@ -113,6 +113,7 @@ func Run(t *testing.T, db database.Database, opts Options) {
 		{"Nil", s.testNil},
 		{"TimePointers", s.testTimePointers},
 		{"Reads", s.testReads},
+		{"PartOfRecord", s.testPartOfRecord},
 		{"Updates", s.testUpdates},
 		{"Changes", s.testChanges},
 		{"ChangesOfNoValue", s.testChangesOfNoValue},

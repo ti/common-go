@@ -102,6 +102,25 @@ _, err = db.UpdateOne(ctx, "users", database.C{{Key: "user_id", Value: id}}, dat
 
 Errors are gRPC status errors (for example `NotFound` when `FindOne` matches nothing), so handlers can return them directly or map them; see [Errors](#errors).
 
+### Some fields of a record
+
+`Find`, `FindOne`, `FindRows` and `FindAfter` fill the fields that the type has, so a list can have a type of its own with the few fields that it shows. SQL reads the columns of the type and no others. MongoDB sends whole records, long texts too, unless the type says that it is a part of its record:
+
+```go
+// documentTitle is what a list of documents shows.
+type documentTitle struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+func (documentTitle) PartOfRecord() {} // database.PartOfRecord
+
+var titles []*documentTitle
+err := db.Find(ctx, "documents", database.C{{Key: "owner", Value: me}}, []string{"-created_at"}, 100, &titles)
+```
+
+Conditions and the order can use fields that the type does not have. An index that has all of them, and the fields of the type, answers alone.
+
 ## Conditions and portability
 
 | Condition | Meaning | Notes |

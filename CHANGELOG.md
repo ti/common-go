@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Some fields of a record](#some-fields-of-a-record-unreleased) | unreleased | 2026-12-28 |
 | [SQL: a connection that ends while it is opened](#sql-a-connection-that-ends-while-it-is-opened-unreleased) | unreleased | 2026-12-28 |
 | [Kafka: in order, and none lost](#kafka-in-order-and-none-lost-unreleased) | unreleased | 2026-12-28 |
 | [Locks, upserts and conditions on lists](#locks-upserts-and-conditions-on-lists-unreleased) | unreleased | 2026-12-27 |
@@ -56,6 +57,12 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Some fields of a record (unreleased)
+
+### Added
+
+- **A record type with the method `PartOfRecord()`** has only its own fields read from MongoDB, by `Find`, `FindOne`, `FindRows` and `FindAfter`. The server sends the whole record for any other type, and what the type has no field for is thrown away: a list of titles costs as much as the documents. SQL reads the columns of the type and no others already. Types without the method are read as before ([guide](docs/guides/database.md#some-fields-of-a-record)).
 
 ## SQL: a connection that ends while it is opened (unreleased)
 
