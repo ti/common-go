@@ -140,7 +140,8 @@ func (l *Lru) Set(ctx context.Context, key string, data any, ttl time.Duration) 
 	if l.disableMQ {
 		return nil
 	}
-	err := l.broker.Publish(ctx, l.topic, &broker.Message{
+	// The entry has changed here already, so the others hear of it also when the caller has gone.
+	err := l.broker.Publish(context.WithoutCancel(ctx), l.topic, &broker.Message{
 		Header: map[string]string{
 			"id":       key,
 			"instance": l.instanceID,

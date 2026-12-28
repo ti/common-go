@@ -4,35 +4,33 @@ package kafka
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
 	"net/url"
-	"strings"
+	"slices"
 	"sync"
+	"time"
 	"uuid"
 
 	"github.com/IBM/sarama"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/ti/common-go/dependencies/broker"
+	"github.com/ti/common-go/log"
 )
 
-type kafkaBroker struct {
-	c           sarama.Client
-	p           sarama.SyncProducer
-	subscribers *sync.Map
-	sc          []sarama.Client
-	opts        kafkaOpts
-	scMutex     sync.Mutex
-	connected   bool
-}
+// errClosed is Unavailable, so that a caller goes to another replica of the service.
+var errClosed = status.Error(codes.Unavailable, "kafka: the broker is closed")
 
-type publication struct {
-	err   error
-	cg    sarama.ConsumerGroup
-	sess  sarama.ConsumerGroupSession
-	km    *sarama.ConsumerMessage
-	m     *broker.Message
-	topic string
+type kafkaBroker struct {
+	opts kafkaOpts
+
+	mu       sync.Mutex // guards what follows
+	producer *producer  // nil until there is a connection
+	dialing  *dialing   // the attempt to get one that is under way
+	readers  map[*reader]struct{}
+	stopping bool           // nothing is read any more
+	closed   bool           // and nothing is published
+	sending  sync.WaitGroup // those who use the producer
 }
 
 type kafkaOpts struct {
@@ -40,9 +38,28 @@ type kafkaOpts struct {
 	addr         []string
 	// config is that of the URL. A client gets a copy (clientConfig).
 	config *sarama.Config
+	// timeout is the longest that Publish waits; 0: as long as its context.
+	timeout time.Duration
+	// lazy: a broker that cannot be reached is no error of Init and Subscribe.
+	lazy bool
 }
 
-var logActions = []any{"action", "kafka"}
+type producer struct {
+	sarama.SyncProducerContext
+	client sarama.Client
+}
+
+// dialing is one attempt to connect, for everybody who waits for it.
+type dialing struct {
+	done chan struct{}
+	err  error // to be read after done
+}
+
+type publication struct {
+	sess sarama.ConsumerGroupSession
+	km   *sarama.ConsumerMessage
+	m    *broker.Message
+}
 
 func init() {
 	broker.RegisterImplements("kafka", func(ctx context.Context, u *url.URL) (broker.MQ, error) {
@@ -51,20 +68,35 @@ func init() {
 	})
 }
 
-// Init for init
+// Init reads the URL ([Config]) and connects. With lazy=true it does not wait for the brokers: whoever publishes first
+// does, and a service that can do without Kafka for a while starts while Kafka is away.
 func (k *kafkaBroker) Init(ctx context.Context, u *url.URL) error {
 	addrs, config, err := Config(u)
 	if err != nil {
 		return err
 	}
 
-	var defaultQueue string
+	k.opts = kafkaOpts{addr: addrs, config: config, lazy: u.Query().Get("lazy") == "true"}
 	if len(u.Path) > 1 {
-		defaultQueue = u.Path[1:]
+		k.opts.defaultQueue = u.Path[1:]
 	}
-	k.subscribers = &sync.Map{}
-	k.opts = kafkaOpts{defaultQueue: defaultQueue, addr: addrs, config: config}
-	return k.connect(ctx)
+	if u.Query().Get("timeout") != "" {
+		k.opts.timeout = config.Net.ReadTimeout
+	}
+	k.readers = make(map[*reader]struct{})
+
+	if k.opts.lazy {
+		return config.Validate() // a wrong setting is one now, and not when the first message is published
+	}
+	_, done, err := k.use(ctx)
+	if err != nil {
+		k.mu.Lock()
+		k.stopping, k.closed = true, true // an attempt that goes on behind ctx closes what it gets
+		k.mu.Unlock()
+		return err
+	}
+	done()
+	return nil
 }
 
 // Message implement the message.
@@ -80,28 +112,63 @@ func (p *publication) Ack() error {
 
 // Topic the topic
 func (p *publication) Topic() string {
-	return p.topic
+	return p.km.Topic
 }
 
-// Error the error
-func (p *publication) Error() error {
-	return p.err
+// Close ends every Subscribe and Consume, waits for the handlers that are at work, commits what they have done, and
+// leaves the groups, so that other readers have the partitions at once. Then it closes the producer. ctx says how long
+// all of that may take. A second Close does nothing.
+func (k *kafkaBroker) Close(ctx context.Context) error {
+	k.mu.Lock()
+	if k.stopping {
+		k.mu.Unlock()
+		return nil
+	}
+	k.stopping = true
+	k.mu.Unlock()
+
+	errs := []error{k.end(ctx, func(*reader) bool { return true })}
+
+	k.mu.Lock()
+	k.closed = true // not before: a handler that ends may still publish
+	p := k.producer
+	k.mu.Unlock()
+	if p == nil {
+		return errors.Join(errs...)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		k.sending.Wait()
+		done <- errors.Join(p.Close(), p.client.Close())
+	}()
+	select {
+	case err := <-done:
+		errs = append(errs, err)
+	case <-ctx.Done():
+		errs = append(errs, errors.New("kafka: messages are still on their way"))
+	}
+	return errors.Join(errs...)
 }
 
-// Close the close
-func (k *kafkaBroker) Close(_ context.Context) error {
-	k.scMutex.Lock()
-	defer k.scMutex.Unlock()
-	for _, client := range k.sc {
-		_ = client.Close()
+// end stops the readers that which chooses, and waits for them.
+func (k *kafkaBroker) end(ctx context.Context, which func(*reader) bool) error {
+	k.mu.Lock()
+	var chosen []*reader
+	for r := range k.readers {
+		if which(r) {
+			chosen = append(chosen, r)
+		}
 	}
-	k.sc = nil
-	_ = k.p.Close()
-	if err := k.c.Close(); err != nil {
-		return err
+	k.mu.Unlock()
+
+	errs := make([]error, len(chosen))
+	var wg sync.WaitGroup
+	for i, r := range chosen {
+		wg.Go(func() { errs[i] = r.end(ctx) })
 	}
-	k.connected = false
-	return nil
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 // clientConfig is the configuration of the URL for one more client, which may change it. Each client has metrics of its
@@ -112,46 +179,71 @@ func (k *kafkaBroker) clientConfig() *sarama.Config {
 	return &config
 }
 
-func (k *kafkaBroker) connect(_ context.Context) error {
-	if k.connected {
-		return nil
-	}
-	k.scMutex.Lock()
-	if k.c != nil {
-		k.scMutex.Unlock()
-		return nil
-	}
-	k.scMutex.Unlock()
-	pconfig := k.clientConfig()
-	pconfig.Producer.Return.Successes = true
-	pconfig.Producer.Return.Errors = true
+// use returns the producer, connecting it if need be. The caller says when it is done with it.
+func (k *kafkaBroker) use(ctx context.Context) (*producer, func(), error) {
+	for {
+		k.mu.Lock()
+		if k.closed {
+			k.mu.Unlock()
+			return nil, nil, errClosed
+		}
+		if p := k.producer; p != nil {
+			k.sending.Add(1)
+			k.mu.Unlock()
+			return p, k.sending.Done, nil
+		}
+		if k.dialing == nil {
+			k.dialing = &dialing{done: make(chan struct{})}
+			go k.dial(k.dialing)
+		}
+		d := k.dialing
+		k.mu.Unlock()
 
-	c, err := sarama.NewClient(k.opts.addr, pconfig)
+		select {
+		case <-d.done:
+			if d.err != nil {
+				return nil, nil, d.err
+			}
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	}
+}
+
+func (k *kafkaBroker) dial(d *dialing) {
+	p, err := k.connect()
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if err == nil && k.closed {
+		go func() { _, _ = p.Close(), p.client.Close() }()
+		p, err = nil, errClosed
+	}
+	k.producer, k.dialing = p, nil
+	d.err = err
+	close(d.done)
+}
+
+func (k *kafkaBroker) connect() (*producer, error) {
+	config := k.clientConfig()
+	config.Producer.Return.Successes = true
+	config.Producer.Return.Errors = true
+
+	c, err := sarama.NewClient(k.opts.addr, config)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	p, err := sarama.NewSyncProducerFromClient(c)
 	if err != nil {
-		return err
+		_ = c.Close()
+		return nil, err
 	}
-	k.scMutex.Lock()
-	k.c = c
-	k.p = p
-	k.sc = make([]sarama.Client, 0)
-	k.connected = true
-	defer k.scMutex.Unlock()
-	return nil
+	return &producer{SyncProducerContext: p.(sarama.SyncProducerContext), client: c}, nil
 }
 
-// Unsubscribe the unsubscribe method
-func (k *kafkaBroker) Unsubscribe(_ context.Context, topics []string) error {
-	key := strings.Join(topics, ",")
-	if v, okv := k.subscribers.Load(key); okv {
-		if cg, ok := v.(sarama.ConsumerGroup); ok {
-			return cg.Close()
-		}
-	}
-	return nil
+// Unsubscribe ends each Subscribe and Consume that was called with these topics, and waits for the handlers that are at
+// work.
+func (k *kafkaBroker) Unsubscribe(ctx context.Context, topics []string) error {
+	return k.end(ctx, func(r *reader) bool { return slices.Equal(r.topics, topics) })
 }
 
 // Subscribe subscribe
@@ -164,108 +256,133 @@ func (k *kafkaBroker) Subscribe(ctx context.Context, topics []string,
 	if len(topics) == 0 {
 		topics = []string{k.opts.defaultQueue}
 	}
-	// we need to create a new client per consumer
-	c, err := k.getSaramaClusterClient()
-	if err != nil {
-		return err
-	}
-	cg, err := sarama.NewConsumerGroupFromClient(consumerGroup, c)
-	if err != nil {
-		return err
-	}
-	key := strings.Join(topics, ",")
-	k.subscribers.Store(key, cg)
-	h := &consumerGroupHandler{
-		handler: handler,
-		cg:      cg,
-		autoAck: autoAck,
-	}
-	go func() {
-		for {
-			select {
-			case err := <-cg.Errors():
-				if !errors.Is(err, nil) {
-					slog.Error(fmt.Sprintf("consumer error: %v", err), logActions...)
-				}
-			default:
-				err := cg.Consume(ctx, topics, h)
-				if errors.Is(err, sarama.ErrClosedConsumerGroup) {
-					return
-				} else if errors.Is(err, nil) {
-					continue
-				}
-				slog.Error(err.Error(), logActions...)
-			}
+	r := newReader(ctx, k.opts.addr, topics, consumerGroup, k.readerConfig(), broker.DefaultGrace)
+	r.rest = true
+	r.handle = func(sess sarama.ConsumerGroupSession, km *sarama.ConsumerMessage) bool {
+		err := handler(&publication{sess: sess, km: km, m: message(km)})
+		if err != nil {
+			log.With(map[string]any{
+				"action": "kafka", "topic": km.Topic, "partition": km.Partition, "offset": km.Offset,
+			}).Error("subscriber error %v", err)
+		} else if autoAck {
+			sess.MarkMessage(km, "")
 		}
+		return true
+	}
+
+	var member sarama.ConsumerGroup
+	if !k.opts.lazy {
+		var err error
+		if member, err = r.join(); err != nil {
+			r.stop()
+			return err
+		}
+	}
+	return k.start(r, member)
+}
+
+// Consume implements [broker.Consumer].
+func (k *kafkaBroker) Consume(ctx context.Context, topics []string, group string,
+	h broker.MessageHandler, opts broker.ConsumeOptions,
+) error {
+	grace := opts.Grace
+	if grace <= 0 {
+		grace = broker.DefaultGrace
+	}
+	config := k.consumeConfig(opts.FromOldest, grace)
+	if err := config.Validate(); err != nil {
+		return err
+	}
+
+	r := newReader(ctx, k.opts.addr, topics, group, config, grace)
+	r.handle = func(sess sarama.ConsumerGroupSession, km *sarama.ConsumerMessage) bool {
+		// This is the place of the group from now on. If it had none, the next session would begin at the newest
+		// message, and one that has only failed so far would be lost.
+		sess.MarkOffset(km.Topic, km.Partition, km.Offset, "")
+		if broker.Deliver(sess.Context(), message(km), h, opts) != nil {
+			return false // the partition is somebody else's, and the message comes again there
+		}
+		sess.MarkMessage(km, "")
+		return true
+	}
+	if err := k.start(r, nil); err != nil {
+		return err
+	}
+
+	<-r.ctx.Done() // that of the caller, Close, or Unsubscribe
+	return r.end(context.WithoutCancel(ctx))
+}
+
+// start has r read, beginning as member if there is one.
+func (k *kafkaBroker) start(r *reader, member sarama.ConsumerGroup) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.stopping {
+		r.stop()
+		if member != nil {
+			go func() { _ = member.Close() }()
+		}
+		return errClosed
+	}
+	k.readers[r] = struct{}{}
+	go func() {
+		r.run(member)
+		k.mu.Lock()
+		delete(k.readers, r)
+		k.mu.Unlock()
 	}()
 	return nil
 }
 
-// Publish the implement of publish
-func (k *kafkaBroker) Publish(_ context.Context, topic string, msg *broker.Message) error {
+// Publish sends msg, and returns when the brokers have it as acks asks. It ends with ctx, and after the timeout of the
+// URL; then nothing is known of the message, and it may still be written. The error for a message that is too large is
+// marked with [broker.Permanent].
+func (k *kafkaBroker) Publish(ctx context.Context, topic string, msg *broker.Message) error {
 	if topic == "" {
 		topic = k.opts.defaultQueue
 	}
-	headers := make([]sarama.RecordHeader, 0)
+	if k.opts.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, k.opts.timeout)
+		defer cancel()
+	}
+	p, done, err := k.use(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+
+	key := msg.Key
+	if key == "" {
+		key = uuid.New().String()
+	}
+	headers := make([]sarama.RecordHeader, 0, len(msg.Header))
 	for k, v := range msg.Header {
 		headers = append(headers, sarama.RecordHeader{
 			Key:   []byte(k),
 			Value: []byte(v),
 		})
 	}
-	_, _, err := k.p.SendMessage(&sarama.ProducerMessage{
+	_, _, err = p.SendMessageContext(ctx, &sarama.ProducerMessage{
 		Topic:   topic,
 		Value:   sarama.ByteEncoder(msg.Body),
 		Headers: headers,
-		Key:     sarama.StringEncoder(uuid.New().String()),
+		Key:     sarama.StringEncoder(key),
 	})
+	// The first is what the client says to one that is too large, the second what the topic says.
+	if _, ok := errors.AsType[sarama.ConfigurationError](err); ok || errors.Is(err, sarama.ErrMessageSizeTooLarge) {
+		return broker.Permanent(err)
+	}
 	return err
 }
 
-func (k *kafkaBroker) getSaramaClusterClient() (sarama.Client, error) {
-	clusterConfig := k.clientConfig()
-	clusterConfig.Consumer.Return.Errors = true
-	clusterConfig.Consumer.Offsets.Initial = sarama.OffsetNewest
-	cs, err := sarama.NewClient(k.opts.addr, clusterConfig)
-	if err != nil {
-		return nil, err
+func message(km *sarama.ConsumerMessage) *broker.Message {
+	header := make(map[string]string, len(km.Headers))
+	for _, v := range km.Headers {
+		header[string(v.Key)] = string(v.Value)
 	}
-	k.scMutex.Lock()
-	defer k.scMutex.Unlock()
-	k.sc = append(k.sc, cs)
-	return cs, nil
-}
-
-// consumerGroupHandler is the implementation of sarama.ConsumerGroupHandler
-type consumerGroupHandler struct {
-	handler broker.Handler
-	cg      sarama.ConsumerGroup
-	autoAck bool
-}
-
-// Setup the setup
-func (*consumerGroupHandler) Setup(_ sarama.ConsumerGroupSession) error { return nil }
-
-// Cleanup the cleanup
-func (*consumerGroupHandler) Cleanup(_ sarama.ConsumerGroupSession) error { return nil }
-
-// ConsumeClaim  consume claim
-func (h *consumerGroupHandler) ConsumeClaim(sess sarama.ConsumerGroupSession, claim sarama.ConsumerGroupClaim) error {
-	for msg := range claim.Messages() {
-		m := broker.Message{
-			Header: make(map[string]string),
-		}
-		for _, v := range msg.Headers {
-			m.Header[string(v.Key)] = string(v.Value)
-		}
-		m.Body = msg.Value
-		p := &publication{topic: msg.Topic, m: &m, km: msg, cg: h.cg, sess: sess}
-		err := h.handler(p)
-		if err == nil && h.autoAck {
-			sess.MarkMessage(msg, "")
-		} else if err != nil {
-			slog.Error(fmt.Sprintf("subscriber error %v", p.err), logActions...)
-		}
+	return &broker.Message{
+		Header: header, Body: km.Value, Key: string(km.Key),
+		Topic: km.Topic, Partition: km.Partition, Offset: km.Offset, Time: km.Timestamp,
 	}
-	return nil
 }
