@@ -232,8 +232,40 @@ func setOf(doc any) (map[string]any, error) {
 	default:
 		return structToMap(doc)
 	}
+	for key := range set {
+		if strings.HasPrefix(key, "-") || strings.ContainsAny(key, ".[") {
+			return nil, status.Errorf(codes.Unimplemented, "mock: an update inside a field: %s", key)
+		}
+	}
 
 	return set, nil
+}
+
+// checkConds refuses what the servers refuse, a condition on a list without one, and
+// what the mock does not have: a row holds a struct as it is, without fields.
+func checkConds(conds database.C) error {
+	for _, c := range conds {
+		if strings.ContainsAny(c.Key, ".[") {
+			return status.Errorf(codes.Unimplemented, "mock: a condition inside a field: %s", c.Key)
+		}
+		alternatives, _ := c.Alternatives()
+		for _, alternative := range alternatives {
+			if err := checkConds(alternative); err != nil {
+				return err
+			}
+		}
+		switch c.C {
+		case database.ContainsAll, database.ContainsAny:
+			if _, err := c.Members(); err != nil {
+				return err
+			}
+		case database.In, database.Nin:
+			if kind := reflect.ValueOf(c.Value).Kind(); kind != reflect.Slice && kind != reflect.Array {
+				return status.Errorf(codes.InvalidArgument, "condition on %s: In/Nin need a slice", c.Key)
+			}
+		}
+	}
+	return nil
 }
 
 // matchCondition checks if a row matches the given condition
@@ -253,6 +285,13 @@ func matchCondition(row map[string]any, cond database.CE) bool {
 		return !valuesEqual(value, cond.Value)
 	case database.Contains:
 		return containsValue(cond.Value, value)
+	case database.ContainsAll, database.ContainsAny:
+		members, _ := cond.Members() // checkConds has refused what is no list
+		has := func(member any) bool { return containsValue(member, value) }
+		if cond.C == database.ContainsAny {
+			return slices.ContainsFunc(members, has)
+		}
+		return !slices.ContainsFunc(members, func(member any) bool { return !has(member) })
 	case database.Gt, database.Gte, database.Lt, database.Lte:
 		return inRange(value, cond)
 	case database.In:
@@ -379,7 +418,7 @@ func toFloat(v reflect.Value) (float64, bool) {
 // containsValue checks if value is in the slice
 func containsValue(value any, slice any) bool {
 	sliceValue := reflect.ValueOf(slice)
-	if sliceValue.Kind() != reflect.Slice {
+	if kind := sliceValue.Kind(); kind != reflect.Slice && kind != reflect.Array {
 		return false
 	}
 

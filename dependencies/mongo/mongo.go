@@ -86,6 +86,11 @@ func (m *Mongo) Init(ctx context.Context, u *url.URL) error {
 
 // transformDocument transform any object to bson documents
 func (m *Mongo) transformData(val any, forceDoc bool) any {
+	if v := reflect.ValueOf(val); v.Kind() == reflect.Struct {
+		pointer := reflect.New(v.Type()) // the encoder takes the address of a Timestamp
+		pointer.Elem().Set(v)
+		val = pointer.Interface()
+	}
 	hasAnonymous := reflect.ValueOf(val).Elem().Type().Field(0).Anonymous
 	if !forceDoc && !hasAnonymous && m.project == "" {
 		return val

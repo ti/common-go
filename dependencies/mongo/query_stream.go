@@ -26,6 +26,9 @@ func StreamQuery[T any](ctx context.Context, mgo *Mongo, table string,
 	var limit int64
 	var filter bson.D
 	out.Total, limit, filter, err = parseQuery(ctx, col, mgo.project, in.Filters, int64(in.Limit), in.NoCount)
+	if err != nil {
+		return nil, err
+	}
 	if !in.NoCount && out.Total == 0 {
 		return
 	}
@@ -60,16 +63,18 @@ func StreamQuery[T any](ctx context.Context, mgo *Mongo, table string,
 		if pageToken.PageLastValue == nil {
 			return out, nil
 		}
-		filter = getCondition(mgo.project, append(slices.Clone(in.Filters), afterPage(in.PageField, in.Ascending, &pageToken)))
+		filter, err = getCondition(mgo.project, append(slices.Clone(in.Filters), afterPage(in.PageField, in.Ascending, &pageToken)))
+		if err != nil {
+			return nil, err
+		}
 	}
 	cur, errFind := col.Find(ctx, filter, opts)
 	if errFind != nil {
-		if IsNotFoundError(errFind) {
-			return nil, status.Error(codes.NotFound, "no data")
-		}
-		return nil, status.Errorf(codes.Internal, "db find error %s", errFind)
+		return nil, convertToStatusError(table, errFind)
 	}
-	err = decodeData(ctx, in, out, cur)
+	if err = decodeData(ctx, in, out, cur); err != nil {
+		return nil, err
+	}
 	if out.Total == 0 {
 		out.Total = int64(len(out.Data))
 	}
@@ -80,14 +85,16 @@ func parseQuery(ctx context.Context, col *mongo.Collection,
 	project string, filters database.C, limit int64, noCount bool) (total, newLimit int64,
 	filter bson.D, err error,
 ) {
-	filter = getCondition(project, filters)
+	if filter, err = getCondition(project, filters); err != nil {
+		return
+	}
 	if !noCount && len(filter) > 0 {
 		total, err = col.CountDocuments(ctx, filter)
 	} else {
 		total, err = col.EstimatedDocumentCount(ctx)
 	}
 	if err != nil {
-		err = status.Errorf(codes.Internal, "count data %s error %s in condition %s", col.Name(), err, filter)
+		err = convertToStatusError(col.Name(), err)
 		return
 	}
 	if total == 0 {
@@ -172,7 +179,7 @@ func decodeData[T any](ctx context.Context, in *database.StreamQueryRequest,
 		i++
 	}
 	out.PageToken = pageToken.String()
-	return nil
+	return convertToStatusError("find cursor", cur.Err())
 }
 
 // afterPage is the condition for what comes after the last record of a page.

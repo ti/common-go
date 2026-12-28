@@ -16,6 +16,16 @@ import (
 	"github.com/ti/common-go/dependencies/database"
 )
 
+// env is the URI of a server, without which the test is skipped.
+func env(t *testing.T, name string) string {
+	t.Helper()
+	uri := os.Getenv(name)
+	if uri == "" {
+		t.Skipf("%s is not set", name)
+	}
+	return uri
+}
+
 func open(t *testing.T, uri string) *SQL {
 	t.Helper()
 	db, err := New(t.Context(), uri)
@@ -29,14 +39,8 @@ func open(t *testing.T, uri string) *SQL {
 // eachServer runs fn against the servers that are configured.
 func eachServer(t *testing.T, fn func(t *testing.T, s *SQL)) {
 	t.Helper()
-	for _, env := range []string{"TEST_POSTGRES_URI", "TEST_MYSQL_URI"} {
-		t.Run(env, func(t *testing.T) {
-			uri := os.Getenv(env)
-			if uri == "" {
-				t.Skipf("%s is not set", env)
-			}
-			fn(t, open(t, uri))
-		})
+	for _, name := range []string{"TEST_POSTGRES_URI", "TEST_MYSQL_URI"} {
+		t.Run(name, func(t *testing.T) { fn(t, open(t, env(t, name))) })
 	}
 }
 
@@ -197,7 +201,7 @@ func TestTooManyConnections(t *testing.T) {
 				"GRANT ALL ON *.* TO dbtest_few")
 			defer s.mustExec(t, "DROP USER dbtest_few")
 		}
-		uri, err := url.Parse(os.Getenv(map[string]string{schemePostgres: "TEST_POSTGRES_URI", schemeMysql: "TEST_MYSQL_URI"}[s.scheme]))
+		uri, err := url.Parse(env(t, map[string]string{schemePostgres: "TEST_POSTGRES_URI", schemeMysql: "TEST_MYSQL_URI"}[s.scheme]))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -256,13 +260,7 @@ func TestResultThatBreaks(t *testing.T) {
 	t.Run("sqlite", func(t *testing.T) {
 		check(t, open(t, "sqlite::memory:"), "abs(CASE i WHEN 900 THEN -9223372036854775808 ELSE i END)")
 	})
-	t.Run("TEST_POSTGRES_URI", func(t *testing.T) {
-		uri := os.Getenv("TEST_POSTGRES_URI")
-		if uri == "" {
-			t.Skip("TEST_POSTGRES_URI is not set")
-		}
-		check(t, open(t, uri), "1 / (900 - i)")
-	})
+	t.Run("TEST_POSTGRES_URI", func(t *testing.T) { check(t, open(t, env(t, "TEST_POSTGRES_URI")), "1 / (900 - i)") })
 }
 
 // A thousand records with the same fields are one statement, and so are records

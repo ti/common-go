@@ -2,7 +2,6 @@ package sql
 
 import (
 	"fmt"
-	"log/slog"
 	"reflect"
 	"strings"
 	"time"
@@ -193,8 +192,7 @@ func convertDocsToSet(scheme string, compact bool, table string, d database.D) (
 			dot := strings.Index(v.Key, ".")
 			subArrayIndex := strings.Index(v.Key, "[")
 			if dot < 0 || subArrayIndex < 0 {
-				slog.Warn("cannot convert to -key[*].subKey pattern", "key", v.Key)
-				continue
+				return "", nil, status.Errorf(codes.InvalidArgument, "update key %q: want -list[*].field", v.Key)
 			}
 			jsonKey := v.Key[1:subArrayIndex]
 			jsonSubKey := v.Key[dot+1:]

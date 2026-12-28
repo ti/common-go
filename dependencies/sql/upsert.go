@@ -94,13 +94,15 @@ const (
 //     be told which one is meant. Where the keys differ it is another record, and
 //     the assignment is an error on purpose.
 //   - The number of changed records is the same for one that was inserted and one
-//     that was there, if the connection counts what was found (clientFoundRows).
+//     that was there, if the connection counts what was found (clientFoundRows). So
+//     LAST_INSERT_ID says it. Its argument looks at the record, because MariaDB
+//     works out a constant one also when there is none.
 func sameKeysSQL(table string, keys []string) string {
 	same := make([]string, len(keys))
 	for i, key := range keys {
 		same[i] = fmt.Sprintf("`%s`.`%s` = VALUES(`%s`)", table, key, key)
 	}
-	return fmt.Sprintf("`%[1]s` = IF(%[2]s AND LAST_INSERT_ID(%[3]d), %[4]s, (SELECT %[4]s UNION ALL SELECT %[4]s))",
+	return fmt.Sprintf("`%[1]s` = IF(LAST_INSERT_ID(IF(%[2]s, %[3]d, 0)), %[4]s, (SELECT %[4]s UNION ALL SELECT %[4]s))",
 		keys[0], strings.Join(same, queryJoinAnd), wasThere, "`"+table+"`.`"+keys[0]+"`")
 }
 

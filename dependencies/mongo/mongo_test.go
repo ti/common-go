@@ -86,7 +86,11 @@ func TestGetConditionNamesAFieldOnce(t *testing.T) {
 			`{"$and":[{"project":"p","$or":[{"a":1}]},{"$or":[{"b":2}]}]}`},
 		{"no alternative", database.C{database.AnyOf()}, `{"project":"p","$or":[{"_id":{"$in":[]}}]}`},
 	} {
-		got, err := bson.MarshalExtJSON(getCondition("p", tc.conds), false, false)
+		filter, err := getCondition("p", tc.conds)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := bson.MarshalExtJSON(filter, false, false)
 		if err != nil || string(got) != tc.want {
 			t.Errorf("%s:\n got %s (%v)\nwant %s", tc.name, got, err, tc.want)
 		}

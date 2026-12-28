@@ -18,6 +18,7 @@ import (
 
 var (
 	_ database.KeysetFinder  = (*Mongo)(nil)
+	_ database.Upserter      = (*Mongo)(nil)
 	_ database.Indexer       = (*Mongo)(nil)
 	_ database.HealthChecker = (*Mongo)(nil)
 	_ database.SystemNamer   = (*Mongo)(nil)
@@ -60,7 +61,10 @@ func (m *Mongo) FindAfter(ctx context.Context, table string, conds database.C, o
 	if len(orderBy) == 0 {
 		return status.Errorf(codes.InvalidArgument, "find after in %s: no order", table)
 	}
-	filter := getCondition(m.project, conds)
+	filter, err := getCondition(m.project, conds)
+	if err != nil {
+		return err
+	}
 	if len(after) > 0 {
 		if len(after) != len(orderBy) {
 			return status.Errorf(codes.InvalidArgument, "find after in %s: %d cursor values for %d order fields",
@@ -74,7 +78,7 @@ func (m *Mongo) FindAfter(ctx context.Context, table string, conds database.C, o
 	}
 	rows, err := m.findRows(ctx, table, filter, orderBy, limit, eleType)
 	if err != nil {
-		return convertToStatusError(table, err)
+		return err
 	}
 	return collectRows(table, rows, arrayPtr)
 }

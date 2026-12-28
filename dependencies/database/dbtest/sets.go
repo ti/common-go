@@ -329,6 +329,7 @@ func (s *suite) testLists(t *testing.T) {
 		{"has", "labels", has, "a", []string{"i000", "i001", "i002"}},
 		{"has a number", "numbers", has, 3, []string{"i002", "i003"}}, // {0,1,2} {1,2} {2,3,4} {3,4}
 		{"has no such number", "numbers", has, int64(9), nil},
+		{"has nil", "labels", has, nil, nil},
 		{"all of two", "labels", all, []string{"b", "a"}, []string{"i000", "i001", "i002"}},
 		{"all of one twice", "labels", all, []string{"c", "c"}, []string{"i000", "i003"}},
 		{"all of three", "labels", all, []string{"a", "b", "c"}, []string{"i000"}},
@@ -370,18 +371,17 @@ func (s *suite) testLists(t *testing.T) {
 }
 
 // testNil: a field that has no value is found with nil, and one that has a value
-// with Ne and nil.
+// with Ne and nil. A list is no such field: what the engines store for an empty one
+// is not the same.
 func (s *suite) testNil(t *testing.T) {
 	ctx := t.Context()
 	alice := s.items.Scope("alice")
-	with := s.item(1, "alice")
-	with.DueTime, with.Score, with.Numbers = timestamppb.New(s.base), new(0.0), []int64{1}
-	without := s.item(2, "alice")
-	without.Labels = nil
+	with, without := s.item(1, "alice"), s.item(2, "alice")
+	with.DueTime, with.Score = timestamppb.New(s.base), new(0.0)
 	if err := errors.Join(alice.Create(ctx, with), alice.Create(ctx, without)); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"due_time", "score", "numbers"} {
+	for _, key := range []string{"due_time", "score"} {
 		for _, none := range []any{nil, (*time.Time)(nil), (*string)(nil)} {
 			for c, want := range map[database.Condition]string{database.Eq: "i002", database.Ne: "i001"} {
 				rows, err := alice.ListAfter(ctx, database.C{{Key: key, Value: none, C: c}, {Key: "rank", Value: 0, C: database.Gt}}, []string{"id"}, nil, 0)
@@ -391,6 +391,27 @@ func (s *suite) testNil(t *testing.T) {
 			}
 		}
 	}
+	// Among other values nil is one of them.
+	for _, tc := range []struct {
+		c      database.Condition
+		values any
+		want   []string
+	}{
+		{database.In, []any{nil, 7.0}, []string{"i002"}},
+		{database.In, []*float64{nil, new(0.0)}, []string{"i001", "i002"}},
+		{database.In, []any{nil}, []string{"i002"}},
+		{database.Nin, []any{nil, 7.0}, []string{"i001"}},
+		{database.Nin, []*float64{nil, new(0.0)}, nil},
+		{database.Nin, []any{nil}, []string{"i001"}},
+	} {
+		rows, err := alice.ListAfter(ctx, database.C{{Key: "score", Value: tc.values, C: tc.c}}, []string{"id"}, nil, 0)
+		if err != nil || !slices.Equal(itemIDs(rows), tc.want) {
+			t.Errorf("score, condition %d with %v: %v, %v; want %v", tc.c, tc.values, itemIDs(rows), err, tc.want)
+		}
+	}
+	// A record is not replaced by a field in which it has no value: many have none.
+	_, err := s.db.Replace(ctx, Table, []string{"due_time"}, s.item(3, "alice"))
+	wantCode(t, err, codes.InvalidArgument, "Replace by a field without a value")
 	// A write to one is a write of no value.
 	for _, none := range []any{nil, (*time.Time)(nil), (*timestamppb.Timestamp)(nil)} {
 		if err := alice.Patch(ctx, "i001", nil, database.D{{Key: "due_time", Value: timestamppb.New(s.base)}}); err != nil {
@@ -402,6 +423,9 @@ func (s *suite) testNil(t *testing.T) {
 		if n, err := alice.Count(ctx, database.C{{Key: "due_time", Value: nil}}); err != nil || n != 2 {
 			t.Errorf("after a write of %T(nil) %d records have no time, %v; want 2", none, n, err)
 		}
+	}
+	if n, err := alice.Count(ctx, nil); err != nil || n != 2 {
+		t.Errorf("there are %d records, %v; want the two", n, err)
 	}
 	if n, err := s.db.Delete(ctx, Table, database.C{{Key: "score", Value: nil}}); err != nil || n != 1 {
 		t.Errorf("Delete of what has no score removed %d, %v; want 1", n, err)

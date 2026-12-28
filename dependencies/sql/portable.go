@@ -117,43 +117,81 @@ func buildWhere(scheme, project string, conds database.C, compact bool) (string,
 			args = append(args, a...)
 			continue
 		}
-		switch c.C {
-		case database.Contains, database.ContainsAll, database.ContainsAny:
-			q, a, err := containsSQL(scheme, c)
-			if err != nil {
-				return "", nil, err
+		q, a, err := condSQL(scheme, c, compact)
+		if err != nil {
+			return "", nil, err
+		}
+		parts, args = append(parts, q), append(args, a...)
+	}
+	return strings.Join(parts, queryJoinAnd), args, nil
+}
+
+// condSQL is the predicate for one condition that is not AnyOf.
+func condSQL(scheme string, c database.CE, compact bool) (string, []any, error) {
+	switch c.C {
+	case database.Contains, database.ContainsAll, database.ContainsAny:
+		return containsSQL(scheme, c)
+	case database.In, database.Nin:
+		v := reflect.ValueOf(c.Value)
+		if !v.IsValid() || (v.Kind() != reflect.Slice && v.Kind() != reflect.Array) {
+			return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: In/Nin need a slice", c.Key)
+		}
+		values := make([]any, 0, v.Len())
+		for i := range v.Len() {
+			if value := v.Index(i).Interface(); !isNil(value) {
+				values = append(values, value)
 			}
-			parts = append(parts, q)
-			args = append(args, a...)
-			continue
-		case database.Eq, database.Ne:
-			// Nothing is = NULL, nor != NULL.
-			if isNil(c.Value) && identRE.MatchString(c.Key) {
-				parts = append(parts, "`"+c.Key+"` IS "+map[bool]string{true: "NULL", false: "NOT NULL"}[c.C == database.Eq])
-				continue
+		}
+		c.Value = values
+		// Nothing is IN (NULL), and nothing is NOT IN (NULL) either.
+		if len(values) < v.Len() {
+			if c.C == database.In {
+				return anyOfSQL(scheme, []database.C{{c}, {{Key: c.Key}}}, compact)
 			}
+			return buildWhere(scheme, "", database.C{c, {Key: c.Key, C: database.Ne}}, compact)
 		}
 		// "in the empty set" is false and "not in the empty set" is true;
 		// `IN ()` is a syntax error.
-		if c.C == database.In || c.C == database.Nin {
-			if v := reflect.ValueOf(c.Value); !v.IsValid() || (v.Kind() != reflect.Slice && v.Kind() != reflect.Array) {
-				return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: In/Nin need a slice", c.Key)
-			} else if v.Len() == 0 {
-				parts = append(parts, map[bool]string{true: "1 = 0", false: "1 = 1"}[c.C == database.In])
-				continue
-			}
+		if len(values) == 0 {
+			return map[bool]string{true: "1 = 0", false: "1 = 1"}[c.C == database.In], nil, nil
 		}
-		if scheme == schemeSQLite && strings.Contains(c.Key, ".") {
-			q, a := sqliteJSONCond(c)
-			parts = append(parts, q)
-			args = append(args, a...)
-			continue
-		}
-		q, a := tidySQLConds(database.C{c}, compact)
-		parts = append(parts, strings.TrimSpace(q))
-		args = append(args, a...)
 	}
-	return strings.Join(parts, queryJoinAnd), args, nil
+	if strings.Contains(c.Key, ".") {
+		return pathSQL(scheme, c, compact)
+	}
+	// Nothing is = NULL, nor != NULL.
+	if isNil(c.Value) && (c.C == database.Eq || c.C == database.Ne) {
+		return "`" + c.Key + "`" + isNullSQL[c.C], nil, nil
+	}
+	q, args := tidySQLConds(database.C{c}, compact)
+	return strings.TrimSpace(q), args, nil
+}
+
+var isNullSQL = map[database.Condition]string{database.Eq: " IS NULL", database.Ne: " IS NOT NULL"}
+
+// pathSQL is a condition on a value inside a JSON column: on a field of the object
+// that it holds (a.b), or on one of the objects of its list (a[*].b).
+func pathSQL(scheme string, c database.CE, compact bool) (string, []any, error) {
+	column, sub, _ := strings.Cut(c.Key, ".")
+	inList := strings.Contains(column, "[")
+	switch noValue := isNil(c.Value) && (c.C == database.Eq || c.C == database.Ne); {
+	case scheme == schemePostgres:
+		return "", nil, status.Errorf(codes.Unimplemented, "condition on %s: a value inside a column on postgres", c.Key)
+	case noValue && inList:
+		return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: nil inside a list", c.Key)
+	case noValue && scheme == schemeSQLite:
+		return fmt.Sprintf("json_extract(`%s`, '$.%s')", column, sub) + isNullSQL[c.C], nil, nil
+	case noValue: // the null of JSON is no NULL
+		return fmt.Sprintf("NULLIF(JSON_TYPE(JSON_EXTRACT(`%s`, '$.%s')), 'NULL')", column, sub) + isNullSQL[c.C], nil, nil
+	case scheme == schemeSQLite:
+		q, args := sqliteJSONCond(c)
+		return q, args, nil
+	case c.C != database.Eq && (inList || compact):
+		// The functions that look for a value have no other operator.
+		return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: only Eq on %s", c.Key, scheme)
+	}
+	q, args := tidySQLConds(database.C{c}, compact)
+	return strings.TrimSpace(q), args, nil
 }
 
 // anyOfSQL is the predicate "at least one of the alternatives holds", in

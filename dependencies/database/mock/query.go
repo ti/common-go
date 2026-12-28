@@ -37,7 +37,7 @@ func PageQuery[T any](ctx context.Context, m *Mock, table string,
 	}
 
 	// Query more data than needed to handle offset+limit
-	queryLimit := min(offset+limit, 2000)
+	queryLimit := offset + limit
 
 	// Query data using Find
 	var results []T
