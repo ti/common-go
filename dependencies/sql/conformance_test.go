@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,7 +81,7 @@ func runConformance(t *testing.T, uri string) {
 		}
 		return db
 	}
-	dbtest.Run(t, open(t), dbtest.Options{Open: open})
+	dbtest.Run(t, open(t), dbtest.Options{Open: open, OneWriter: strings.HasPrefix(uri, "sqlite:")})
 }
 
 // A project view (GetDatabase) binds the project as a parameter. It used to

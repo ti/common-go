@@ -73,6 +73,9 @@ func StreamQuery[T any](ctx context.Context, s *SQL, table string,
 		}
 		out.Data = append(out.Data, rowData.(*T))
 	}
+	if err = rows.Err(); err != nil {
+		return nil, s.failure(ctx, err)
+	}
 	if in.Ascending {
 		for i, j := 0, len(out.Data)-1; i < j; i, j = i+1, j-1 {
 			out.Data[i], out.Data[j] = out.Data[j], out.Data[i]

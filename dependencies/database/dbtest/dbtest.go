@@ -35,7 +35,7 @@ const Table = "dbtest_items"
 // backends must create it first with Migrations as well.
 const CounterTable = "dbtest_counters"
 
-// Migrations holds the SQL schema of Table and CounterTable for
+// Migrations holds the SQL schema of Table, CounterTable and MemberTable for
 // dependencies/sql/migrate (directory "migrations").
 //
 //go:embed migrations/*.sql
@@ -65,6 +65,10 @@ type Options struct {
 	TimePrecision time.Duration
 	// NoTransactions skips the transaction tests (a standalone MongoDB).
 	NoTransactions bool
+	// NoLocks: a transaction cannot lock what it only reads (MongoDB).
+	NoLocks bool
+	// OneWriter: a second transaction waits at its beginning (SQLite).
+	OneWriter bool
 	// Open opens another handle on the engine, with the tables of the suite. The
 	// test of Close ends it; without Open that test is skipped.
 	Open func(t *testing.T) database.Database
@@ -104,7 +108,10 @@ func Run(t *testing.T, db database.Database, opts Options) {
 		{"CreateGet", s.testCreateGet},
 		{"Conditions", s.testConditions},
 		{"AnyOf", s.testAnyOf},
+		{"Lists", s.testLists},
 		{"NoValue", s.testNoValue},
+		{"Nil", s.testNil},
+		{"TimePointers", s.testTimePointers},
 		{"Reads", s.testReads},
 		{"Updates", s.testUpdates},
 		{"Changes", s.testChanges},
@@ -118,7 +125,11 @@ func Run(t *testing.T, db database.Database, opts Options) {
 		{"ConcurrentWriters", s.testConcurrentWriters},
 		{"List", s.testList},
 		{"PageTokens", s.testPageTokens},
+		{"InsertMany", s.testInsertMany},
+		{"InsertNew", s.testInsertNew},
+		{"Upsert", s.testUpsert},
 		{"Transactions", s.testTransactions},
+		{"Locks", s.testLocks},
 		{"Counters", s.testCounters},
 		{"Close", s.testClose},
 	} {
@@ -144,6 +155,9 @@ func (s *suite) reset(t *testing.T) {
 	}
 	if _, err := s.db.Delete(t.Context(), CounterTable, database.C{{Key: "key", Value: "", C: database.Ne}}); err != nil {
 		t.Fatalf("reset counters: %v", err)
+	}
+	if _, err := s.db.Delete(t.Context(), MemberTable, database.C{{Key: "user_id", Value: int64(-1), C: database.Gt}}); err != nil {
+		t.Fatalf("reset members: %v", err)
 	}
 }
 

@@ -32,6 +32,7 @@ type SQL struct {
 	logMode         string
 	bustedIndex     bool
 	tx              *sql.Tx
+	lock            database.Lock
 	dbName          string
 	scheme          string
 	project         string

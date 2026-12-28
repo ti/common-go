@@ -40,9 +40,9 @@ type Condition uint8
 
 // Condition
 const (
-	// Eq =
+	// Eq =. With nil it finds the records that have no value in the field.
 	Eq Condition = iota
-	// Ne !=
+	// Ne !=. With nil it finds the records that have a value in the field.
 	Ne
 	// Lt <
 	Lt
@@ -63,6 +63,12 @@ const (
 	// anyOf: at least one of the alternatives holds. AnyOf makes it, and
 	// Alternatives reads it.
 	anyOf
+	// ContainsAll: the field is an array that holds each value of a slice. An
+	// empty slice asks for nothing, so every record has it.
+	ContainsAll
+	// ContainsAny: the field is an array that holds at least one value of a
+	// slice. Of an empty slice there is none, so no record has it.
+	ContainsAny
 )
 
 // alternatives is the value of an anyOf element. The type is not exported, so

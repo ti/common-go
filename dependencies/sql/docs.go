@@ -1,58 +1,26 @@
 package sql
 
 import (
+	"errors"
 	"log/slog"
 	"reflect"
 	"strings"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
-	"github.com/ti/common-go/dependencies/mongo/codecs"
-
-	"google.golang.org/protobuf/types/known/timestamppb"
-
 	"github.com/ti/common-go/dependencies/database"
+	"github.com/ti/common-go/dependencies/mongo/codecs"
 	"github.com/ti/common-go/dependencies/sql/adapters/postgres"
 )
 
 // TransformDocument transform any object to bson documents
 func TransformDocument(scheme string, ptrVal any, keepEmpty bool) database.D {
-	v := reflect.ValueOf(ptrVal).Elem()
-	t := v.Type()
-	var docs database.D
-	for i := range t.NumField() {
-		sf := t.Field(i)
-		if !sf.IsExported() {
-			continue
-		}
-		sfv := v.Field(i)
-		if !keepEmpty && isEmptyValue(sfv) {
-			continue
-		}
-		sv := sfv.Interface()
-		if sf.Anonymous {
-			docs = append(docs, TransformDocument(scheme, sv, keepEmpty)...)
-			continue
-		}
-		tag := sf.Tag.Get("json")
-		if tag == "-" {
-			continue
-		}
-		if tag == "" {
-			tag = strings.ToLower(sf.Name)
-		} else {
-			tag, _, _ = strings.Cut(tag, ",")
-		}
-		ft := sf.Type
-		e := database.E{
-			Key: tag,
-		}
-		skip := fillElements(scheme, &e, ft, sv)
-		if skip {
-			continue
-		}
-		docs = append(docs, e)
+	docs, err := columnsOf(scheme, ptrVal, keepEmpty)
+	if err != nil {
+		slog.Warn("marshal error", "error", err)
 	}
 	return docs
 }
@@ -61,47 +29,62 @@ func TransformDocument(scheme string, ptrVal any, keepEmpty bool) database.D {
 func TransformSQLArgs(scheme string, ptrVal any, keepEmpty bool,
 	loc *time.Location,
 ) (query []string, args []any) {
-	v := reflect.ValueOf(ptrVal).Elem()
-	t := v.Type()
-	for i := range t.NumField() {
-		sf := t.Field(i)
-		if !sf.IsExported() {
+	for _, e := range TransformDocument(scheme, ptrVal, keepEmpty) {
+		if t, ok := e.Value.(time.Time); ok {
+			e.Value = formatTime(scheme, t, loc)
+		}
+		query, args = append(query, "`"+e.Key+"`"), append(args, e.Value)
+	}
+	return query, args
+}
+
+// columnsOf is what a struct, or what a pointer points to, writes into the columns
+// of its table. A field without a value is left out, or NULL with keepEmpty: a time
+// has none when it is zero. An error names each field that cannot be written; the
+// others are there.
+func columnsOf(scheme string, data any, keepEmpty bool) (docs database.D, err error) {
+	v := reflect.Indirect(reflect.ValueOf(data))
+	for i := range v.NumField() {
+		sf, sfv := v.Type().Field(i), v.Field(i)
+		name, ok := columnName(sf)
+		if !ok || !keepEmpty && isEmptyValue(sfv) {
 			continue
 		}
-		sfv := v.Field(i)
-		if !keepEmpty && isEmptyValue(sfv) {
+		if isEmbedded(sf) {
+			if sfv.Kind() == reflect.Pointer && sfv.IsNil() {
+				sfv = reflect.New(sf.Type.Elem())
+			}
+			more, failed := columnsOf(scheme, sfv.Interface(), keepEmpty)
+			docs, err = append(docs, more...), errors.Join(err, failed)
 			continue
 		}
-		sv := sfv.Interface()
-		if sf.Anonymous {
-			query, args = TransformSQLArgs(scheme, sv, keepEmpty, loc)
+		value, failed := columnValue(scheme, sf.Type, sfv.Interface())
+		if failed != nil {
+			err = errors.Join(err, status.Errorf(codes.InvalidArgument, "%s: %s", name, failed))
 			continue
 		}
-		tag := sf.Tag.Get("json")
-		if tag == "-" {
-			continue
-		}
-		if tag == "" {
-			tag = strings.ToLower(sf.Name)
-		} else {
-			tag, _, _ = strings.Cut(tag, ",")
-		}
-		ft := sf.Type
-		e := database.E{
-			Key: tag,
-		}
-		skip := fillElements(scheme, &e, ft, sv)
-		if skip {
-			continue
-		}
-		query = append(query, "`"+e.Key+"`")
-		if timeValue, ok := e.Value.(time.Time); ok {
-			args = append(args, formatTime(scheme, timeValue, loc))
-		} else {
-			args = append(args, e.Value)
+		if value != nil || keepEmpty {
+			docs = append(docs, database.E{Key: name, Value: value})
 		}
 	}
-	return
+	return docs, err
+}
+
+// columnName is the column of a field, if it has one.
+func columnName(sf reflect.StructField) (name string, ok bool) {
+	tag := sf.Tag.Get("json")
+	if !sf.IsExported() || tag == "-" {
+		return "", false
+	}
+	if name, _, _ = strings.Cut(tag, ","); name == "" {
+		name = strings.ToLower(sf.Name)
+	}
+	return name, true
+}
+
+// isEmbedded reports whether the fields of a field are columns of the same table.
+func isEmbedded(sf reflect.StructField) bool {
+	return sf.Anonymous && structType(sf.Type) != nil
 }
 
 // EX element the kv value
@@ -120,35 +103,19 @@ type EX struct {
 // TransformSQLQuery transform sql querys
 func TransformSQLQuery(ptrVal any) (querys []string) {
 	v := reflect.ValueOf(ptrVal).Elem()
-	t := v.Type()
-	for i := range t.NumField() {
-		sf := t.Field(i)
-		if !sf.IsExported() {
+	for i := range v.NumField() {
+		sf := v.Type().Field(i)
+		name, ok := columnName(sf)
+		if !ok {
 			continue
 		}
-		sfv := v.Field(i)
-		sv := sfv.Interface()
-		if sf.Anonymous {
-			if sfv.IsNil() {
-				newPtr := reflect.New(reflect.TypeOf(sv).Elem())
-				sfv.Set(newPtr)
-				sv = newPtr.Interface()
-			}
-			querys = TransformSQLQuery(sv)
+		if isEmbedded(sf) {
+			querys = append(querys, TransformSQLQuery(embedded(v.Field(i)))...)
 			continue
 		}
-		tag := sf.Tag.Get("json")
-		if tag == "-" {
-			continue
-		}
-		if tag == "" {
-			tag = strings.ToLower(sf.Name)
-		} else {
-			tag, _, _ = strings.Cut(tag, ",")
-		}
-		querys = append(querys, "`"+tag+"`")
+		querys = append(querys, "`"+name+"`")
 	}
-	return
+	return querys
 }
 
 // TransformSQLDocument transform any object to sql scheme
@@ -156,52 +123,46 @@ func TransformSQLDocument(ptrVal any, hasQuery bool,
 	selectFields map[string]bool,
 ) (exs []*EX, query []string, args []any) {
 	v := reflect.ValueOf(ptrVal).Elem()
-	t := v.Type()
-	for i := range t.NumField() {
-		sf := t.Field(i)
-		if !sf.IsExported() {
+	for i := range v.NumField() {
+		sf, sfv := v.Type().Field(i), v.Field(i)
+		name, ok := columnName(sf)
+		if !ok {
 			continue
 		}
-		sfv := v.Field(i)
-		sv := sfv.Interface()
-		if sf.Anonymous {
-			if sfv.IsNil() {
-				newPtr := reflect.New(reflect.TypeOf(sv).Elem())
-				sfv.Set(newPtr)
-				sv = newPtr.Interface()
-			}
-			exs, query, args = TransformSQLDocument(sv, hasQuery, selectFields)
+		if isEmbedded(sf) {
+			e, q, a := TransformSQLDocument(embedded(sfv), hasQuery, selectFields)
+			exs, query, args = append(exs, e...), append(query, q...), append(args, a...)
 			continue
 		}
-		tag := sf.Tag.Get("json")
-		if tag == "-" {
+		if len(selectFields) > 0 && !selectFields[name] {
 			continue
 		}
-		if len(selectFields) > 0 && !selectFields[tag] {
-			continue
-		}
-		ft := sf.Type
-		ex := fillHolders(ft, sfv)
-		if ex != nil {
+		if ex := fillHolders(sf.Type, sfv); ex != nil {
 			args = append(args, ex.Holder)
 			exs = append(exs, ex)
 		} else {
 			args = append(args, sfv.Addr().Interface())
 		}
 		if hasQuery {
-			if tag == "" {
-				tag = strings.ToLower(sf.Name)
-			} else {
-				tag, _, _ = strings.Cut(tag, ",")
-			}
-			query = append(query, "`"+tag+"`")
+			query = append(query, "`"+name+"`")
 		}
 	}
-	return
+	return exs, query, args
+}
+
+// embedded is a pointer to the struct that is embedded in a record to be read.
+func embedded(v reflect.Value) any {
+	if v.Kind() != reflect.Pointer {
+		return v.Addr().Interface()
+	}
+	if v.IsNil() {
+		v.Set(reflect.New(v.Type().Elem()))
+	}
+	return v.Interface()
 }
 
 func fillHolders(ft reflect.Type, sfv reflect.Value) *EX {
-	if ft == timestampPtrType || ft == timeType {
+	if ft == timestampPtrType || ft == timeType || ft == timePtrType {
 		return &EX{
 			Value:  sfv.Addr().Interface(),
 			Holder: new(string),
@@ -229,54 +190,31 @@ func fillHolders(ft reflect.Type, sfv reflect.Value) *EX {
 	}
 }
 
-func fillElements(scheme string, e *database.E, ft reflect.Type, sv any) (skip bool) {
-	switch ft.Kind() {
-	case reflect.Interface, reflect.Pointer:
-		if reflect.ValueOf(sv).IsNil() {
-			break
-		}
-		switch ft {
-		case timestampPtrType:
-			seconds := sv.(*timestamppb.Timestamp).Seconds
-			if seconds == 0 {
-				return true
-			}
-			e.Value = time.Unix(seconds, 0)
-		case boolPtrType:
-			e.Value = sv.(*wrapperspb.BoolValue).Value
-		default:
-			json, err := marshal(scheme, sv)
-			if err != nil {
-				slog.Warn("marshal error", "kind", ft.Kind(), "error", err)
-				return true
-			}
-			e.Value = string(json)
-		}
-	case reflect.Array, reflect.Map, reflect.Slice:
-		json, err := marshal(scheme, sv)
-		if err != nil {
-			slog.Warn("marshal error", "kind", ft.Kind(), "error", err)
-			return true
-		}
-		e.Value = string(json)
-	case reflect.Struct:
-		if ft == timeType {
-			if sv.(time.Time).IsZero() {
-				return true
-			}
-			e.Value = sv
-		} else {
-			json, err := marshal(scheme, sv)
-			if err != nil {
-				slog.Warn("marshal error", "kind", ft.Kind(), "error", err)
-				return true
-			}
-			e.Value = string(json)
-		}
-	default:
-		e.Value = sv
+// columnValue is the value of a field of type t as a column holds it: a time.Time
+// for a time, nil for what has no value, and JSON (see marshal) for what is neither
+// a text nor a number nor a bool.
+func columnValue(scheme string, t reflect.Type, v any) (any, error) {
+	if isNil(v) {
+		return nil, nil
 	}
-	return false
+	if !jsonKinds[t.Kind()] {
+		return v, nil
+	}
+	switch t {
+	case timeType, timePtrType, timestampPtrType:
+		at, _ := asTime(v)
+		if at.IsZero() || t == timestampPtrType && at.Unix() == 0 {
+			return nil, nil
+		}
+		return at, nil
+	case boolPtrType:
+		return v.(*wrapperspb.BoolValue).Value, nil
+	}
+	data, err := marshal(scheme, v)
+	if err != nil {
+		return nil, err
+	}
+	return string(data), nil
 }
 
 // marshal is the value of a column for a list, a map or a struct: JSON, and for

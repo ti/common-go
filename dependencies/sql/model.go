@@ -167,19 +167,20 @@ func TransformScheme(ptrVal any) database.D {
 	return docs
 }
 
-func convertDocsToSet(scheme string, compact bool, d database.D) (query string, args []any, err error) {
+// convertDocsToSet is what follows SET in a statement that changes records of table.
+func convertDocsToSet(scheme string, compact bool, table string, d database.D) (query string, args []any, err error) {
 	var cond string
 	for i, v := range d {
 		if i > 0 {
 			cond = ", "
 		}
-		if v.Value == nil {
+		if isNil(v.Value) {
 			query += fmt.Sprintf("%s`%s` = ? ", cond, v.Key)
-			args = append(args, v.Value)
+			args = append(args, nil)
 			continue
 		}
 		if change, ok := v.Value.(database.Change); ok {
-			expr, values, err := changeSQL(scheme, compact, v.Key, change)
+			expr, values, err := changeSQL(scheme, compact, table, v.Key, change)
 			if err != nil {
 				return "", nil, err
 			}
@@ -217,28 +218,42 @@ func convertDocsToSet(scheme string, compact bool, d database.D) (query string, 
 			args = append(args, v.Value)
 			continue
 		}
-		ft := sf.Type()
-		if ft == timeType {
-			query += fmt.Sprintf("%s`%s` = ? ", cond, v.Key)
-			args = append(args, v.Value)
-			continue
-		}
-		if ft == timestampPtrType {
-			ts := v.Value.(*timestamppb.Timestamp)
-			d[i].Value = time.Unix(ts.Seconds, 0)
-			query += fmt.Sprintf("%s`%s` = ? ", cond, v.Key)
-			args = append(args, d[i].Value)
+		query += fmt.Sprintf("%s`%s` = ? ", cond, v.Key)
+		if t, ok := asTime(v.Value); ok {
+			args = append(args, t)
 			continue
 		}
 		jsonBytes, err := marshal(scheme, v.Value)
 		if err != nil {
 			return "", nil, status.Errorf(codes.InvalidArgument, "%s: %s", v.Key, err)
 		}
-		d[i].Value = string(jsonBytes)
-		query += fmt.Sprintf("%s`%s` = ? ", cond, v.Key)
-		args = append(args, d[i].Value)
+		args = append(args, string(jsonBytes))
 	}
 	return query, args, nil
+}
+
+// isNil reports whether v is NULL to a database: nil, or a pointer to nothing.
+func isNil(v any) bool {
+	rv := reflect.ValueOf(v)
+	return !rv.IsValid() || rv.Kind() == reflect.Pointer && rv.IsNil()
+}
+
+// asTime is v as the time that a column holds, if it is one. A Timestamp is stored
+// to the second.
+func asTime(v any) (t time.Time, ok bool) {
+	switch v := v.(type) {
+	case time.Time:
+		return v, true
+	case *time.Time:
+		if v != nil {
+			return *v, true
+		}
+	case *timestamppb.Timestamp:
+		if v != nil {
+			return time.Unix(v.Seconds, 0), true
+		}
+	}
+	return t, false
 }
 
 func tidySQLConds(conds database.C, compactMode bool) (query string, args []any) {

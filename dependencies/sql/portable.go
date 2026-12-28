@@ -20,6 +20,8 @@ import (
 
 var (
 	_ database.KeysetFinder  = (*SQL)(nil)
+	_ database.Upserter      = (*SQL)(nil)
+	_ database.Locker        = (*SQL)(nil)
 	_ database.Indexer       = (*SQL)(nil)
 	_ database.HealthChecker = (*SQL)(nil)
 	_ database.SystemNamer   = (*SQL)(nil)
@@ -62,12 +64,12 @@ func formatTime(scheme string, t time.Time, loc *time.Location) string {
 	return t.In(loc).Format(layoutTimeMySQL)
 }
 
-// timeArgs formats the time.Time arguments like Insert does, so that a value
+// timeArgs formats the times among the arguments like Insert does, so that a value
 // compares equal to itself whether it was inserted, updated or used in a
 // condition.
 func (s *SQL) timeArgs(args []any) []any {
 	for i, a := range args {
-		if t, ok := a.(time.Time); ok {
+		if t, ok := asTime(a); ok {
 			args[i] = formatTime(s.scheme, t, s.location())
 		}
 	}
@@ -115,10 +117,21 @@ func buildWhere(scheme, project string, conds database.C, compact bool) (string,
 			args = append(args, a...)
 			continue
 		}
-		if c.C == database.Contains {
-			parts = append(parts, containsSQL(scheme, compact, c.Key))
-			args = append(args, c.Value)
+		switch c.C {
+		case database.Contains, database.ContainsAll, database.ContainsAny:
+			q, a, err := containsSQL(scheme, compact, c)
+			if err != nil {
+				return "", nil, err
+			}
+			parts = append(parts, q)
+			args = append(args, a...)
 			continue
+		case database.Eq, database.Ne:
+			// Nothing is = NULL, nor != NULL.
+			if isNil(c.Value) && identRE.MatchString(c.Key) {
+				parts = append(parts, "`"+c.Key+"` IS "+map[bool]string{true: "NULL", false: "NOT NULL"}[c.C == database.Eq])
+				continue
+			}
 		}
 		// "in the empty set" is false and "not in the empty set" is true;
 		// `IN ()` is a syntax error.
@@ -164,20 +177,47 @@ func anyOfSQL(scheme string, alternatives []database.C, compact bool) (string, [
 	return "(" + strings.Join(parts, " OR ") + ")", args, nil
 }
 
-// containsSQL is the predicate "the array column holds the bound value".
-// PostgreSQL stores slices of scalars as arrays (text[], bigint[]); MySQL
-// and SQLite store them as JSON.
-func containsSQL(scheme string, compact bool, column string) string {
-	switch {
-	case scheme == schemePostgres:
-		return fmt.Sprintf("? = ANY(`%s`)", column)
-	case scheme == schemeSQLite:
-		return fmt.Sprintf("EXISTS (SELECT 1 FROM json_each(`%s`) WHERE value = ?)", column)
-	case compact:
-		return fmt.Sprintf("JSON_CONTAINS(`%s`, JSON_QUOTE(?))", column)
-	default:
-		return fmt.Sprintf("? MEMBER OF(`%s`)", column)
+// containsSQL is the predicate "the array column holds the value", or all of
+// several values, or one of them. PostgreSQL stores slices of scalars as arrays
+// (text[], bigint[]); MySQL and SQLite store them as JSON.
+//
+// PostgreSQL has another way to say it, ? = ANY(column), for which it uses no index.
+func containsSQL(scheme string, compact bool, c database.CE) (string, []any, error) {
+	if c.C == database.Contains && scheme != schemePostgres {
+		switch {
+		case scheme == schemeSQLite:
+			return fmt.Sprintf("EXISTS (SELECT 1 FROM json_each(`%s`) WHERE value = ?)", c.Key), []any{c.Value}, nil
+		case compact:
+			return fmt.Sprintf("JSON_CONTAINS(`%s`, JSON_QUOTE(?))", c.Key), []any{c.Value}, nil
+		default:
+			return fmt.Sprintf("? MEMBER OF(`%s`)", c.Key), []any{c.Value}, nil
+		}
 	}
+	list := reflect.ValueOf([]any{c.Value})
+	if c.C != database.Contains {
+		list = reflect.ValueOf(c.Value)
+		if !list.IsValid() || (list.Kind() != reflect.Slice && list.Kind() != reflect.Array) {
+			return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: ContainsAll/ContainsAny need a slice", c.Key)
+		}
+		if list.Len() == 0 {
+			return map[bool]string{true: "1 = 1", false: "1 = 0"}[c.C == database.ContainsAll], nil, nil
+		}
+	}
+	members := make([]any, list.Len())
+	for i := range members {
+		var err error
+		if _, members[i], err = listMember(list.Index(i).Interface()); err != nil {
+			return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: %s", c.Key, err)
+		}
+	}
+	if scheme != schemePostgres {
+		return "", nil, status.Errorf(codes.Unimplemented, "ContainsAll and ContainsAny on %s", scheme)
+	}
+	array, err := postgres.Array(members)
+	if err != nil {
+		return "", nil, status.Errorf(codes.InvalidArgument, "condition on %s: %s", c.Key, err)
+	}
+	return "`" + c.Key + "` " + map[bool]string{true: "&&", false: "@>"}[c.C == database.ContainsAny] + " ?", []any{array}, nil
 }
 
 // FindAfter implements database.KeysetFinder.
@@ -223,7 +263,7 @@ func (s *SQL) FindAfter(ctx context.Context, table string, conds database.C, ord
 	if err != nil {
 		return err
 	}
-	return collectRows(rows, arrayPtr)
+	return s.collectRows(ctx, rows, arrayPtr)
 }
 
 func keysetSQL(orderBy []string, after []any) (string, []any) {
@@ -301,7 +341,7 @@ func (s *SQL) EnsureIndexes(ctx context.Context, table string, indexes ...databa
 		if myErr, ok := errors.AsType[*gomysql.MySQLError](err); ok && myErr.Number == 1061 {
 			continue
 		}
-		return convertSQLError(s.scheme, err)
+		return s.failure(ctx, err)
 	}
 	return nil
 }

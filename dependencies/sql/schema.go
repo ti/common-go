@@ -287,7 +287,7 @@ func columnType(dialect string, t reflect.Type, size int, identity, indexed bool
 		return lite
 	}
 	switch t {
-	case timeType, timestampPtrType:
+	case timeType, timePtrType, timestampPtrType:
 		return pick("timestamptz(6)", "datetime(6)", "text")
 	case boolPtrType:
 		return pick("boolean", "boolean", "integer")

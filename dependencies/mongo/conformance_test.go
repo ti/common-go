@@ -37,6 +37,7 @@ func TestConformanceMongo(t *testing.T) {
 	dbtest.Run(t, open(t), dbtest.Options{
 		TimePrecision:  time.Millisecond, // BSON dates are milliseconds
 		NoTransactions: os.Getenv("TEST_MONGODB_STANDALONE") != "",
+		NoLocks:        true,
 		Open:           open,
 	})
 }

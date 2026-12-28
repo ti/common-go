@@ -50,8 +50,9 @@ var changeExprs = map[string]map[database.ChangeOp]string{
 }
 
 // changeSQL is the value of SET column = ... for a change, which the server
-// works out from the value that the column has.
-func changeSQL(scheme string, compact bool, column string, change database.Change) (string, []any, error) {
+// works out from the value that the column has. The column is named with its table:
+// in an upsert it could also be the one of the record that was not inserted.
+func changeSQL(scheme string, compact bool, table, column string, change database.Change) (string, []any, error) {
 	refused := func(why string) (string, []any, error) {
 		return "", nil, status.Errorf(codes.InvalidArgument, "%s: %s on %s: %s", column, change, scheme, why)
 	}
@@ -75,7 +76,7 @@ func changeSQL(scheme string, compact bool, column string, change database.Chang
 			operand = text
 		}
 	}
-	return fmt.Sprintf(expr, "`"+column+"`"), slices.Repeat([]any{operand}, strings.Count(expr, "?")), nil
+	return fmt.Sprintf(expr, "`"+table+"`.`"+column+"`"), slices.Repeat([]any{operand}, strings.Count(expr, "?")), nil
 }
 
 // listMember is a member as a list in a column holds it: as JSON, and as the
@@ -91,6 +92,12 @@ func listMember(v any) (text string, plain any, err error) {
 		var s string
 		err = json.Unmarshal(data, &s)
 		return text, s, err
+	}
+	switch text {
+	case "null":
+		return text, nil, nil
+	case "true", "false":
+		return text, text == "true", nil
 	}
 	if n, err := strconv.ParseInt(text, 10, 64); err == nil {
 		return text, n, nil

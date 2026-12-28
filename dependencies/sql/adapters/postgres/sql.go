@@ -46,6 +46,16 @@ func TextArray(list []byte) ([]byte, error) {
 	return fmt.Append(nil, array), nil
 }
 
+// Array is a postgres array of texts and numbers, for a parameter. The server gives
+// it the type of the column that it is compared with.
+func Array(members []any) (string, error) {
+	array, err := pq.Array(members).Value()
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprint(array), nil
+}
+
 func replaceQuestionMarks(sql string) string {
 	re := regexp.MustCompile(`\?`)
 	count := 0
