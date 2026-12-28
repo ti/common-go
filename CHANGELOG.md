@@ -65,6 +65,7 @@ Rows U4 to U26 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#37-locks-u
 - **`database.InsertNew` and `database.Upsert`** insert a record unless one with the same keys is there, and then do nothing, or change that one. They are one step for the callers at the same time, and do not end a transaction on PostgreSQL ([guide](docs/guides/database.md#a-record-that-may-be-there)).
 - **`database.ContainsAll` and `database.ContainsAny`** are conditions on a list: it holds all, or one, of several values.
 - **`sql.Over(pool, scheme)`** is the adapter over a `*sql.DB` that the program has opened itself, with a connector that traces or sets an option of the socket. `New` opens the pool from an address alone ([dependencies/sql](dependencies/sql/README.md#a-pool-of-your-own)).
+- **`migrate.WithNewer()`** lets a program start on tables that a newer release of it has migrated: a replica of the release before that is started again while the new one is rolled out, or a way back. Without it such a program does not start, as before ([dependencies/sql](dependencies/sql/README.md#migrations)).
 - Conditions on lists can use an index: GIN on PostgreSQL, a multi-valued index on MySQL ([dependencies/sql](dependencies/sql/README.md#conditions-on-lists)). For `Contains` on PostgreSQL there was none.
 
 ### Fixed

@@ -177,6 +177,8 @@ err := db.(*sql.SQL).Migrate(ctx, migrations, migrate.WithDir("migrations"))
 
 [`migrate`](migrate/migrate.go) applies `NNNN_name.sql` files (or `NNNN_name.postgres.sql` / `NNNN_name.mysql.sql` / `NNNN_name.sqlite.sql`) in order, once, forward only. Applied files are recorded with a checksum in `schema_migrations` and may not be edited afterwards. The run holds a session lock (`pg_advisory_lock` / `GET_LOCK`; on SQLite the run is one `BEGIN IMMEDIATE` transaction, so a failing run leaves nothing behind), so every replica can call it at startup. Files are split at semicolons; an object whose body contains semicolons (MySQL `BEGIN ... END`, a SQLite trigger, PostgreSQL `BEGIN ATOMIC`) goes alone into a file that starts with `-- migrate:no-split`. `migrate.Up(ctx, *sql.DB, dialect, fsys)` works with any `database/sql` pool.
 
+A program that is older than its tables does not start: a replica of the release before that is started again while a new one is rolled out, or a way back. `migrate.WithNewer()` lets it start. Then a migration has to keep the release before it working: it adds, and what nobody reads any more goes with a later release.
+
 ## Column types
 
 | Go field | PostgreSQL | MySQL | SQLite |
