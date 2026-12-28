@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"reflect"
@@ -446,6 +447,55 @@ func TestTooManyConnections(t *testing.T) {
 			t.Errorf("a statement that needs one: %v, want Unavailable", err)
 		}
 	})
+}
+
+// A proxy takes a connection also while no server is behind it, and ends it before
+// anybody has said a word.
+func TestConnectionThatEndsWhileItIsOpened(t *testing.T) {
+	proxy, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = proxy.Close() }()
+	go func() {
+		for {
+			conn, err := proxy.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				// Nothing is left unread, or the client is told of a reset and not of an end.
+				_ = conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+				_, _ = conn.Read(make([]byte, 1024))
+				_ = conn.Close()
+			}()
+		}
+	}()
+	for scheme, uri := range map[string]string{
+		schemePostgres: "postgres://user:password@" + proxy.Addr().String() + "/db?sslmode=disable",
+		schemeMysql:    "user:password@tcp(" + proxy.Addr().String() + ")/db",
+	} {
+		t.Run(scheme, func(t *testing.T) {
+			pool, err := sql.Open(scheme, uri)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := Over(pool, scheme)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = s.Close(t.Context()) }()
+			for name, call := range map[string]func() error{
+				"a transaction": func() error { _, err := s.StartTransaction(t.Context()); return err },
+				"a statement":   func() error { _, err := s.ExecQuery(t.Context(), "SELECT 1"); return err },
+				"a question":    func() error { _, err := s.Count(t.Context(), "notes", nil); return err },
+			} {
+				if err := call(); status.Code(err) != codes.Unavailable {
+					t.Errorf("%s: %v, want Unavailable", name, err)
+				}
+			}
+		})
+	}
 }
 
 // A result that ends before its last record is an error, not a shorter result.
