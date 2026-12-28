@@ -7,9 +7,9 @@ Mock Database is an in-memory database implementation for testing and developmen
 - Complete implementation of database.Database interface
 - In-memory storage, no external dependencies required
 - Supports all CRUD operations
-- Supports conditional queries (Eq, Ne, Gt, Gte, Lt, Lte, In, Nin, Contains) and alternatives (AnyOf)
+- Supports conditional queries (Eq, Ne, Gt, Gte, Lt, Lte, In, Nin, Contains, ContainsAll, ContainsAny) and alternatives (AnyOf)
 - Supports sorting and limits
-- Supports changes in one step (AddToSet, Pull, Inc)
+- Supports changes in one step (AddToSet, Pull, Inc), InsertNew and Upsert
 - Supports counter operations
 - Supports transactions (simulated)
 - Thread-safe
@@ -268,6 +268,11 @@ func TestUserRepository(t *testing.T) {
 | `Lte` | Less than or equal to | `{Key: "amount", Value: 1000, C: Lte}` |
 | `In` | Contained in | `{Key: "status", Value: []string{"active", "pending"}, C: In}` |
 | `Nin` | Not contained in | `{Key: "role", Value: []string{"admin"}, C: Nin}` |
+| `Contains` | The list in the field holds the value | `{Key: "labels", Value: "work", C: Contains}` |
+| `ContainsAll` | It holds all of the values | `{Key: "labels", Value: []string{"work", "home"}, C: ContainsAll}` |
+| `ContainsAny` | It holds one of them | `{Key: "labels", Value: []string{"work", "home"}, C: ContainsAny}` |
+
+`Eq` with nil finds the records without a value in the field, `Ne` with nil those with one. A condition that needs a slice is `InvalidArgument` without one.
 
 ## Error Handling
 
@@ -466,12 +471,14 @@ The mock passes the same conformance suite (`dependencies/database/dbtest`) as P
 - What is stored is what MongoDB stores: an empty field whose tag says `omitempty` is not in the record (it is a NULL), and an update with a struct leaves it as it is; an empty field without the option is stored empty. A field with the tag `json:"-"` is not stored.
 - A stored value that does not fit the field it is read into is an error, as on the servers, and names the field and both types: a text for an `int64`, 300 for an `int8`, 1.5 for an integer, also inside a list or a nested struct. What every server reads is read: a number of another type with the same value, a `time.Time` for a `*timestamppb.Timestamp` and the other way round, a NULL as the zero value. Where the servers disagree the mock mostly follows MongoDB: SQL reads the text `"12"` into a number and a number into a text, the mock does not.
 - `Update` and `UpdateOne` take a `database.D`, a `map[string]any` or a struct, and in the first two `database.AddToSet`, `Pull` and `Inc` for a whole field. A change that does not fit the stored value is `InvalidArgument`.
+- `Insert` of a slice writes all of the records or, when one is refused, none. An empty slice is an error.
+- `database.InsertNew` and `database.Upsert` compare the keys themselves, without an index.
 - `database.EnsureIndexes(ctx, db, table, database.Index{Fields: ..., Unique: true})` makes inserts, updates and replacements that would give two records the same value fail with `AlreadyExists`. Without it the mock has no unique constraints.
 - `FindAfter` / `Repo.List` keyset paging.
 - `Rollback` restores the state at `StartTransaction` (one transaction at a time; concurrent transactions are not isolated).
 - After `Close` every call fails (`Unavailable`), `HealthCheck` too; a second `Close` does nothing.
 
-Not modelled: the `project` of `GetDatabase` (the handle is returned unchanged), `UpdateOne` returning `NotFound` like MongoDB (it returns `0, nil` like SQL; `database.Repo` hides the difference), JSON sub-field conditions.
+Not modelled: the `project` of `GetDatabase` (the handle is returned unchanged), and `UpdateOne` returning `NotFound` like MongoDB (it returns `0, nil` like SQL; `database.Repo` hides the difference). `Unimplemented`: conditions and updates inside a field (`profile.city`, `groups[*].id`), and `database.WithLock`. For a test that needs one of these, use SQLite: `sqlite::memory:`.
 
 ## Notes
 

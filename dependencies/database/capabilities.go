@@ -12,8 +12,8 @@ import (
 
 // Optional capabilities. They are separate interfaces rather than methods of
 // Database so that existing implementations keep compiling; the SQL, Mongo
-// and mock backends of this module implement all of them, but for the locks of
-// MongoDB. Use the package functions (FindAfter, InsertNew, Upsert, WithLock,
+// and mock backends of this module implement all of them, but for Locker, which
+// only SQL has. Use the package functions (FindAfter, InsertNew, Upsert, WithLock,
 // EnsureIndexes, HealthCheck, Transact), which report codes.Unimplemented for a
 // backend without the capability.
 
@@ -178,9 +178,11 @@ func Upsert(ctx context.Context, db Database, table string, keys []string, doc a
 //	})
 //
 // Outside of a transaction it is FailedPrecondition: the lock would be gone at once.
+// MySQL locks every record that it looks at, so a queue needs an index on the fields
+// of its conditions and then of its order. Without it one worker locks them all.
 // On SQLite there is nothing to lock, since a transaction that may write is alone.
 // A transaction of MongoDB locks what it writes and nothing that it only reads, so
-// there it is Unimplemented.
+// there it is Unimplemented, and so it is in the mock.
 func WithLock(tx Database, lock Lock) (Database, error) {
 	l, ok := Unwrap(tx).(Locker)
 	if !ok {
