@@ -189,7 +189,8 @@ err := database.Upsert(ctx, db, "visits", []string{"page", "day"}, &Visit{Page: 
 
 - The table needs a unique index on exactly these fields, in any order. Without it PostgreSQL and SQLite refuse the call, MySQL inserts another record each time, and MongoDB when two callers come at once.
 - The record has a value in each of these fields. 0 and an empty text are values, but a field with `omitempty` is not stored when it is empty, and MongoDB and the mock refuse that.
-- Another unique index that refuses the record is `AlreadyExists`.
+- Another unique index that refuses the record is `AlreadyExists`. On SQL a transaction can go on after it.
+- In a transaction on MongoDB nobody waits for another one that writes the same record: of several at once one gets through, and the others are `Aborted`, as with every write there. Begin such a transaction again.
 - `Upsert` does not say which of the two it did. On MongoDB it is two steps, of which one does something: a change, else an insert. They are tried again when another caller comes between them, up to ten times, then it is `Aborted`.
 
 ## Errors

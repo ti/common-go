@@ -264,7 +264,7 @@ func TestSameRecordAtOnce(t *testing.T) {
 	}
 	const rounds, callers = 50, 8
 	keys, more := []string{"id"}, database.D{{Key: "n", Value: database.Inc(1)}}
-	eachServer(t, func(t *testing.T, s *SQL) {
+	check := func(t *testing.T, s *SQL) {
 		s.mustExec(t, "DROP TABLE IF EXISTS dbtest_same", "CREATE TABLE dbtest_same (id bigint PRIMARY KEY, email varchar(20) UNIQUE, n bigint)")
 		defer s.mustExec(t, "DROP TABLE dbtest_same")
 		var inserted atomic.Int64
@@ -313,7 +313,9 @@ func TestSameRecordAtOnce(t *testing.T) {
 		}); err != nil {
 			t.Error(err)
 		}
-	})
+	}
+	t.Run("sqlite", func(t *testing.T) { check(t, open(t, "sqlite::memory:")) })
+	eachServer(t, check)
 }
 
 // A server that takes no more connections is unavailable, and may be there again.
