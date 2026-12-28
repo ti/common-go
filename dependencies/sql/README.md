@@ -27,7 +27,7 @@ db, err := database.New(ctx, "sqlite:///var/lib/app/app.db")
   - `loc=UTC`: time zone used for time values (default: the process's local zone; also passed to the MySQL driver; on SQLite only the zone of the values read back);
   - `compact`: MariaDB-compatible query forms;
   - `bustedIndex`: avoid JSON indexes (MySQL 5.7 and older);
-  - `updateTime=<field>`: field updated automatically on writes.
+  - `updateTime=<field>`: says that every write of yours changes this field, so that an `UpdateOne` which changes nothing has found no record. It is `NotFound` then, and `ReplaceOne` inserts. The adapter does not write the field, and a handle of `GetDatabase` or of a transaction does without the option.
 
 The database name in the path is required for queries; `EnsureDatabase` creates it.
 
