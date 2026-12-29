@@ -12,6 +12,7 @@ type responseWriter struct {
 	RequestID         string
 
 	end               answer
+	begun             bool // the answer, and it cannot be another one any more
 	withoutHTTPStatus bool
 	written           bool
 }
@@ -23,6 +24,7 @@ func (l *responseWriter) Header() http.Header {
 
 // Write implement responseWrite
 func (l *responseWriter) Write(b []byte) (int, error) {
+	l.begun = true
 	if l.BodyReWriter != nil {
 		contentType := l.Header().Get("content-type")
 		b = l.BodyReWriter(contentType, l.RequestID, b)
@@ -33,7 +35,9 @@ func (l *responseWriter) Write(b []byte) (int, error) {
 
 // WriteHeader write header
 func (l *responseWriter) WriteHeader(s int) {
-	l.end = answerOf(l.R, s)
+	if s >= http.StatusOK || s == http.StatusSwitchingProtocols { // the others go ahead of the answer
+		l.end, l.begun = answerOf(l.R, s), true
+	}
 	if !l.withoutHTTPStatus {
 		l.W.WriteHeader(s)
 	}
@@ -43,6 +47,7 @@ func (l *responseWriter) WriteHeader(s int) {
 func (l *responseWriter) Flush() {
 	flusher, ok := l.W.(http.Flusher)
 	if ok {
+		l.begun = true
 		flusher.Flush()
 	}
 }

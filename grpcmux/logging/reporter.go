@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/ti/common-go/grpcmux/internal/logline"
 	"github.com/ti/common-go/log"
 	"github.com/ti/common-go/tools/ip"
 
@@ -86,9 +87,10 @@ func reportable(logger logging.Logger, opts *options) interceptors.CommonReporta
 			return &ignoreReporter{}, ctx
 		}
 		ctx = log.NewOrFromContext(ctx, log.Default(false))
-		kind := logging.KindServerFieldValue
-		if c.IsClient {
-			kind = logging.KindClientFieldValue
+		kind := logging.KindClientFieldValue
+		if !c.IsClient {
+			kind = logging.KindServerFieldValue
+			ctx = logline.NewContext(ctx)
 		}
 		fields := logging.ExtractFields(ctx)
 		fields = append(fields, logging.Fields{

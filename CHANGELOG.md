@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [A panic in a plain HTTP route](#a-panic-in-a-plain-http-route-unreleased) | unreleased | 2026-12-29 |
 | [What logBody writes](#what-logbody-writes-unreleased) | unreleased | 2026-12-29 |
 | [A panic ends its call, not the process](#a-panic-ends-its-call-not-the-process-unreleased) | unreleased | 2026-12-29 |
 | [Sign-in while the issuer does not answer](#sign-in-while-the-issuer-does-not-answer-unreleased) | unreleased | 2026-12-29 |
@@ -64,6 +65,22 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## A panic in a plain HTTP route (unreleased)
+
+Rows P8 to P13 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#48-a-panic-in-a-plain-http-route); the guide is [docs/guides/server.md](docs/guides/server.md#panics).
+
+### Fixed
+
+- **An answer that a panic cut short looked whole.** When a route of `gs.Handle` or an HTTP middleware panicked after its answer had begun, the JSON of the error was written behind it, and the answer ended as it should. The connection is closed now, or the stream of HTTP/2 reset, so the client sees that something is missing.
+- **`panic(http.ErrAbortHandler)` breaks an answer off**, as `net/http` has it. It was recovered like any other panic, so a client of `httputil.ReverseProxy` took half of an answer for all of it when the server behind the proxy was lost.
+- **A panic in what is no RPC is counted** in `grpc_req_panics_recovered_total`, and is an ERROR line with `panic`, `stack` and `status`. It was in the log at INFO, with the value in `error`. So is one outside of the HTTP middleware, in a handler of `gs.HandleWebSocket`, a middleware of `WithPreHTTPMiddleWares` or a check behind `/readyz`: `net/http` had written that, at INFO and with the whole stack in `msg`. **What to do:** an alert on the counter or on ERROR lines sees them now.
+- **A panic in an RPC was in no log when its handler had another logger.** An interceptor can give it one with `log.NewContext`. `panic` and `stack` went there, and the line of the call said `internal error` only. They are on the line of the call. When it was an HTTP middleware, `code` and `error` were missing on that line too, however the call ended.
+- **The status of an answer that early hints go ahead of** was logged as 103 when the handler wrote the answer without naming one. It is 200.
+
+### Added
+
+- `mux.WithPanicCounter`, for a `mux.ServeMux` without a server of `grpcmux`.
 
 ## What logBody writes (unreleased)
 

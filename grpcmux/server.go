@@ -118,6 +118,9 @@ func NewServer(opts ...Option) *Server {
 	if o.panicDetails {
 		muxOpts = append(muxOpts, mux.WithPanicDetails())
 	}
+	if o.metricsAddr != "" {
+		muxOpts = append(muxOpts, mux.WithPanicCounter(panicsCounter().Inc))
+	}
 	if o.withoutQueryAccessToken {
 		muxOpts = append(muxOpts, mux.WithoutQueryAccessToken())
 	}
@@ -494,7 +497,7 @@ func (s *Server) httpHandler() http.Handler {
 				inner.ServeHTTP(w, r)
 			})
 		}
-		s.handler = s.leave(handler)
+		s.handler = s.opts.rescueHTTP(s.leave(handler))
 	})
 	return s.handler
 }

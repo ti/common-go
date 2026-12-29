@@ -75,7 +75,7 @@ Levels: `log.SetLevel(name)` never panics. An empty name changes nothing; an unk
 
 `log.SetOutput(w)` sends all output of this package (and of `slog`'s default logger) to `w` instead of stdout. It is safe to call while other goroutines log; tests use it to assert on log lines.
 
-Inside a request, prefer `log.Inject` for facts about the request (they appear once, on the access log line) and `log.Extract(ctx)` for separate events.
+Inside a request, prefer `log.Inject` for facts about the request (they appear once, on the access log line) and `log.Extract(ctx)` for separate events. An interceptor or a middleware that gives the handler another logger (`log.NewContext`) takes what the handler injects off that line. How the call ended, and a panic, stay on it.
 
 Goroutines that a request has started may use both, beside the request and after it. Their lines have what was injected until then; `status` and `duration` are on the access log line only. For work that outlives its request see [background-work.md](background-work.md).
 

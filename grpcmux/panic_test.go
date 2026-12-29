@@ -3,7 +3,11 @@ package grpcmux
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -22,6 +26,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/ti/common-go/grpcmux/logging"
+	"github.com/ti/common-go/log"
 	"github.com/ti/common-go/tools/ratelimit"
 )
 
@@ -293,8 +298,8 @@ func recoveredPanics(t *testing.T) (n float64) {
 }
 
 // panicIsLogged checks that the log has one line with the value of a panic, and
-// that it says of which call, and where in the tests.
-func panicIsLogged(t *testing.T, lines func() []map[string]any, action, value string) {
+// that it says of which call, and where in the tests. It returns that line.
+func panicIsLogged(t *testing.T, lines func() []map[string]any, action, value string) map[string]any {
 	t.Helper()
 	var logged []map[string]any
 	eventually(func() bool {
@@ -303,13 +308,14 @@ func panicIsLogged(t *testing.T, lines func() []map[string]any, action, value st
 	})
 	if len(logged) != 1 {
 		t.Errorf("%d lines of the log have the panic, want one: %v", len(logged), logged)
-		return
+		return nil
 	}
 	l := logged[0]
 	if l["level"] != "ERROR" || l["code"] != float64(codes.Internal) || l["error"] != "internal error" || l["action"] != action ||
 		l["panic"] != value || !testFile.MatchString(fmt.Sprint(l["stack"])) {
 		t.Errorf("logged as %v", l)
 	}
+	return l
 }
 
 // Whatever runs in a call can panic, the handler and all that a service brings
@@ -451,6 +457,56 @@ func TestPanicOfACallThatIsNotLogged(t *testing.T) {
 	}
 }
 
+// anotherLogger is one that a service brings along. Go cannot compare two of them.
+type anotherLogger struct {
+	log.Logger
+	_ map[string]any
+}
+
+// An interceptor or a middleware may have given the handler another logger. Its
+// panic, and how the call ended, are on the line of the call all the same.
+func TestPanicWithAnotherLogger(t *testing.T) {
+	another := func(ctx context.Context) context.Context {
+		return log.NewContextWithLogger(ctx, anotherLogger{Logger: log.Default(false)})
+	}
+	f := &fault{}
+	for _, tt := range []struct {
+		from  string
+		opts  []Option
+		ports []string
+	}{
+		{"an interceptor", []Option{
+			WithGRPCUnaryServerInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+				return handler(another(ctx), req)
+			}),
+			WithGRPCStreamServerInterceptors(func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+				return handler(srv, &contextStream{ServerStream: ss, ctx: another(ss.Context())})
+			}),
+		}, []string{"gRPC", "memory", "HTTP"}},
+		{"a middleware", []Option{WithHTTPMiddleWares(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { next.ServeHTTP(w, r.WithContext(another(r.Context()))) })
+		})}, []string{"HTTP"}},
+	} {
+		s := faultyServer(t, f, tt.opts...)
+		f.due.Store("the handler")
+		for _, way := range waysIn() {
+			if !slices.Contains(tt.ports, way.port) {
+				continue
+			}
+			t.Run(tt.from+"/"+way.name, func(t *testing.T) {
+				lines := captureLogs(t)
+				if got := way.end(t.Context(), t, s); got != codes.Internal.String() {
+					t.Errorf("the call ended with %s", got)
+				}
+				if l := panicIsLogged(t, lines, "/"+way.service+"/"+way.method, "boom the handler"); l["duration"] == nil {
+					t.Errorf("not the line of the call: %v", l)
+				}
+			})
+		}
+		f.due.Store("")
+	}
+}
+
 // PANIC_RECOVERY=false is for whoever wants to see the process end.
 func TestPanicWithoutRecovery(t *testing.T) {
 	noRecovery = true
@@ -494,5 +550,161 @@ func TestPanicWithoutRecovery(t *testing.T) {
 				t.Errorf("%s, %s: the call ended with %v", kind, place, call())
 			}()
 		}
+	}
+	s := newTestServer(t)
+	s.Handle("/plain", http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("a route") }))
+	defer func() {
+		if p := recover(); p != "a route" {
+			t.Errorf("a route: recovered %v", p)
+		}
+	}()
+	s.httpHandler().ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/plain", nil))
+	t.Error("a route: nothing has panicked")
+}
+
+// What is no RPC has no chain, so a panic there ends in the middleware of the
+// HTTP port. The client gets a 500, or sees that an answer is not whole that had
+// begun. A handler that wants only that panics with http.ErrAbortHandler, which
+// is no fault: a proxy that loses the server behind it does so.
+func TestPanicInARoute(t *testing.T) {
+	const part, whole = "a part of the answer", "(the client has the end of it)"
+	type step = func(http.ResponseWriter)
+	header := func(status int) step { return func(w http.ResponseWriter) { w.WriteHeader(status) } }
+	write := func(w http.ResponseWriter) { _, _ = io.WriteString(w, part) }
+	flush := func(w http.ResponseWriter) { _ = http.NewResponseController(w).Flush() }
+	tests := []struct {
+		path   string
+		steps  []step  // before it panics
+		status int     // of the answer, 0 when the client has none
+		body   string  // of an answer that the client sees break off
+		panics float64 // 0 when it breaks off the answer itself
+		logged string
+	}{
+		{"/at-once", nil, http.StatusInternalServerError, whole, 1, "ERROR status=500 code=13"},
+		{"/middleware", nil, http.StatusInternalServerError, whole, 1, "ERROR status=500 code=13"},
+		{"/hints", []step{header(http.StatusEarlyHints)}, http.StatusInternalServerError, whole, 1, "ERROR status=500 code=13"},
+		{"/hints/half-way", []step{header(http.StatusEarlyHints), write, flush}, http.StatusOK, part, 1, "ERROR status=200 code=13"},
+		{"/half-way", []step{write, flush}, http.StatusOK, part, 1, "ERROR status=200 code=13"},
+		{"/404/half-way", []step{header(http.StatusNotFound), write, flush}, http.StatusNotFound, part, 1, "ERROR status=404 code=13"},
+		{"/no-byte", []step{flush}, http.StatusOK, "", 1, "ERROR status=200 code=13"},
+		{"/not-sent", []step{write}, 0, "", 1, "ERROR status=200 code=13"},
+		{"/404/not-sent", []step{header(http.StatusNotFound)}, 0, "", 1, "ERROR status=404 code=13"},
+		{"/101/not-sent", []step{header(http.StatusSwitchingProtocols)}, 0, "", 1, "ERROR status=101 code=13"},
+		{"/breaks-off", []step{write, flush}, http.StatusOK, part, 0, "INFO status=200 code=-1"},
+		{"/404/breaks-off", []step{header(http.StatusNotFound), write, flush}, http.StatusNotFound, part, 0, "WARN status=404 code=-1"},
+		{"/proxy", nil, http.StatusOK, part, 0, "INFO status=200 code=-1"},
+	}
+	behind := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		write(w)
+		flush(w)
+		panic(http.ErrAbortHandler)
+	}))
+	defer behind.Close()
+	address, err := url.Parse(behind.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServer(t, WithMetricsAddr(freeAddr(t)), WithHTTPMiddleWares(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/middleware" {
+				panic("boom")
+			}
+			next.ServeHTTP(w, r)
+		})
+	}))
+	for _, tt := range tests {
+		var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			for _, step := range tt.steps {
+				step(w)
+			}
+			if tt.panics == 0 {
+				panic(http.ErrAbortHandler)
+			}
+			panic("boom")
+		})
+		if tt.path == "/proxy" {
+			handler = httputil.NewSingleHostReverseProxy(address)
+		}
+		s.Handle(tt.path, handler)
+	}
+	runTestServer(t, s)
+	for proto, client := range map[string]*http.Client{"HTTP/1.1": http.DefaultClient, "HTTP/2": h2cClient} {
+		for _, tt := range tests {
+			t.Run(proto+tt.path, func(t *testing.T) {
+				lines, panics := captureLogs(t), recoveredPanics(t)
+				// Go sends a GET once more when the connection ends before the answer.
+				req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+s.opts.httpAddr+tt.path, nil)
+				resp, err := client.Do(req)
+				got, body := 0, []byte(nil)
+				if err == nil {
+					defer func() { _ = resp.Body.Close() }()
+					got = resp.StatusCode
+					body, err = io.ReadAll(resp.Body)
+				}
+				if got != tt.status || (err == nil) != (tt.body == whole) || err != nil && string(body) != tt.body {
+					t.Errorf("the client has HTTP %d with %q, and the error %v", got, body, err)
+				}
+				if n := recoveredPanics(t) - panics; n != tt.panics {
+					t.Errorf("counted %v times, want %v", n, tt.panics)
+				}
+				line := findLog(t, lines, tt.path)
+				if got := logged(line); got != tt.logged {
+					t.Errorf("logged as %s, want %s", got, tt.logged)
+				}
+				if tt.panics > 0 {
+					panicIsLogged(t, lines, tt.path, "boom")
+				} else if line["error"] != http.ErrAbortHandler.Error() || line["panic"] != nil || line["stack"] != nil {
+					t.Errorf("logged as a fault: %v", line)
+				}
+			})
+		}
+	}
+}
+
+// What the HTTP port serves outside of that middleware has nothing that would
+// answer for it: the client sees the answer break off. The panic is counted and
+// is in the log all the same.
+func TestPanicOutsideOfTheMiddleware(t *testing.T) {
+	var ill atomic.Bool
+	s := newTestServer(t, WithMetricsAddr(freeAddr(t)), WithPreHTTPMiddleWares(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/middleware":
+				panic("boom")
+			case "/breaks-off":
+				panic(http.ErrAbortHandler)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}))
+	s.HandleWebSocket("/socket", http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") }))
+	s.AddHealthChecker(func(context.Context) error {
+		if ill.Load() {
+			panic("boom")
+		}
+		return nil
+	})
+	runTestServer(t, s)
+	ill.Store(true)
+	for path, want := range map[string]float64{"/middleware": 1, "/socket": 1, "/readyz": 1, "/breaks-off": 0} {
+		t.Run(path, func(t *testing.T) {
+			lines, panics := captureLogs(t), recoveredPanics(t)
+			req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+s.opts.httpAddr+path, nil)
+			req.Header.Set("Connection", "Upgrade")
+			req.Header.Set("Upgrade", "websocket")
+			client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}} // or it sends a GET once more
+			if resp, err := client.Do(req); err == nil {
+				_ = resp.Body.Close()
+				t.Errorf("the client has HTTP %d", resp.StatusCode)
+			}
+			if n := recoveredPanics(t) - panics; n != want {
+				t.Errorf("counted %v times, want %v", n, want)
+			}
+			if want > 0 {
+				panicIsLogged(t, lines, path, "boom")
+			} else if l := lines(); len(l) > 0 {
+				t.Errorf("logged as %v", l)
+			}
+		})
 	}
 }
