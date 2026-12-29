@@ -600,6 +600,10 @@ func (o *options) recoverConnect(next connect.ServerFunc) connect.ServerFunc {
 // chain passed through unchanged is returned as the handler made it, with its
 // details; one an interceptor made, or whose words or details it changed, is
 // the interceptor's.
+//
+// The handler sends its answer itself, before it returns. What an interceptor
+// makes of an answer after that, another one or an error, does not reach the
+// client.
 func connectUnaryInterceptor(chain grpc.UnaryServerInterceptor) connect.ServerInterceptor {
 	return func(next connect.ServerFunc) connect.ServerFunc {
 		return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) error {

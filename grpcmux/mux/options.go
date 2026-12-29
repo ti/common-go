@@ -81,6 +81,7 @@ type options struct {
 	noLog             bool
 	recovery          bool
 	panicDetails      bool // see WithPanicDetails
+	countPanic        func()
 	cors              CORSConfig
 	authFunc          func(context.Context) (context.Context, error)
 	noAuthPrefix      []string
@@ -293,6 +294,15 @@ func WithoutRecovery() Option {
 func WithPanicDetails() Option {
 	return func(o *options) {
 		o.panicDetails = true
+	}
+}
+
+// WithPanicCounter has count called once for each panic that the middleware has
+// recovered. A handler that breaks off its answer with [http.ErrAbortHandler] has
+// not failed, and is not counted.
+func WithPanicCounter(count func()) Option {
+	return func(o *options) {
+		o.countPanic = count
 	}
 }
 

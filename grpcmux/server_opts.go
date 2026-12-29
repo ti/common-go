@@ -2,7 +2,9 @@ package grpcmux
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/metadata"
@@ -26,6 +28,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/ti/common-go/grpcmux/internal/caller"
+	"github.com/ti/common-go/grpcmux/internal/logline"
 	muxlogging "github.com/ti/common-go/grpcmux/logging"
 	"github.com/ti/common-go/grpcmux/mux"
 	"github.com/ti/common-go/log"
@@ -188,9 +191,7 @@ func (o *options) panicked(ctx context.Context, p any) error {
 		message = value
 	}
 	fields := map[string]any{"panic": value, "stack": stacktrace.PanicSite()}
-	if log.Extract(ctx) != log.Extract(context.Background()) {
-		log.Inject(ctx, fields)
-	} else {
+	if !logline.Inject(ctx, fields) {
 		// The log has no line of this call: the decider does not want one, or the
 		// panic was outside of the access log.
 		fields["code"], fields["error"] = int(codes.Internal), message
@@ -213,6 +214,32 @@ func (o *options) rescue(ctx context.Context, err *error) {
 	}
 }
 
+// rescueHTTP is around all that the HTTP port serves, as the first recovery
+// interceptor is on the gRPC port. What gets here has panicked outside of the
+// middleware of mux: a handler of [Server.HandleWebSocket], a middleware of
+// [WithPreHTTPMiddleWares], a probe. Nothing can answer for those, so net/http
+// breaks the answer off. It would do so by itself, but with a line at INFO.
+func (o *options) rescueHTTP(next http.Handler) http.Handler {
+	if noRecovery {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			p := recover()
+			if p == nil {
+				return
+			}
+			if err, ok := p.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
+				// The path is to this what the method is to an RPC.
+				ctx := grpc.NewContextWithServerTransportStream(r.Context(), &transportStream{method: r.URL.Path})
+				_ = o.panicked(ctx, p)
+			}
+			panic(http.ErrAbortHandler)
+		}()
+		next.ServeHTTP(w, r)
+	})
+}
+
 // callerInterceptors give a call whose caller no longer waits the end that this
 // is for the caller (see package caller).
 func callerInterceptors() (grpc.UnaryServerInterceptor, grpc.StreamServerInterceptor) {
@@ -232,7 +259,7 @@ var (
 	panicsCounter = sync.OnceValue(func() prometheus.Counter {
 		return promauto.With(prometheus.DefaultRegisterer).NewCounter(prometheus.CounterOpts{
 			Name: "grpc_req_panics_recovered_total",
-			Help: "Total number of gRPC requests recovered from internal panic.",
+			Help: "Total number of requests, gRPC and HTTP, recovered from internal panic.",
 		})
 	})
 	serverMetrics = sync.OnceValue(func() *grpcprom.ServerMetrics {

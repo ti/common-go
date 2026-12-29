@@ -3,6 +3,8 @@ package mux
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -12,6 +14,7 @@ import (
 	"uuid"
 
 	"github.com/ti/common-go/grpcmux/internal/caller"
+	"github.com/ti/common-go/grpcmux/internal/logline"
 	"github.com/ti/common-go/grpcmux/internal/unreadable"
 	muxlogging "github.com/ti/common-go/grpcmux/logging"
 	"github.com/ti/common-go/tools/stacktrace"
@@ -87,33 +90,51 @@ func defaultInterceptor(opts *options) func(http.Handler) http.Handler {
 			r = caller.NewRequest(r)
 			logger := log.Default(false)
 			var (
-				start = time.Now()
-				end   answer
-				rpc   codes.Code // see LogStatus
+				start  = time.Now()
+				writer = &responseWriter{} // of the handler, once it runs
+				end    answer
+				rpc    codes.Code // see LogStatus
 			)
-			defer func() {
-				took := float64(time.Since(start).Microseconds()) / 1000
-				if opts.recovery {
-					if rec := recover(); rec != nil {
-						err := opts.recoverRequest(logger, rec, logMethod, took)
-						opts.writeError(w, r, err)
-						return
-					}
-				}
-				logRequest(logger, end, rpc, logMethod, took)
-			}()
-			// reject answers a request the middleware itself refuses (in
-			// practice: authentication) and records what the access log shows.
-			reject := func(err error) {
+			// failed records what the access log shows of an error of the
+			// middleware itself.
+			failed := func(err error) error {
 				err = caller.Outcome(r.Context(), err)
 				st := convertErrorToStatus(err)
 				rpc = st.Code()
 				logger.Inject(map[string]any{"code": int(rpc), "error": st.Message()})
-				end = answerOf(r, opts.writeError(w, r, err))
+				return err
 			}
+			// reject answers a request the middleware itself refuses (in
+			// practice: authentication).
+			reject := func(err error) {
+				end = answerOf(r, opts.writeError(w, r, failed(err)))
+			}
+			defer func() {
+				took := float64(time.Since(start).Microseconds()) / 1000
+				breakOff := false
+				if opts.recovery {
+					switch p := recover(); {
+					case p == nil:
+					case isAbort(p):
+						breakOff, end = true, writer.end
+						logger.Inject(map[string]any{"error": http.ErrAbortHandler.Error()})
+					case writer.begun:
+						// An error behind a part of an answer would be taken for
+						// the rest of it.
+						breakOff, end = true, answer{writer.end.status, logging.LevelError}
+						_ = failed(opts.panicked(r, logger, p))
+					default:
+						reject(opts.panicked(r, logger, p))
+					}
+				}
+				logRequest(logger, end, rpc, logMethod, took)
+				if breakOff {
+					panic(http.ErrAbortHandler) // net/http cuts the connection, and says nothing
+				}
+			}()
 			var err error
 			ctx := context.WithValue(log.NewContextWithLogger(r.Context(), logger), rpcCodeKey{}, &rpc)
-			ctx = unreadable.NewContext(ctx)
+			ctx = unreadable.NewContext(logline.NewContext(ctx))
 			queryHeaderAdapter(r, opts.queryAccessToken)
 			if opts.httpAuthFunc != nil {
 				ctx, err = opts.httpAuthFunc(ctx, r)
@@ -148,7 +169,7 @@ func defaultInterceptor(opts *options) func(http.Handler) http.Handler {
 				}
 			}
 			ctx = injectAuthInfo(ctx, logger)
-			writer := &responseWriter{
+			writer = &responseWriter{
 				W:                 w,
 				R:                 r,
 				BodyReWriter:      opts.bodyReWriter,
@@ -418,15 +439,24 @@ func injectAuthInfo(ctx context.Context, logger log.Logger) context.Context {
 	return md.ToIncoming(ctx)
 }
 
-func (o *options) recoverRequest(l log.Logger, rec any, method string, took float64) error {
-	l.With(map[string]any{
-		"stack":    stacktrace.PanicSite(),
-		"code":     int(codes.Internal),
-		"error":    rec,
-		"duration": took,
-	}).Info(method)
+// isAbort reports whether a handler has panicked to break off its answer. That is
+// how net/http has it do so, and no fault: a proxy does it that has lost the
+// server behind it in the middle of an answer.
+func isAbort(p any) bool {
+	err, ok := p.(error)
+	return ok && errors.Is(err, http.ErrAbortHandler)
+}
+
+// panicked puts what has been recovered into the log, and where it happened, has
+// it counted, and returns the error for the client.
+func (o *options) panicked(r *http.Request, l log.Logger, p any) error {
+	caller.Panicked(r.Context())
+	if o.countPanic != nil {
+		o.countPanic()
+	}
+	l.Inject(map[string]any{"panic": fmt.Sprint(p), "stack": stacktrace.PanicSite()})
 	if o.panicDetails {
-		return status.Errorf(codes.Internal, "panic %s", rec)
+		return status.Errorf(codes.Internal, "panic %v", p)
 	}
 	return status.Error(codes.Internal, "internal error")
 }
@@ -471,7 +501,7 @@ func LogStatus(ctx context.Context, st *status.Status) {
 	if st.Code() == codes.OK {
 		return
 	}
-	log.Inject(ctx, map[string]any{"code": int(st.Code()), "error": unreadable.Message(ctx, st)})
+	logline.Inject(ctx, map[string]any{"code": int(st.Code()), "error": unreadable.Message(ctx, st)})
 	if rpc, ok := ctx.Value(rpcCodeKey{}).(*codes.Code); ok {
 		*rpc = st.Code()
 	}

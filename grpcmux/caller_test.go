@@ -496,7 +496,7 @@ func TestCallerHasGoneAfterTheFact(t *testing.T) {
 		{"unauthenticated", refused(codes.Unauthenticated), "INFO status=-1 code=16", "WARN status=401 code=16", "WARN status=401 code=-1"},
 		{"forbidden", refused(codes.PermissionDenied), "INFO status=-1 code=7", "WARN status=403 code=7", "WARN status=403 code=-1"},
 		{"over its limit", refused(codes.ResourceExhausted), "INFO status=-1 code=8", "WARN status=429 code=8", "WARN status=429 code=-1"},
-		{"panic", panics, "ERROR status=-1 code=13", "ERROR status=500 code=13", ""},
+		{"panic", panics, "ERROR status=-1 code=13", "ERROR status=500 code=13", "ERROR status=500 code=13"},
 		{"success", func(context.Context) error { return nil }, "INFO status=-1 code=-1", "INFO status=200 code=-1", "INFO status=200 code=-1"},
 	} {
 		check := func(s *Server, a away, want string) {
@@ -513,8 +513,8 @@ func TestCallerHasGoneAfterTheFact(t *testing.T) {
 		for _, a := range onRPC {
 			check(s, a, tt.onRPC)
 		}
-		if tt.route != "" {
-			check(s, awayOnRoutes[0], tt.route)
+		check(s, awayOnRoutes[0], tt.route)
+		if tt.name != "panic" {
 			continue
 		}
 		// Without the interceptors these two catch a panic themselves.
