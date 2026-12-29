@@ -23,7 +23,9 @@ func WithDecider(f Decider) Option {
 	}
 }
 
-// WithBodyMaskField mask field for logging
+// WithBodyMaskField names fields whose content is not in the log when bodies are:
+// a text is "*" there, anything else is left out. It holds at any depth of a
+// message, in an Any too, and for the keys of maps and of a Struct.
 func WithBodyMaskField(fields ...string) Option {
 	return func(o *options) {
 		for _, f := range fields {
@@ -68,9 +70,11 @@ type Decider func(context.Context, interceptors.CallMeta) *Decision
 
 // Decision defines rules for enabling Request or Response logging.
 type Decision struct {
-	Enable    bool
-	Start     bool
-	Request   bool
-	Response  bool
+	Enable   bool
+	Start    bool
+	Request  bool
+	Response bool
+	// ClearData leaves the fields of type bytes out of the bodies. What
+	// [WithBodyMaskField] names is never in them, with or without it.
 	ClearData bool
 }

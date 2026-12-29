@@ -7,20 +7,15 @@ import (
 	pref "google.golang.org/protobuf/reflect/protoreflect"
 )
 
-var defaultOptions = &options{
-	shouldLog: DefaultLoggingDecider,
-	bodyEncoder: &bodyEncoder{
-		maskFields: map[pref.Name]bool{},
-	},
-}
-
 func evaluateOpt(opts []Option) *options {
-	optCopy := &options{}
-	*optCopy = *defaultOptions
-	for _, o := range opts {
-		o(optCopy)
+	evaluated := &options{
+		shouldLog:   DefaultLoggingDecider,
+		bodyEncoder: &bodyEncoder{maskFields: map[pref.Name]bool{}},
 	}
-	return optCopy
+	for _, o := range opts {
+		o(evaluated)
+	}
+	return evaluated
 }
 
 // UnaryClientInterceptor returns a new unary client interceptor that optionally

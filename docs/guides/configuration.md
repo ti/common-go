@@ -80,7 +80,7 @@ The file form of the most common server options, applied with `grpcmux.WithConfi
 | `grpcAddr` | `:8081` | Native gRPC listener |
 | `httpAddr` | `:8080` | HTTP listener (REST, Connect, custom handlers, health) |
 | `metricsAddr` | `:9090` | Prometheus `/metrics`; set `WithMetricsAddr("")` in code to disable |
-| `logBody` | `false` | Include request/response bodies in access logs (`password` fields masked in gRPC logs). Only the log entry is limited in size; handlers always receive the whole body |
+| `logBody` | `false` | Include request/response bodies in access logs. Fields called `password` are masked on the gRPC port, and nothing is on the HTTP port ([logging.md](logging.md#bodies)). Only the log entry is limited in size; handlers always receive the whole body |
 | `tracing` | `false` | OpenTelemetry server spans (gRPC stats handler and `otelhttp`, health probes excluded) and `trace_id`/`span_id` on request logs; [`tracing.Init`](tracing.md) installs the exporter |
 | `useCamelCase` | `false` | JSON field names in camelCase instead of snake_case ([json-format.md](json-format.md)) |
 | `tlsCertFile`, `tlsKeyFile` | | Serve HTTPS (h2) instead of h2c on the HTTP port |
