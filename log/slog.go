@@ -170,10 +170,18 @@ func (l *sLogger) newWithTags(m map[string]any) Logger {
 	}
 }
 
-// Inject inject data
+// Inject adds fields to every line that is written with the logger from now on.
+// One that has the name of an injected field takes its place.
 func (l *sLogger) Inject(m map[string]any) {
 	fields := tagsToFields(m)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.fields = append(l.fields, fields...)
+	for _, field := range fields {
+		i := slices.IndexFunc(l.fields, func(f any) bool { return f.(slog.Attr).Key == field.(slog.Attr).Key })
+		if i < 0 {
+			l.fields = append(l.fields, field)
+		} else {
+			l.fields[i] = field
+		}
+	}
 }

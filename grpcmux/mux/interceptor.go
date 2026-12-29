@@ -585,7 +585,7 @@ func (e errReader) Read([]byte) (int, error) { return 0, e.err }
 
 func forwardResponser(opts *options) func(ctx context.Context, w http.ResponseWriter, message proto.Message) error {
 	return func(ctx context.Context, w http.ResponseWriter, message proto.Message) error {
-		if !opts.noLog && opts.logBody {
+		if !opts.noLog && opts.logBody && message != nil { // a stream comes here before it has one
 			bodyData, _ := protojson.Marshal(message)
 			if len(bodyData) > 2048 {
 				bodyData = bodyData[:2048]

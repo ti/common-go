@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [The messages of a stream in the log](#the-messages-of-a-stream-in-the-log-unreleased) | unreleased | 2026-12-29 |
 | [A panic in a plain HTTP route](#a-panic-in-a-plain-http-route-unreleased) | unreleased | 2026-12-29 |
 | [What logBody writes](#what-logbody-writes-unreleased) | unreleased | 2026-12-29 |
 | [A panic ends its call, not the process](#a-panic-ends-its-call-not-the-process-unreleased) | unreleased | 2026-12-29 |
@@ -65,6 +66,18 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## The messages of a stream in the log (unreleased)
+
+Rows O16 to O21 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#49-the-messages-of-a-stream-in-the-log); the guide is [docs/guides/logging.md](docs/guides/logging.md#bodies).
+
+### Fixed
+
+- **With `logBody` a stream kept all its messages until it ended**, up to 2 KiB of each, for a line that has the last one of each direction. A stream that stays open took more memory with each message. It keeps the last ones only, on the gRPC port and in a client with `log=true&logBody=true`.
+- **The last request of a client or bidi stream was not on its line.** `{}` stood there: the end of the stream was taken for a message. It is the last request that the server received now, and on the line of a client the last that was sent.
+- **A client stream wrote `started call` for each message**, and at a server once more at ERROR when the client had sent the last, though nothing was wrong. It is one line, with the first message. **What to do:** an alert on ERROR lines is quiet about such streams now.
+- **A data race** when a stream was sent to while it was received from.
+- **A stream over REST had the field `response` on its line once for each message.** It has it once, with the last one. `log.Inject` is why: a field that is injected again takes the place of the earlier one now, where the line had both under one name.
 
 ## A panic in a plain HTTP route (unreleased)
 

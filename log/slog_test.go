@@ -3,6 +3,7 @@ package log
 import (
 	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
 	"os"
@@ -49,5 +50,25 @@ func TestLoggerOfACallInSeveralGoroutines(t *testing.T) {
 				t.Errorf("%s = %v, want %d", key(i, j), fields[key(i, j)], j)
 			}
 		}
+	}
+}
+
+// A field that is injected again and again is on the line once, as it was last.
+func TestFieldThatIsInjectedAgain(t *testing.T) {
+	var line bytes.Buffer
+	SetOutput(&line)
+	defer SetOutput(os.Stdout)
+	ctx := NewContext(t.Context(), nil)
+	Inject(ctx, map[string]any{"step": 1, "user_id": "u-1"})
+	Inject(ctx, map[string]any{"step": 2})
+	Inject(ctx, map[string]any{"step": 3})
+	Extract(ctx).Action("Done").Info("done")
+
+	var fields map[string]any
+	if err := jsonv2.Unmarshal(line.Bytes(), &fields); err != nil { // refuses a name that comes twice
+		t.Fatalf("%v: %s", err, line.String())
+	}
+	if fields["step"] != 3.0 || fields["user_id"] != "u-1" {
+		t.Errorf("step %v, user_id %v", fields["step"], fields["user_id"])
 	}
 }
