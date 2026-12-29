@@ -3,6 +3,8 @@ package grpcmux
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -15,6 +17,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"google.golang.org/grpc"
 	pbhealth "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -83,6 +86,7 @@ func TestLogOfWhatACallHasStarted(t *testing.T) {
 	runTestServer(t, s)
 	httpCall(http.MethodPost, path)(t, t.Context(), s)
 	call := findLog(t, lines, path)
+	findLog(t, lines, "Beside") // the call may be over before what it has started begins
 	close(ended)
 
 	if call["request_id"] == nil || call["duration"] == nil {
@@ -229,6 +233,67 @@ func TestLoggedBodiesHaveNoPassword(t *testing.T) {
 			text, _ := line["request"].(string)
 			if err := json.Unmarshal([]byte(text), &got); err != nil || !maps.Equal(got, map[string]string{"name": "alice", "password": "*"}) {
 				t.Errorf("the log has the request %q", text)
+			}
+		})
+	}
+}
+
+// Of a stream the log has the last message of each direction, on both sides.
+func TestLoggedBodiesOfAStream(t *testing.T) {
+	s, _ := streamServer(t, WithConfig(&Config{LogBody: true}))
+	lines := captureLogs(t)
+	cc := dialTest(t, s, "?log=true&logBody=true&metrics=false")
+	st, err := cc.NewStream(t.Context(), &grpc.StreamDesc{ClientStreams: true, ServerStreams: true}, streamChatPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, service := range []string{"one", "two", "three"} {
+		if err := st.SendMsg(&pbhealth.HealthCheckRequest{Service: service}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.RecvMsg(&pbhealth.HealthCheckResponse{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.CloseSend(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecvMsg(&pbhealth.HealthCheckResponse{}); !errors.Is(err, io.EOF) {
+		t.Fatalf("the stream ends with %v", err)
+	}
+	for _, side := range []string{"server", "client"} {
+		t.Run(side, func(t *testing.T) {
+			line := findLog(t, func() []map[string]any {
+				return slices.DeleteFunc(lines(), func(l map[string]any) bool { return l["protocol"] != "grpc/"+side+"/bidi_stream" })
+			}, streamChatPath)
+			// protojson puts a space into some of its texts, on purpose.
+			got := strings.ReplaceAll(fmt.Sprint(line["request"], line["response"]), " ", "")
+			if want := `{"service":"three"}{"status":"SERVING"}`; got != want {
+				t.Errorf("the log has %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+// Over REST, too, the line has one message of a stream, and none of a stream
+// without one.
+func TestLoggedBodiesOfARESTStream(t *testing.T) {
+	s, _ := restServer(t, WithConfig(&Config{LogBody: true}))
+	for service, want := range map[string]string{"two": `{"status":"SERVING"}`, "nothing": ""} {
+		t.Run(service, func(t *testing.T) {
+			text := captureLogText(t)
+			restDo(t, s, http.MethodGet, "/rt/v1/things/"+service+":watch", "")
+			for deadline := time.Now().Add(3 * time.Second); !strings.Contains(text(), restTestService) && time.Now().Before(deadline); {
+				time.Sleep(10 * time.Millisecond)
+			}
+			var line struct {
+				Response string `json:"response"`
+			}
+			if err := jsonv2.Unmarshal([]byte(text()), &line); err != nil { // refuses a name that comes twice
+				t.Fatalf("%v: %s", err, text())
+			}
+			if got := strings.ReplaceAll(line.Response, " ", ""); got != want {
+				t.Errorf("the log has the response %q, want %q", got, want)
 			}
 		})
 	}

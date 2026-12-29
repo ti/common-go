@@ -150,6 +150,8 @@ func (s *thingService) watch(in *pbhealth.HealthCheckRequest, stream grpc.Server
 	_ = stream.SetHeader(metadata.Pairs("x-thing", in.GetService()))
 	msg := &pbhealth.HealthCheckResponse{Status: pbhealth.HealthCheckResponse_SERVING}
 	switch in.GetService() {
+	case "nothing":
+		return nil
 	case "fail-first":
 		st, _ := status.New(codes.NotFound, "no such thing").WithDetails(&errdetails.ErrorInfo{Reason: "THING_MISSING", Domain: "test"})
 		return st.Err()

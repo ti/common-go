@@ -37,6 +37,8 @@ This holds for all that the library reads on the HTTP port, and for a protobuf m
 
 With `logBody` ([configuration.md](configuration.md)) the line of a call on the gRPC port has its messages as JSON, at most 2 KiB of each. A client that is opened with `log=true&logBody=true` ([grpc-client.md](grpc-client.md)) writes them too.
 
+Of a stream the line has the last message of each direction, however many there were, and the line of a [REST](rest.md) stream the last response. A client stream and a server stream also have a line when they begin, `started call`; at a server the first request is on it.
+
 What a field called `password` holds is not there: a text is `*`, anything else is left out. That is so at any depth of a message, in an `Any` as well, and for a key of a map or of a `google.protobuf.Struct`. `WithLoggingOptions` takes names of your own, and can leave out all fields of type `bytes`:
 
 ```go
@@ -63,7 +65,7 @@ log.With(map[string]any{"action": "SyncUsers", "count": n}).Warn("slow sync")
 
 // Request-scoped logger: carries request_id, user_id, ... of the current request.
 log.Extract(ctx).Action("CreateUser").Info("created")
-log.Inject(ctx, map[string]any{"user_id": id}) // add fields to the request's access log line
+log.Inject(ctx, map[string]any{"user_id": id}) // add fields to the request's access log line, or change them
 
 ctx = log.NewContext(ctx, map[string]any{"job": "nightly"}) // for work outside requests
 log.SetLevel("info") // debug (default), info, warn, error; set from config Log.Level

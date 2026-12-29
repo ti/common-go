@@ -3,6 +3,9 @@ package logging
 import (
 	"context"
 	"errors"
+	"io"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/ti/common-go/grpcmux/internal/logline"
@@ -20,10 +23,16 @@ import (
 type reporter struct {
 	interceptors.CallMeta
 	ctx      context.Context
-	fields   logging.Fields
+	fields   logging.Fields // of every line of the call
 	logger   logging.Logger
 	decision *Decision
 	opts     *options
+	begins   sync.Once
+
+	// The last message of each direction, as JSON. A stream is sent to while it is
+	// received from, and a goroutine may still wait in it when its handler is done.
+	mu                sync.Mutex
+	request, response string
 }
 
 const (
@@ -32,10 +41,9 @@ const (
 	keyDuration = "duration"
 )
 
-// PostCall the implement for post call, the post call
+// PostCall writes the line of a call that has ended.
 func (c *reporter) PostCall(err error, duration time.Duration) {
-	fields := c.fields
-	fields = append(fields, keyDuration, float32(duration.Nanoseconds()/1000)/1000)
+	fields := c.line(duration)
 	errStatus := statusFromError(err)
 	if errStatus.Code() > 0 {
 		fields = append(fields,
@@ -46,38 +54,65 @@ func (c *reporter) PostCall(err error, duration time.Duration) {
 	c.logger.Log(c.ctx, CodeToLevel(errStatus.Code()), "finished call", fields...)
 }
 
-// PostMsgSend the implement for send
+// PostMsgSend takes a request of a client, or a response of a server.
 func (c *reporter) PostMsgSend(payload any, err error, duration time.Duration) {
-	logLvl := CodeToLevel(status.Code(err))
 	if c.IsClient {
-		if c.decision.Start {
-			fields := c.fields
-			fields = append(fields, "duration", float32(duration.Nanoseconds()/1000)/1000)
-			c.logger.Log(c.ctx, logLvl, "started call", fields...)
-		}
-		if c.decision.Request {
-			c.fields = append(c.fields, keyRequest, c.opts.bodyEncoder.Encode(payload, c.decision.ClearData))
-		}
-	} else if c.decision.Response && err == nil {
-		c.fields = append(c.fields, keyResponse, c.opts.bodyEncoder.Encode(payload, c.decision.ClearData))
+		c.begin(err, duration)
+		c.keep(&c.request, c.decision.Request, payload, err)
+	} else {
+		c.keep(&c.response, c.decision.Response, payload, err)
 	}
 }
 
-// PostMsgReceive the implement for receive
+// PostMsgReceive takes a request at a server, or a response at a client.
 func (c *reporter) PostMsgReceive(payload any, err error, duration time.Duration) {
-	logLvl := CodeToLevel(status.Code(err))
 	if !c.IsClient {
-		if c.decision.Request {
-			c.fields = append(c.fields, keyRequest, c.opts.bodyEncoder.Encode(payload, c.decision.ClearData))
-		}
-		if c.decision.Start {
-			fields := c.fields
-			fields = append(fields, keyDuration, float32(duration.Nanoseconds()/1000)/1000)
-			c.logger.Log(c.ctx, logLvl, "started call", fields...)
-		}
-	} else if c.decision.Response && err == nil {
-		c.fields = append(c.fields, keyResponse, c.opts.bodyEncoder.Encode(payload, c.decision.ClearData))
+		c.keep(&c.request, c.decision.Request, payload, err)
+		c.begin(err, duration)
+	} else {
+		c.keep(&c.response, c.decision.Response, payload, err)
 	}
+}
+
+// keep puts a message in the place of the one before it, for a stream can have
+// any number of them. What did not get through is none, and neither is the
+// empty one with which a stream ends.
+func (c *reporter) keep(last *string, isLogged bool, payload any, err error) {
+	if !isLogged || err != nil {
+		return
+	}
+	// Now, for whoever has the message may change it, or read the next one into it.
+	body := c.opts.bodyEncoder.Encode(payload, c.decision.ClearData)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	*last = body
+}
+
+// begin writes the line that says that a call has begun, with its first request.
+func (c *reporter) begin(err error, duration time.Duration) {
+	if !c.decision.Start {
+		return
+	}
+	c.begins.Do(func() {
+		if errors.Is(err, io.EOF) { // no request at all, which is no fault
+			err = nil
+		}
+		c.logger.Log(c.ctx, CodeToLevel(status.Code(err)), "started call", c.line(duration)...)
+	})
+}
+
+// line has what is known of a call by now.
+func (c *reporter) line(duration time.Duration) logging.Fields {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	fields := slices.Clip(c.fields) // each line has a copy
+	if c.request != "" {
+		fields = append(fields, keyRequest, c.request)
+	}
+	if c.response != "" {
+		fields = append(fields, keyResponse, c.response)
+	}
+	return append(fields, keyDuration, float32(duration.Nanoseconds()/1000)/1000)
 }
 
 func reportable(logger logging.Logger, opts *options) interceptors.CommonReportableFunc {

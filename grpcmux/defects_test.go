@@ -28,6 +28,22 @@ import (
 // function that reports the lines written so far, decoded.
 func captureLogs(t *testing.T) func() []map[string]any {
 	t.Helper()
+	text := captureLogText(t)
+	return func() []map[string]any {
+		var lines []map[string]any
+		for line := range strings.SplitSeq(text(), "\n") {
+			var m map[string]any
+			if json.Unmarshal([]byte(line), &m) == nil {
+				lines = append(lines, m)
+			}
+		}
+		return lines
+	}
+}
+
+// captureLogText is captureLogs for a test that needs the lines as they are.
+func captureLogText(t *testing.T) func() string {
+	t.Helper()
 	var mu sync.Mutex
 	var buf bytes.Buffer
 	log.SetOutput(writerFunc(func(p []byte) (int, error) {
@@ -36,17 +52,10 @@ func captureLogs(t *testing.T) func() []map[string]any {
 		return buf.Write(p)
 	}))
 	t.Cleanup(func() { log.SetOutput(io.Discard) })
-	return func() []map[string]any {
+	return func() string {
 		mu.Lock()
 		defer mu.Unlock()
-		var lines []map[string]any
-		for line := range strings.SplitSeq(buf.String(), "\n") {
-			var m map[string]any
-			if json.Unmarshal([]byte(line), &m) == nil {
-				lines = append(lines, m)
-			}
-		}
-		return lines
+		return buf.String()
 	}
 }
 
