@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [A panic ends its call, not the process](#a-panic-ends-its-call-not-the-process-unreleased) | unreleased | 2026-12-29 |
 | [MongoDB: no call waits for good](#mongodb-no-call-waits-for-good-unreleased) | unreleased | 2026-12-29 |
 | [A unique value that not every record has](#a-unique-value-that-not-every-record-has-unreleased) | unreleased | 2026-12-28 |
 | [Kafka: a new topic can be used at once](#kafka-a-new-topic-can-be-used-at-once-unreleased) | unreleased | 2026-12-28 |
@@ -61,6 +62,21 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## A panic ends its call, not the process (unreleased)
+
+Rows P2 to P7 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#45-a-panic-ends-its-call-not-the-process); the guide is [docs/guides/server.md](docs/guides/server.md#panics).
+
+### Fixed
+
+- **A panic in an interceptor of a service ended the process on the gRPC port.** So did one in the AuthFunc, in a `Validate()` method, in the store or the subject of a rate limit, and in the decider of the access log. Recovery stood next to the handler only, and gRPC recovers nothing itself. The call ends now, as when its handler panics: the caller gets `INTERNAL`, and the server answers the next one. **What to do:** nothing. What was a restart is an ERROR line with the field `panic` now.
+- **On the HTTP port a panic outside of a handler was not counted** in `grpc_req_panics_recovered_total`, and most of them were in the log at INFO, without the field `panic`. It is counted once, and is one ERROR line with `panic` and `stack`; with `WithoutHTTPInterceptors()` too. A client over WebSocket gets `internal`, where its connection was cut.
+- **The field `stack` names the line of code that panicked.** For a nil pointer, an index out of range, a nil map and whatever else the Go runtime raises, it named a line in the runtime.
+- **A panic in a call that has no access log line is in the log.** It was only counted: in a health checker, for example, or where the decider of the log does not want a line.
+
+### Added
+
+- `stacktrace.PanicSite`: the place of a panic that a deferred function has recovered.
 
 ## MongoDB: no call waits for good (unreleased)
 

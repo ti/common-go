@@ -2,7 +2,6 @@ package grpcmux
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -13,8 +12,6 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
-
-	"github.com/ti/common-go/log"
 )
 
 // serveStream answers a server-streaming method as newline-delimited JSON.
@@ -49,20 +46,10 @@ func (rt *restRoute) serveStream(w http.ResponseWriter, r *http.Request, params 
 	stream.ctx = grpc.NewContextWithServerTransportStream(ctx, &stream.transport)
 	stream.transport.method = rt.fullMethod
 
-	done := make(chan error, 1)
-	go func() {
-		defer func() {
-			// The recovery interceptor handles panics; this is the net below
-			// it (WithoutHTTPInterceptors), where net/http would recover a
-			// handler running on the request goroutine.
-			if rec := recover(); rec != nil {
-				if noRecovery {
-					panic(rec)
-				}
-				log.Inject(ctx, map[string]any{"panic": fmt.Sprint(rec)})
-				done <- s.opts.panicked(ctx, rec)
-			}
-		}()
+	call := func() (err error) {
+		// The chain recovers a panic, but for WithoutHTTPInterceptors. Nobody else
+		// would: net/http does it only on the goroutine of the request.
+		defer s.opts.rescue(ctx, &err)
 		info := &grpc.StreamServerInfo{FullMethod: rt.fullMethod, IsServerStream: true}
 		handler := rt.stream.Handler
 		if limits := s.opts.streamLimits(); limits != nil {
@@ -78,8 +65,10 @@ func (rt *restRoute) serveStream(w http.ResponseWriter, r *http.Request, params 
 		}
 		// Outermost, as on the gRPC port: the stream sees the draining
 		// signal and, with WithDrainStreams, ends with UNAVAILABLE.
-		done <- drainStreamInterceptor(s.drain, s.opts.drainStreams)(rt.impl, stream, info, handler)
-	}()
+		return drainStreamInterceptor(s.drain, s.opts.drainStreams)(rt.impl, stream, info, handler)
+	}
+	done := make(chan error, 1)
+	go func() { done <- call() }()
 	// The handler goroutine must be gone before the HTTP handler returns: it
 	// uses the request and its context.
 	finished := false

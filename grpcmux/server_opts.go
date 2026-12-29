@@ -35,9 +35,15 @@ import (
 )
 
 // NewFullMiddleWare returns the unary and stream interceptor chains that
-// [NewServer] installs on the gRPC server: metrics, access logging, auth,
-// authz, validation (protovalidate and protoc-gen-validate), rate limiting,
-// custom interceptors and panic recovery, in that order (outermost first).
+// [NewServer] installs on the gRPC server: rate limiting by client IP, metrics,
+// access logging, auth, authz, validation (protovalidate and
+// protoc-gen-validate), rate limiting, deadlines and custom interceptors, in
+// that order (outermost first).
+//
+// Panic recovery is there three times: around everything, so that a panic ends
+// its call and not the process; around auth and all that follows, so that metrics
+// and access logging have such a call; and next to the handler, so that custom
+// interceptors get the error of one that panics.
 func NewFullMiddleWare(opts ...Option) (unaryServerInterceptors []grpc.UnaryServerInterceptor,
 	streamInterceptors []grpc.StreamServerInterceptor,
 ) {
@@ -69,7 +75,20 @@ func buildInterceptors(o *options) interceptorChains {
 		c.grpcUnary = append(c.grpcUnary, u)
 		c.grpcStream = append(c.grpcStream, st)
 	}
+	// A panic ends at the recovery next to it and is an error for all that is
+	// outside of that, so it is counted once and logged once.
+	recoverPanics := func(add func(grpc.UnaryServerInterceptor, grpc.StreamServerInterceptor)) {
+		if !noRecovery {
+			opt := recovery.WithRecoveryHandlerContext(o.panicked)
+			add(recovery.UnaryServerInterceptor(opt), recovery.StreamServerInterceptor(opt))
+		}
+	}
 
+	// Around everything: gRPC recovers nothing, so a panic that got through would
+	// end the process, and a service brings along what runs out here too: the
+	// store of its rate limits, the decider of its log. gRPC only: the HTTP
+	// middleware is around everything on the HTTP port.
+	recoverPanics(grpcOnly)
 	// The client address, before anything that logs, limits or stores it.
 	// gRPC only: the HTTP middleware does it for the HTTP port.
 	grpcOnly(clientIPInterceptors(o.trustedProxies()))
@@ -85,9 +104,8 @@ func buildInterceptors(o *options) interceptorChains {
 	}
 	// Metrics and logging are outside everything that refuses a call, so both
 	// have the calls that were refused.
-	var panicsTotal prometheus.Counter
 	if o.metricsAddr != "" {
-		panicsTotal = panicsCounter()
+		panicsCounter() // it is there, and 0, before the first panic
 		both(metricsInterceptors(o.tracing, o.metaTags))
 	}
 	grpcOnly(muxlogging.UnaryServerInterceptor(interceptorLogger(), o.loggingOpts...),
@@ -95,6 +113,9 @@ func buildInterceptors(o *options) interceptorChains {
 	// Inside metrics and logging, so both record how the call ended for its
 	// caller, and outside everything that gives a call another context.
 	both(callerInterceptors())
+	// Around all that can refuse a call and around the custom interceptors, and
+	// inside metrics and logging, so both have the calls that panicked there.
+	recoverPanics(both)
 	// Authentication and authorization come before validation: a caller that is
 	// not allowed to make the call must not learn whether its request was valid.
 	if o.authFunction != nil {
@@ -148,27 +169,48 @@ func buildInterceptors(o *options) interceptorChains {
 	c.grpcStream = append(c.grpcStream, o.grpcStreamServerInterceptors...)
 	c.httpStream = append(c.httpStream, o.grpcStreamServerInterceptors...)
 
-	if !noRecovery {
-		handler := func(ctx context.Context, p any) error {
-			if panicsTotal != nil {
-				panicsTotal.Inc()
-			}
-			log.Inject(ctx, map[string]any{"stack": stacktrace.Callers(5), "panic": fmt.Sprint(p)})
-			return o.panicked(ctx, p)
-		}
-		both(recovery.UnaryServerInterceptor(recovery.WithRecoveryHandlerContext(handler)),
-			recovery.StreamServerInterceptor(recovery.WithRecoveryHandlerContext(handler)))
-	}
+	// Next to the handler: the custom interceptors get INTERNAL from one that
+	// panics, like any other error.
+	recoverPanics(both)
 	return c
 }
 
-// panicked is the answer to a call whose handler panicked with p.
+// panicked returns what a call ends with in which something panicked with p. It
+// counts the panic and puts it on the line that the log has of the call, with its
+// place. Whoever recovers one calls this, wherever that is.
 func (o *options) panicked(ctx context.Context, p any) error {
 	caller.Panicked(ctx)
-	if o.panicDetails {
-		return status.Error(codes.Internal, fmt.Sprint(p))
+	if o.metricsAddr != "" {
+		panicsCounter().Inc()
 	}
-	return status.Error(codes.Internal, "internal error")
+	value, message := fmt.Sprint(p), "internal error"
+	if o.panicDetails {
+		message = value
+	}
+	fields := map[string]any{"panic": value, "stack": stacktrace.PanicSite()}
+	if log.Extract(ctx) != log.Extract(context.Background()) {
+		log.Inject(ctx, fields)
+	} else {
+		// The log has no line of this call: the decider does not want one, or the
+		// panic was outside of the access log.
+		fields["code"], fields["error"] = int(codes.Internal), message
+		if method, ok := grpc.Method(ctx); ok {
+			fields["action"] = method
+		}
+		log.With(fields).Error("call panicked")
+	}
+	return status.Error(codes.Internal, message)
+}
+
+// rescue is [options.panicked] for what runs outside of the interceptor chains.
+// It has to be deferred itself, or it recovers nothing.
+func (o *options) rescue(ctx context.Context, err *error) {
+	if noRecovery {
+		return
+	}
+	if p := recover(); p != nil {
+		*err = o.panicked(ctx, p)
+	}
 }
 
 // callerInterceptors give a call whose caller no longer waits the end that this

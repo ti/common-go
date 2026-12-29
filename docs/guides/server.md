@@ -64,13 +64,27 @@ Native gRPC requests run this unary/stream chain (outermost first):
 6. rate limiting (`WithRateLimit`: rules keyed by client IP run before step 1, rules keyed by subject here; see [rate-limiting.md](rate-limiting.md). The older `WithLimiter` runs here too), then server-side deadlines for unary calls (`WithTimeouts`);
 7. the drain hook (see [Graceful shutdown](#graceful-shutdown));
 8. your interceptors (`WithGRPCUnaryServerInterceptor`, `WithGRPCStreamServerInterceptors`);
-9. panic recovery (unless `PANIC_RECOVERY=false`): the caller gets `INTERNAL` with the message `internal error`. What the handler panicked with, and the stack, are fields of the log line (`panic`, `stack`): the value can be anything the handler knew. `WithPanicDetails()` / `panicDetails: true` puts it into the message too, for development.
+9. panic recovery, next to the handler: your interceptors get `INTERNAL` from a handler that panics, like any other error. It is there twice more, for a panic in one of the other steps ([below](#panics)).
 
 **The HTTP bridges run the same chain**: `RegisterConnectService`, `WithAutoHTTP` routes, `RegisterConnectStreams` and connect-go v2 handlers on `gs.ConnectServer()` all apply steps 1, 4, 5, 8 and 9, for unary calls **and for streams**: a stream called over Connect, gRPC-Web or gRPC on the HTTP port has every received message validated, is counted in the `grpc_server_*` metrics and passes your stream interceptors, which see a `grpc.ServerStream` with the incoming metadata, the peer and a working `SetHeader`/`SendHeader`/`SetTrailer`. What connect-go cannot offer is the gRPC transport itself: an interceptor that needs transport internals (the TLS `AuthInfo` of the gRPC port, `grpc.SetSendCompressor`) finds none. Auth, access logging and rate limiting are left to HTTP middleware there: the HTTP middleware already authenticates and logs every request, and HTTP traffic is rate-limited by `routerlimit.NewHandler(limiter)` in `WithHTTPMiddleWares` (pass the same `Limiter` as `WithLimiter`). Running the interceptor as well would count each Connect call twice under the same key. `WithRateLimit` needs none of that wiring: it installs its own middleware on the HTTP port and its own interceptors on the gRPC port. Opt out with `WithoutHTTPInterceptors()` (or `disableHTTPInterceptors: true`).
 
 grpc-gateway's generated `RegisterXxxHandlerServer` calls the implementation directly and cannot run interceptors; use `RegisterXxxHandlerClient` with `gs.Conn()` when REST routes must go through the chain.
 
 Handlers on the bridges can use `grpc.SetHeader`, `grpc.SetTrailer`, `grpc.Method` and `peer.FromContext` as on native gRPC (also in unary and streaming handlers registered on `gs.ConnectServer()`).
+
+### Panics
+
+A panic ends its call and nothing else, wherever it happens: in a handler, an interceptor of yours, the AuthFunc, a `Validate()` method, the store of the rate limits, the decider of the access log. gRPC recovers nothing itself, so on the gRPC port one that got through would end the process.
+
+- **The caller** gets `INTERNAL` with the message `internal error`. What the code panicked with can be anything it knew, so that is only in the log. `WithPanicDetails()` / `panicDetails: true` puts it into the message too, for development.
+- **The log** has it once, as an ERROR on the line of the call: `panic` is the value, and `stack` the line of code that panicked, also when the Go runtime raised it (a nil pointer, an index out of range). A call that has no line, because the decider does not want one or because it is one of the health service, gets one for this: `call panicked`.
+- **The metrics** have it once in `grpc_req_panics_recovered_total`, and the call as `Internal` in `grpc_server_handled_total` when step 1 had begun with it.
+
+For that the recovery interceptor stands in three places: around everything, inside steps 1 and 2 and around all that follows, and next to the handler. A panic meets the nearest one, and is an ordinary error for the others. The first is on the gRPC port only, where the HTTP port has its middleware. Without a chain (`WithoutHTTPInterceptors()`) the bridges recover it themselves.
+
+What is no RPC has no chain: a route of `gs.Handle` or `gs.HandleFunc`, an HTTP middleware, generated gateway code that calls the implementation directly. The HTTP middleware recovers a panic there and answers 500. The value is in the field `error` of the line, next to `stack`, and it is not counted.
+
+Nothing recovers a panic in a goroutine that a handler has started: start it with [`background.Go`](background-work.md#go-work-that-outlives-the-request). Nor on the gRPC port one in what gRPC does around the chain: writing the answer, and what `WithGRPCServerOption` adds, such as a stats handler. `PANIC_RECOVERY=false` turns recovery off altogether, to see the process end.
 
 ## Auth
 

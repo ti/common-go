@@ -1,6 +1,7 @@
 package grpcmux
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strconv"
@@ -106,6 +107,13 @@ func evaluateOptions(opts []Option) *options {
 	*optCopy = *defaultOptions
 	for _, o := range opts {
 		o(optCopy)
+	}
+	if authenticate := optCopy.authFunction; authenticate != nil {
+		// The HTTP middleware runs it as well, outside of the chains.
+		optCopy.authFunction = func(ctx context.Context) (authCtx context.Context, err error) {
+			defer optCopy.rescue(ctx, &err)
+			return authenticate(ctx)
+		}
 	}
 	return optCopy
 }

@@ -150,14 +150,16 @@ type connectRequest struct {
 }
 
 func (h *connectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// invokeUnary recovers what the handler does. This is for a panic around it,
+	// while the request is read or the answer written: the middleware would not
+	// answer it in the Connect error format.
+	var fault error
 	defer func() {
-		if rec := recover(); rec != nil {
-			// Reached only with WithoutHTTPInterceptors (otherwise the
-			// recovery interceptor handles it); keep the Connect error format.
-			log.Inject(r.Context(), map[string]any{"panic": fmt.Sprint(rec)})
-			writeConnectError(w, r, status.Convert(h.s.opts.panicked(r.Context(), rec)))
+		if fault != nil {
+			writeConnectError(w, r, status.Convert(fault))
 		}
 	}()
+	defer h.s.opts.rescue(r.Context(), &fault)
 
 	if mux.IsHead(r) {
 		// An RPC has no HEAD form (a Connect GET carries the request in its
@@ -449,7 +451,7 @@ func (s *Server) ConnectServer() *connect.Server {
 	s.connectOnce.Do(func() {
 		// Outermost: handlers return gRPC status errors (one implementation
 		// for every protocol); connect-go v2 only sends *connect.Error.
-		interceptors := []connect.ServerInterceptor{statusErrorInterceptor}
+		interceptors := []connect.ServerInterceptor{statusErrorInterceptor, s.opts.recoverConnect}
 		if s.opts.webSocket != nil && s.opts.authFunction != nil {
 			// Before everything else: the HTTP middleware did not
 			// authenticate WebSocket calls.
@@ -577,6 +579,16 @@ func statusErrorInterceptor(next connect.ServerFunc) connect.ServerFunc {
 			return err
 		}
 		return statusToConnect(err)
+	}
+}
+
+// recoverConnect recovers what the chains of the connect-go server do not: what
+// runs outside of them, and everything with WithoutHTTPInterceptors. The
+// middleware could answer it only with an HTTP status, and a WebSocket not at all.
+func (o *options) recoverConnect(next connect.ServerFunc) connect.ServerFunc {
+	return func(ctx context.Context, spec connect.Spec, stream connect.ServerStream) (err error) {
+		defer o.rescue(ctx, &err)
+		return next(ctx, spec, stream)
 	}
 }
 
