@@ -39,8 +39,9 @@
 //
 //	claims, err := p.Authenticate(ctx, r.Header.Get("Authorization"))
 //	switch {
-//	case errors.Is(err, oidc.ErrAccessDenied): // 403
-//	case err != nil:                           // 401
+//	case errors.Is(err, oidc.ErrAccessDenied):      // 403
+//	case errors.Is(err, oidc.ErrIssuerUnavailable): // 503, the same token may be good later
+//	case err != nil:                                // 401
 //	}
 //
 // # As a dependency

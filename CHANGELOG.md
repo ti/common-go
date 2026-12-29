@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Sign-in while the issuer does not answer](#sign-in-while-the-issuer-does-not-answer-unreleased) | unreleased | 2026-12-29 |
 | [MongoDB: no call waits for good](#mongodb-no-call-waits-for-good-unreleased) | unreleased | 2026-12-29 |
 | [A unique value that not every record has](#a-unique-value-that-not-every-record-has-unreleased) | unreleased | 2026-12-28 |
 | [Kafka: a new topic can be used at once](#kafka-a-new-topic-can-be-used-at-once-unreleased) | unreleased | 2026-12-28 |
@@ -61,6 +62,14 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Sign-in while the issuer does not answer (unreleased)
+
+Rows L2 to L4 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#45-sign-in-while-the-issuer-does-not-answer).
+
+### Changed
+
+- **A token that cannot be checked is not called invalid any more.** After an issuer has changed its keys, `dependencies/oidc` has to ask it for the new ones. While it did not answer, each token with a new key was refused with `UNAUTHENTICATED` (401), so clients signed their users in again, at an issuer that was away. Now that is `UNAVAILABLE` (503), and `errors.Is(err, oidc.ErrIssuerUnavailable)`: the same token may be good a moment later ([guide](docs/guides/oidc.md#when-the-issuer-does-not-answer)). The answer no longer names the address that did not answer; that is in the log. **What to do:** look at clients that try again only after a 401, and at alerts on 503.
 
 ## MongoDB: no call waits for good (unreleased)
 
