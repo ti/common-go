@@ -9,6 +9,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | Section | Commits | Dates |
 |---|---|---|
 | [A panic ends its call, not the process](#a-panic-ends-its-call-not-the-process-unreleased) | unreleased | 2026-12-29 |
+| [Sign-in while the issuer does not answer](#sign-in-while-the-issuer-does-not-answer-unreleased) | unreleased | 2026-12-29 |
 | [MongoDB: no call waits for good](#mongodb-no-call-waits-for-good-unreleased) | unreleased | 2026-12-29 |
 | [A unique value that not every record has](#a-unique-value-that-not-every-record-has-unreleased) | unreleased | 2026-12-28 |
 | [Kafka: a new topic can be used at once](#kafka-a-new-topic-can-be-used-at-once-unreleased) | unreleased | 2026-12-28 |
@@ -65,7 +66,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 ## A panic ends its call, not the process (unreleased)
 
-Rows P2 to P7 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#45-a-panic-ends-its-call-not-the-process); the guide is [docs/guides/server.md](docs/guides/server.md#panics).
+Rows P2 to P7 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#46-a-panic-ends-its-call-not-the-process); the guide is [docs/guides/server.md](docs/guides/server.md#panics).
 
 ### Fixed
 
@@ -77,6 +78,14 @@ Rows P2 to P7 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#45-a-panic-
 ### Added
 
 - `stacktrace.PanicSite`: the place of a panic that a deferred function has recovered.
+
+## Sign-in while the issuer does not answer (unreleased)
+
+Rows L2 to L4 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#45-sign-in-while-the-issuer-does-not-answer).
+
+### Changed
+
+- **A token that cannot be checked is not called invalid any more.** After an issuer has changed its keys, `dependencies/oidc` has to ask it for the new ones. While it did not answer, each token with a new key was refused with `UNAUTHENTICATED` (401), so clients signed their users in again, at an issuer that was away. Now that is `UNAVAILABLE` (503), and `errors.Is(err, oidc.ErrIssuerUnavailable)`: the same token may be good a moment later ([guide](docs/guides/oidc.md#when-the-issuer-does-not-answer)). The answer no longer names the address that did not answer; that is in the log. **What to do:** look at clients that try again only after a 401, and at alerts on 503.
 
 ## MongoDB: no call waits for good (unreleased)
 

@@ -39,7 +39,8 @@ type keySet struct {
 }
 
 // lookupKey returns the key for kid. An unknown kid triggers at most one
-// JWKS refresh per refresh interval, shared by every concurrent caller.
+// JWKS refresh per refresh interval, shared by every concurrent caller. One
+// that fails does not count: then it is not known whether the issuer has the key.
 func (p *Provider) lookupKey(ctx context.Context, kid string) (*rsa.PublicKey, error) {
 	current := p.keys.Load()
 	if key, ok := current.keys[kid]; ok {
@@ -66,7 +67,7 @@ func (p *Provider) lookupKey(ctx context.Context, kid string) (*rsa.PublicKey, e
 		return nil, nil //nolint:nilnil // singleflight carries only the error
 	})
 	if err != nil {
-		return nil, fmt.Errorf("refresh jwks: %w", err)
+		return nil, issuerUnavailableError{fmt.Errorf("refresh jwks: %w", err)}
 	}
 
 	if key, ok := p.keys.Load().keys[kid]; ok {
