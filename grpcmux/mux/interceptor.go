@@ -419,9 +419,8 @@ func injectAuthInfo(ctx context.Context, logger log.Logger) context.Context {
 }
 
 func (o *options) recoverRequest(l log.Logger, rec any, method string, took float64) error {
-	stack := stacktrace.Callers(4)
 	l.With(map[string]any{
-		"stack":    stack,
+		"stack":    stacktrace.PanicSite(),
 		"code":     int(codes.Internal),
 		"error":    rec,
 		"duration": took,

@@ -28,10 +28,11 @@ import (
 // the HTTP remote address.
 func (s *Server) invokeUnary(ctx context.Context, r *http.Request, srv any, fullMethod string,
 	m grpc.MethodDesc, dec func(any) error,
-) (proto.Message, *transportStream, error) {
-	stream := &transportStream{method: fullMethod}
+) (msg proto.Message, stream *transportStream, err error) {
+	stream = &transportStream{method: fullMethod}
 	ctx = grpc.NewContextWithServerTransportStream(ctx, stream)
 	ctx = withHTTPPeer(ctx, r)
+	defer s.opts.rescue(ctx, &err) // the chain does it, but for WithoutHTTPInterceptors
 	resp, err := m.Handler(srv, ctx, dec, s.httpUnary)
 	if err != nil {
 		return nil, stream, err

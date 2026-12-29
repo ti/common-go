@@ -49,7 +49,7 @@ func untilEnd(ctx context.Context, call func() error) error {
 		defer close(done)
 		defer func() {
 			if p := recover(); p != nil {
-				panicked = fmt.Sprintf("%v (at %s)", p, stacktrace.Callers(3))
+				panicked = fmt.Sprintf("%v (at %s)", p, stacktrace.PanicSite())
 			}
 		}()
 		err = call()
