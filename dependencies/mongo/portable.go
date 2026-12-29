@@ -109,7 +109,7 @@ func keysetFilter(orderBy []string, after []any) bson.A {
 //
 // Unlike the package function EnsureIndex, a unique index here is a plain
 // unique index (no partial filter), so the uniqueness also holds for records
-// that lack the field.
+// that lack the field, unless the index is Sparse.
 func (m *Mongo) EnsureIndexes(ctx context.Context, table string, indexes ...database.Index) error {
 	if len(indexes) == 0 {
 		return nil
@@ -131,12 +131,31 @@ func (m *Mongo) EnsureIndexes(ctx context.Context, table string, indexes ...data
 		if idx.Unique {
 			opts.SetUnique(true)
 		}
+		if idx.Sparse {
+			leaveOut(opts, keys)
+		}
 		models[i] = mongo.IndexModel{Keys: keys, Options: opts}
 	}
 	if err := createIndexes(ctx, m.Collection(table), models); err != nil {
 		return status.Errorf(codes.FailedPrecondition, "create indexes for %s: %s", table, err.Error())
 	}
 	return nil
+}
+
+// leaveOut has an index hold only the records that have all of its fields. The
+// server's own option does that for one field; with several it holds a record that
+// has any of them, so it takes a filter.
+func leaveOut(opts *options.IndexOptionsBuilder, keys bson.D) {
+	if len(keys) == 1 {
+		opts.SetSparse(true)
+
+		return
+	}
+	filter := make(bson.D, len(keys))
+	for i, key := range keys {
+		filter[i] = bson.E{Key: key.Key, Value: bson.D{{Key: "$exists", Value: true}}}
+	}
+	opts.SetPartialFilterExpression(filter)
 }
 
 // createIndexes creates indexes, and the collection when it is not there yet.

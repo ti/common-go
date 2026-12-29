@@ -34,7 +34,7 @@ type Mock struct {
 	counters        map[string]int64
 	// unique holds, per table, the field sets declared unique with
 	// EnsureIndexes; Insert enforces them like a real unique index.
-	unique map[string][][]string
+	unique map[string][]uniqueIndex
 }
 
 type table struct {

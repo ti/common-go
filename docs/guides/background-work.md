@@ -273,7 +273,7 @@ type Store interface {
 }
 ```
 
-One table or collection is enough: the `Job` struct (it has JSON tags) keyed by `id`, a unique index on `(kind, key)` for non-empty keys, and indexes on `state` + `heartbeat_at` and on `finished_at`. `background/storetest` checks an implementation against the contract; run it against the real database:
+One table or collection is enough: the `Job` struct (it has JSON tags) keyed by `id`, a unique index on `(kind, key)` for non-empty keys ([`Sparse`](database.md#schema-and-indexes)), and indexes on `state` + `heartbeat_at` and on `finished_at`. `background/storetest` checks an implementation against the contract; run it against the real database:
 
 ```go
 func TestJobStore(t *testing.T) {

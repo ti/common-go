@@ -413,6 +413,23 @@ err := database.EnsureIndexes(ctx, db, "notes",
 
 It is idempotent and safe from several replicas (`createIndexes` is a no-op for an identical index). A collection that is not there yet is created: MongoDB does that along with the first index, and where a database that is compatible with it refuses the index instead, `EnsureIndexes` does. An index with the same name or keys but other options is an error: that is drift, not a race. The mock keeps no indexes but enforces the unique ones, so duplicate inserts are `AlreadyExists` in tests as in production. `EnsureIndexes` also works on SQL (the table must exist; `CREATE INDEX IF NOT EXISTS` on PostgreSQL and SQLite, a tolerated duplicate on MySQL), but migrations are the better home for SQL indexes. `NewDBStore` in the example shows one startup path for all engines: migrate on SQL, ensure indexes elsewhere.
 
+**A unique value that not every record has.** On MongoDB and the mock a unique index compares the records without the field too, so the second of them is a duplicate of the first. A `Sparse` index leaves out the records in which one of its fields is not stored: any number can be without it, and no two have the same value.
+
+```go
+type Job struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	Key  string `json:"key,omitempty"` // not stored when it is empty
+}
+
+err := database.EnsureIndexes(ctx, db, "jobs",
+	database.Index{Fields: []string{"id"}, Unique: true},
+	database.Index{Fields: []string{"kind", "key"}, Unique: true, Sparse: true},
+)
+```
+
+The field needs the option `omitempty`, for an empty text or a null that is stored is a value. SQL needs no such option: there a NULL is never the same as another one. MongoDB uses a sparse index for the queries that ask for values of all its fields; the others need an index of their own.
+
 ## Transactions
 
 ```go

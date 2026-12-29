@@ -377,6 +377,9 @@ func TestConformanceSQLiteGeneratedTable(t *testing.T) {
 	if err := db.(*sql.SQL).EnsureTable(t.Context(), &dbtest.Member{}, sql.WithTableName(dbtest.MemberTable), sql.WithPrimaryKey("group_id", "user_id")); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.(*sql.SQL).EnsureTable(t.Context(), &dbtest.Label{}, sql.WithTableName(dbtest.LabelTable), sql.WithPrimaryKey("id")); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.(*sql.SQL).EnsureCounterTable(t.Context(), dbtest.CounterTable); err != nil {
 		t.Fatal(err)
 	}

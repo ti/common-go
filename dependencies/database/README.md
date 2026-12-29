@@ -31,7 +31,7 @@ On top of the interface (all documented in [docs/guides/database.md](../../docs/
 | `Repo.List(ListRequest{Filter, OrderBy, PageSize, PageToken})` | Keyset paging with sealed page tokens bound to the query |
 | `FindAfter` (`KeysetFinder`) | The keyset query on the raw interface |
 | `PartOfRecord` | A method of a record's type: it has only some of the fields, and no others are read from a document store |
-| `EnsureIndexes` (`Indexer`), `Index{Fields, Unique, Name}` | Idempotent index creation; unique constraints in the mock |
+| `EnsureIndexes` (`Indexer`), `Index{Fields, Unique, Sparse, Name}` | Idempotent index creation; unique constraints in the mock. `Sparse` leaves out the records without the fields |
 | `InsertNew(ctx, db, table, keys, doc)` (`Upserter`) | Inserts a record unless one with the same values in the fields `keys` is there, and says whether it did |
 | `Upsert(ctx, db, table, keys, doc, set)` (`Upserter`) | Inserts a record, or changes the one with the same keys |
 | `Transact(ctx, db, fn)` | Commit on nil, roll back on error or panic |

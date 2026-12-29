@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [A unique value that not every record has](#a-unique-value-that-not-every-record-has-unreleased) | unreleased | 2026-12-28 |
 | [Kafka: a new topic can be used at once](#kafka-a-new-topic-can-be-used-at-once-unreleased) | unreleased | 2026-12-28 |
 | [Kafka: another chance for what was given up](#kafka-another-chance-for-what-was-given-up-unreleased) | unreleased | 2026-12-28 |
 | [Some fields of a record, and embedded structs](#some-fields-of-a-record-and-embedded-structs-unreleased) | unreleased | 2026-12-28 |
@@ -59,6 +60,15 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## A unique value that not every record has (unreleased)
+
+Section 43 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#43-a-unique-value-that-not-every-record-has).
+
+### Added
+
+- **`database.Index.Sparse`** leaves out the records in which one of the fields of the index is not stored. With `Unique` any number of records can be without the field, and no two have the same value. On MongoDB and the mock the second record without it was `AlreadyExists` so far, and only the package function `mongo.EnsureIndex` could leave them out ([guide](docs/guides/database.md#schema-and-indexes)).
+- The conformance suite has such indexes for all backends, on a table of their own: whoever runs it against a SQL database applies its migrations again (`dbtest.LabelTable`).
 
 ## Kafka: a new topic can be used at once (unreleased)
 
