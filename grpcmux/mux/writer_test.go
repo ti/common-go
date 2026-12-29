@@ -5,9 +5,37 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 )
+
+// The client gets the status that the handler has written, also when the body is
+// rewritten: by it alone it follows a redirect, goes on with what it has kept
+// after a 304, and knows an error from an answer.
+func TestTheStatusOfTheHandlerIsTheOneThatIsSent(t *testing.T) {
+	same := func(_, _ string, body []byte) []byte { return body }
+
+	for name, options := range map[string][]Option{"plain": nil, "rewritten": {WithBodyReWriter(same)}} {
+		for _, status := range []int{
+			http.StatusOK, http.StatusCreated, http.StatusSeeOther, http.StatusNotModified, http.StatusForbidden, http.StatusServiceUnavailable,
+		} {
+			t.Run(name+"/"+strconv.Itoa(status), func(t *testing.T) {
+				handler := NewServeMux(options...).Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(status)
+					_, _ = w.Write([]byte("{}"))
+				}))
+
+				answer := httptest.NewRecorder()
+				handler.ServeHTTP(answer, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/a/route", http.NoBody))
+
+				if answer.Code != status {
+					t.Errorf("the client got %d", answer.Code)
+				}
+			})
+		}
+	}
+}
 
 // A handler behind the interceptor chain must be able to bound its writes:
 // http.ResponseController reaches the connection only through Unwrap.

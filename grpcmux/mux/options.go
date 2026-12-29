@@ -101,7 +101,6 @@ type options struct {
 	bodyReWriter      func(contentType, requestID string, orgErrorBody []byte) (body []byte)
 	httpAuthFunc      func(context.Context, *http.Request) (context.Context, error)
 	deferAuth         func(*http.Request) bool
-	withoutHTTPStatus bool
 	useCamelCase      bool
 }
 
@@ -271,13 +270,6 @@ func WithMarshalOptions(marshalOptions protojson.MarshalOptions) Option {
 				DiscardUnknown: true,
 			},
 		}
-	}
-}
-
-// WithoutHTTPStatus pluggable function, this function determines whether to return the http status code.
-func WithoutHTTPStatus() Option {
-	return func(o *options) {
-		o.withoutHTTPStatus = true
 	}
 }
 
