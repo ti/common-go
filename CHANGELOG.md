@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [An option that did nothing](#an-option-that-did-nothing-unreleased) | unreleased | 2026-12-29 |
 | [The messages of a stream in the log](#the-messages-of-a-stream-in-the-log-unreleased) | unreleased | 2026-12-29 |
 | [A panic in a plain HTTP route](#a-panic-in-a-plain-http-route-unreleased) | unreleased | 2026-12-29 |
 | [What logBody writes](#what-logbody-writes-unreleased) | unreleased | 2026-12-29 |
@@ -66,6 +67,14 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## An option that did nothing (unreleased)
+
+Row O22 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#50-an-option-that-did-nothing).
+
+### Removed
+
+- **`mux.WithoutHTTPStatus`.** It was to say whether the HTTP status is sent, and never had an effect: it set one field, and the code looked at another. It is not repaired, because without a status every answer is a 200: a redirect, a `304 Not Modified` and the error of a unary Connect call too, and a client goes by the status there. **What to do:** delete the call. The answers stay as they are.
 
 ## The messages of a stream in the log (unreleased)
 

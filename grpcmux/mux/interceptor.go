@@ -170,11 +170,10 @@ func defaultInterceptor(opts *options) func(http.Handler) http.Handler {
 			}
 			ctx = injectAuthInfo(ctx, logger)
 			writer = &responseWriter{
-				W:                 w,
-				R:                 r,
-				BodyReWriter:      opts.bodyReWriter,
-				WithoutHTTPStatus: opts.withoutHTTPStatus,
-				RequestID:         r.Header.Get(requestIDHeader),
+				W:            w,
+				R:            r,
+				BodyReWriter: opts.bodyReWriter,
+				RequestID:    r.Header.Get(requestIDHeader),
 			}
 			h.ServeHTTP(writer, r.WithContext(ctx))
 			end = writer.end

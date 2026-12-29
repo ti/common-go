@@ -5,16 +5,14 @@ import (
 )
 
 type responseWriter struct {
-	W                 http.ResponseWriter
-	R                 *http.Request
-	BodyReWriter      func(contentType, requestID string, body []byte) []byte
-	WithoutHTTPStatus bool
-	RequestID         string
+	W            http.ResponseWriter
+	R            *http.Request
+	BodyReWriter func(contentType, requestID string, body []byte) []byte
+	RequestID    string
 
-	end               answer
-	begun             bool // the answer, and it cannot be another one any more
-	withoutHTTPStatus bool
-	written           bool
+	end     answer
+	begun   bool // the answer, and it cannot be another one any more
+	written bool
 }
 
 // Header implement responseWriter
@@ -38,9 +36,7 @@ func (l *responseWriter) WriteHeader(s int) {
 	if s >= http.StatusOK || s == http.StatusSwitchingProtocols { // the others go ahead of the answer
 		l.end, l.begun = answerOf(l.R, s), true
 	}
-	if !l.withoutHTTPStatus {
-		l.W.WriteHeader(s)
-	}
+	l.W.WriteHeader(s)
 }
 
 // Flush sends any buffered data to the client.
