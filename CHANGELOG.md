@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [What logBody writes](#what-logbody-writes-unreleased) | unreleased | 2026-12-29 |
 | [A panic ends its call, not the process](#a-panic-ends-its-call-not-the-process-unreleased) | unreleased | 2026-12-29 |
 | [Sign-in while the issuer does not answer](#sign-in-while-the-issuer-does-not-answer-unreleased) | unreleased | 2026-12-29 |
 | [MongoDB: no call waits for good](#mongodb-no-call-waits-for-good-unreleased) | unreleased | 2026-12-29 |
@@ -63,6 +64,16 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## What logBody writes (unreleased)
+
+Rows O13 to O15 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#47-what-logbody-writes); the guide is [docs/guides/logging.md](docs/guides/logging.md#bodies).
+
+### Fixed
+
+- **With `logBody` a password was in the log.** The guides said that a field called `password` is masked on the gRPC port and in the log of a client. It was so only together with `ClearData`, which nothing turned on. It is masked always now, at any depth of a message, in a list, in an `Any`, and as a key of a map or of a `google.protobuf.Struct`. **What to do:** if `logBody` was on in a service or in a client, look at who can read its older logs.
+- **`ClearData` failed on a list of plain values and on a map of bytes.** Taking the bytes out of such a message panicked, so the call failed for its log line.
+- **The names of `WithBodyMaskField` are those of its interceptor.** They were kept once for the whole process: a client that was opened later changed what a server masks, while the server read them.
 
 ## A panic ends its call, not the process (unreleased)
 

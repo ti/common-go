@@ -33,7 +33,7 @@ For Kubernetes services, use a headless Service (or rely on connection recycling
 | `waitForReady=true` | Calls wait for the connection to become ready instead of failing fast |
 | `block=true` | `NewClientConnWithURI` waits until the connection is ready (bounded by ctx) |
 | `loadBalancingPolicy=pick_first` | Load-balancing policy (default `round_robin`; names are case-sensitive) |
-| `log=true`, `logBody=true` | Client access log (with bodies, `password` masked) |
+| `log=true`, `logBody=true` | Client access log (with bodies, `password` masked: [logging.md](logging.md#bodies)) |
 | `metrics=false` | Disable Prometheus client metrics |
 | `tracing=true` | OpenTelemetry client spans |
 | `secure=true` / `secure=false` | Force TLS on or off |

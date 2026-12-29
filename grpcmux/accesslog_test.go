@@ -2,8 +2,10 @@ package grpcmux
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -14,6 +16,7 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	pbhealth "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/ti/common-go/log"
 )
@@ -200,5 +203,33 @@ func TestLogDoesNotQuoteTheRequest(t *testing.T) {
 	sends(s, http.MethodPost, testCheckPath, `{"service":"invalid"}`)(t)
 	if said, _ := findLog(t, lines, testCheckPath)["error"].(string); !strings.Contains(said, `service must not be "invalid"`) {
 		t.Errorf("a request that is not valid is logged with the error %q", said)
+	}
+}
+
+// With logBody the log of a gRPC server and of a client has the messages of a
+// call, and what a field called password holds is not in it.
+func TestLoggedBodiesHaveNoPassword(t *testing.T) {
+	const path = "/" + namedServiceName + "/Named"
+	s := newTestServer(t, WithConfig(&Config{LogBody: true}))
+	s.RegisterService(&namedServiceDesc, &namedService{})
+	runTestServer(t, s)
+	lines := captureLogs(t)
+	in := namedRequest("alice")
+	in.Set(namedRequestDesc.Fields().ByName("password"), protoreflect.ValueOfString("secret"))
+	cc := dialTest(t, s, "?log=true&logBody=true&metrics=false")
+	if err := cc.Invoke(t.Context(), path, in, &pbhealth.HealthCheckResponse{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, side := range []string{"server", "client"} {
+		t.Run(side, func(t *testing.T) {
+			line := findLog(t, func() []map[string]any {
+				return slices.DeleteFunc(lines(), func(l map[string]any) bool { return l["protocol"] != "grpc/"+side+"/unary" })
+			}, path)
+			var got map[string]string
+			text, _ := line["request"].(string)
+			if err := json.Unmarshal([]byte(text), &got); err != nil || !maps.Equal(got, map[string]string{"name": "alice", "password": "*"}) {
+				t.Errorf("the log has the request %q", text)
+			}
+		})
 	}
 }

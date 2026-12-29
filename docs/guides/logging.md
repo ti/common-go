@@ -17,7 +17,7 @@
 | `panic`, `stack` | The call panicked: with what, and in which line of code ([server.md](server.md#panics)) |
 | `trace_id`, `span_id` | The OpenTelemetry server span of the request, when the server runs with tracing ([tracing.md](tracing.md)); on the access log line and on everything logged through `log.Extract(ctx)` |
 | `project_id`, `client_id`, `user_id`, `device_id`, `organization_id` | From the `mux.AuthInfo` your auth function stored, on both ports and for a call over WebSocket. An empty one is left out. A route that authenticates its requests itself (`gs.HandleWebSocket`) gets them with `mux.AuthFields(ctx)` |
-| `request`, `response` | Bodies, when `logBody` is enabled |
+| `request`, `response` | Bodies, when `logBody` is enabled ([below](#bodies)) |
 
 ## The end of a call
 
@@ -32,6 +32,27 @@ A handler that is mounted with `gs.Handle` and answers calls in a protocol of it
 A parser quotes what it cannot read: `unmarshal message: proto: (line 1:8): invalid value for int32 field day: "12 May"`. The caller gets that with the answer. The log does not: it would be a part of the request, which is on the line only with `logBody`. In its place `error` has `unreadable`, and where in the request that is, if the parser says so: `unmarshal message: unreadable (line 1:8)`.
 
 This holds for all that the library reads on the HTTP port, and for a protobuf message in JSON that a handler or generated gateway code reads. One case is left: generated gateway code words the error itself when a value in the path or in the query does not fit its field, and the value is on the line. [`WithREST`](rest.md) serves such a route without generated code.
+
+## Bodies
+
+With `logBody` ([configuration.md](configuration.md)) the line of a call on the gRPC port has its messages as JSON, at most 2 KiB of each. A client that is opened with `log=true&logBody=true` ([grpc-client.md](grpc-client.md)) writes them too.
+
+What a field called `password` holds is not there: a text is `*`, anything else is left out. That is so at any depth of a message, in an `Any` as well, and for a key of a map or of a `google.protobuf.Struct`. `WithLoggingOptions` takes names of your own, and can leave out all fields of type `bytes`:
+
+```go
+grpcmux.WithLoggingOptions(
+	logging.WithBodyMaskField("password", "access_token"),
+	logging.WithDecider(func(ctx context.Context, call interceptors.CallMeta) *logging.Decision {
+		d := logging.DefaultLoggingBodyDecider(ctx, call)
+		d.ClearData = true // no bytes
+		return d
+	}),
+)
+```
+
+`logging` is `github.com/ti/common-go/grpcmux/logging` here, and `interceptors` is `github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors`.
+
+**The HTTP port masks nothing.** With `logBody` its line has the body of a request as it came. Leave `logBody` off where passwords or tokens come in over HTTP.
 
 ## API
 

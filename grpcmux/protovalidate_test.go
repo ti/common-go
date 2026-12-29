@@ -23,7 +23,10 @@ import (
 
 // A service whose request has protovalidate rules, described at runtime:
 //
-//	message NamedRequest { string name = 1 [(buf.validate.field).string.min_len = 3]; }
+//	message NamedRequest {
+//	  string name = 1 [(buf.validate.field).string.min_len = 3];
+//	  string password = 2;
+//	}
 //	service NamedService { rpc Named(NamedRequest) returns (grpc.health.v1.HealthCheckResponse); }
 const namedServiceName = "grpcmux.test.v1.NamedService"
 
@@ -51,6 +54,12 @@ func init() {
 				Label:    descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
 				Type:     descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
 				Options:  fieldOpts,
+			}, {
+				Name:     new("password"),
+				JsonName: new("password"),
+				Number:   proto.Int32(2),
+				Label:    descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(),
+				Type:     descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
 			}},
 		}},
 		Service: []*descriptorpb.ServiceDescriptorProto{{
