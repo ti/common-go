@@ -64,6 +64,22 @@ func comesAfter(row map[string]any, orderBy []string, after []any) bool {
 	return false
 }
 
+// uniqueIndex is a unique index: its fields, and whether a record that has not
+// got all of them is left out.
+type uniqueIndex struct {
+	fields []string
+	sparse bool
+}
+
+// holds reports whether the index has an entry for the row.
+func (u uniqueIndex) holds(row map[string]any) bool {
+	return !u.sparse || !slices.ContainsFunc(u.fields, func(f string) bool {
+		_, stored := row[f]
+
+		return !stored
+	})
+}
+
 // EnsureIndexes implements database.Indexer. The mock keeps no index
 // structures; it remembers which field sets are unique and rejects an insert
 // that would duplicate one with AlreadyExists, like a real unique index.
@@ -74,7 +90,7 @@ func (m *Mock) EnsureIndexes(_ context.Context, tableName string, indexes ...dat
 		return errClosed
 	}
 	if m.unique == nil {
-		m.unique = make(map[string][][]string)
+		m.unique = make(map[string][]uniqueIndex)
 	}
 	for _, idx := range indexes {
 		if len(idx.Fields) == 0 {
@@ -87,8 +103,9 @@ func (m *Mock) EnsureIndexes(_ context.Context, tableName string, indexes ...dat
 		for i, f := range idx.Fields {
 			fields[i] = normalizeKey(strings.TrimPrefix(f, "-"))
 		}
-		if !slices.ContainsFunc(m.unique[tableName], func(have []string) bool { return slices.Equal(have, fields) }) {
-			m.unique[tableName] = append(m.unique[tableName], fields)
+		same := func(have uniqueIndex) bool { return have.sparse == idx.Sparse && slices.Equal(have.fields, fields) }
+		if !slices.ContainsFunc(m.unique[tableName], same) {
+			m.unique[tableName] = append(m.unique[tableName], uniqueIndex{fields: fields, sparse: idx.Sparse})
 		}
 	}
 	return nil
@@ -98,13 +115,16 @@ func (m *Mock) EnsureIndexes(_ context.Context, tableName string, indexes ...dat
 // unique field set of another row. skip is the index of the row being
 // replaced, or -1. The caller holds the write lock.
 func (m *Mock) checkUnique(tableName string, t *table, row map[string]any, skip int) error {
-	for _, fields := range m.unique[tableName] {
+	for _, index := range m.unique[tableName] {
+		if !index.holds(row) {
+			continue
+		}
 		for i, other := range t.data {
-			if i == skip {
+			if i == skip || !index.holds(other) {
 				continue
 			}
 			same := true
-			for _, f := range fields {
+			for _, f := range index.fields {
 				if !valuesEqual(row[f], other[f]) {
 					same = false
 					break
@@ -112,7 +132,7 @@ func (m *Mock) checkUnique(tableName string, t *table, row map[string]any, skip 
 			}
 			if same {
 				return status.Errorf(codes.AlreadyExists, "%s: duplicate value for unique index (%s)",
-					tableName, strings.Join(fields, ", "))
+					tableName, strings.Join(index.fields, ", "))
 			}
 		}
 	}

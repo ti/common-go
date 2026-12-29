@@ -473,7 +473,7 @@ The mock passes the same conformance suite (`dependencies/database/dbtest`) as P
 - `Update` and `UpdateOne` take a `database.D`, a `map[string]any` or a struct, and in the first two `database.AddToSet`, `Pull` and `Inc` for a whole field. A change that does not fit the stored value is `InvalidArgument`.
 - `Insert` of a slice writes all of the records or, when one is refused, none. An empty slice is an error.
 - `database.InsertNew` and `database.Upsert` compare the keys themselves, without an index.
-- `database.EnsureIndexes(ctx, db, table, database.Index{Fields: ..., Unique: true})` makes inserts, updates and replacements that would give two records the same value fail with `AlreadyExists`. Without it the mock has no unique constraints.
+- `database.EnsureIndexes(ctx, db, table, database.Index{Fields: ..., Unique: true})` makes inserts, updates and replacements that would give two records the same value fail with `AlreadyExists`. Without it the mock has no unique constraints. A `Sparse` one compares only the records in which all its fields are stored.
 - `FindAfter` / `Repo.List` keyset paging.
 - `Rollback` restores the state at `StartTransaction` (one transaction at a time; concurrent transactions are not isolated).
 - After `Close` every call fails (`Unavailable`), `HealthCheck` too; a second `Close` does nothing.

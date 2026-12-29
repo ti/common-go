@@ -84,6 +84,11 @@ type Index struct {
 	// Unique makes inserting a second record with the same field values
 	// fail with AlreadyExists.
 	Unique bool
+	// Sparse leaves out the records in which one of the Fields is not stored, so
+	// that with Unique any number of them can be without it. An empty field is not
+	// stored when its tag has the option omitempty; without that it is a value like
+	// others. On SQL it says nothing new: a NULL is never the same as another one.
+	Sparse bool
 	// Name of the index. Empty derives one from the fields.
 	Name string
 }

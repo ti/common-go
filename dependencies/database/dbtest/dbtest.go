@@ -35,8 +35,8 @@ const Table = "dbtest_items"
 // backends must create it first with Migrations as well.
 const CounterTable = "dbtest_counters"
 
-// Migrations holds the SQL schema of Table, CounterTable and MemberTable for
-// dependencies/sql/migrate (directory "migrations").
+// Migrations holds the SQL schema of Table, CounterTable, MemberTable and
+// LabelTable for dependencies/sql/migrate (directory "migrations").
 //
 //go:embed migrations/*.sql
 var Migrations embed.FS
@@ -130,6 +130,7 @@ func Run(t *testing.T, db database.Database, opts Options) {
 		{"InsertMany", s.testInsertMany},
 		{"InsertNew", s.testInsertNew},
 		{"Upsert", s.testUpsert},
+		{"SparseIndexes", s.testSparseIndexes},
 		{"Transactions", s.testTransactions},
 		{"Locks", s.testLocks},
 		{"Counters", s.testCounters},
@@ -160,6 +161,9 @@ func (s *suite) reset(t *testing.T) {
 	}
 	if _, err := s.db.Delete(t.Context(), MemberTable, database.C{{Key: "user_id", Value: int64(-1), C: database.Gt}}); err != nil {
 		t.Fatalf("reset members: %v", err)
+	}
+	if _, err := s.db.Delete(t.Context(), LabelTable, database.C{{Key: "id", Value: "", C: database.Ne}}); err != nil {
+		t.Fatalf("reset labels: %v", err)
 	}
 }
 
