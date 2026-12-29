@@ -168,17 +168,50 @@ func structToMap(data any) (map[string]any, error) {
 	}
 
 	result := make(map[string]any)
+	addFields(result, v)
+
+	return result, nil
+}
+
+// addFields puts the fields of a struct into a row, with those of the structs that
+// are embedded in it: they are fields of the record on the servers. A field of the
+// struct itself comes before one with the same name in an embedded one.
+func addFields(row map[string]any, v reflect.Value) {
 	t := v.Type()
 
 	for i := range v.NumField() {
+		inner, ok := embeddedType(t.Field(i))
+		if !ok {
+			continue
+		}
+		value := reflect.Indirect(v.Field(i))
+		if !value.IsValid() { // a pointer to none: its fields are empty, as on the servers
+			value = reflect.Zero(inner)
+		}
+		addFields(row, value)
+	}
+
+	for i := range v.NumField() {
+		if _, ok := embeddedType(t.Field(i)); ok {
+			continue
+		}
 		name, omitEmpty, ok := columnOf(t.Field(i))
 		if !ok || omitEmpty && isEmpty(v.Field(i)) {
 			continue
 		}
-		result[name] = v.Field(i).Interface()
+		row[name] = v.Field(i).Interface()
+	}
+}
+
+// embeddedType is the struct that a field embeds, if it does: itself or a pointer to
+// it. One that is not exported is not stored.
+func embeddedType(field reflect.StructField) (inner reflect.Type, ok bool) {
+	inner = field.Type
+	if inner.Kind() == reflect.Pointer {
+		inner = inner.Elem()
 	}
 
-	return result, nil
+	return inner, field.Anonymous && field.IsExported() && inner.Kind() == reflect.Struct
 }
 
 // columnOf is the name a field is stored under, in snake_case, and whether its

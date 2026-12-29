@@ -23,3 +23,29 @@ type PageQuerier interface {
 type StreamQuerier interface {
 	DoStreamQuery(ctx context.Context, table string, in *StreamQueryRequest, result any) error
 }
+
+// PartOfRecord is implemented by the type of a record that has only some of the
+// fields of its table, and says that nobody asks for the others:
+//
+//	// DocumentTitle is what a list of documents shows.
+//	type DocumentTitle struct {
+//		ID    string `json:"id"`
+//		Title string `json:"title"`
+//	}
+//
+//	func (DocumentTitle) PartOfRecord() {}
+//
+//	var titles []*DocumentTitle
+//	err := db.Find(ctx, "documents", nil, []string{"title"}, 100, &titles)
+//
+// The fields of the type have the same values as without the method. The
+// difference is what is read for them: a document store sends whole records, and
+// what the type has no field for is thrown away when it has arrived. With the
+// method Find, FindOne, FindRows and FindAfter ask for the fields of the type
+// only. SQL reads no other columns anyway, and page and stream queries have a
+// Select for it. A type that embeds one with the method has it too: all of its own
+// fields are read.
+type PartOfRecord interface {
+	// PartOfRecord does nothing.
+	PartOfRecord()
+}

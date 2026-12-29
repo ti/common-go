@@ -33,6 +33,17 @@ func readFields(v reflect.Value, row map[string]any, prefix string) error {
 	t := v.Type()
 
 	for i := range v.NumField() {
+		if inner, ok := embeddedType(t.Field(i)); ok {
+			into := v.Field(i)
+			if into.Kind() == reflect.Pointer {
+				into.Set(reflect.New(inner))
+				into = into.Elem()
+			}
+			if err := readFields(into, row, prefix); err != nil {
+				return err
+			}
+			continue
+		}
 		name, _, ok := columnOf(t.Field(i))
 		if !ok {
 			continue

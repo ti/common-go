@@ -94,48 +94,18 @@ func (m *Mongo) transformData(val any, forceDoc bool) (any, error) {
 		pointer.Elem().Set(v)
 		val = pointer.Interface()
 	}
-	hasAnonymous := reflect.ValueOf(val).Elem().Type().Field(0).Anonymous
-	if !forceDoc && !hasAnonymous && m.project == "" {
+	_, embedded := embeddedFirst(reflect.Indirect(reflect.ValueOf(val)).Type())
+	if !forceDoc && !embedded && m.project == "" {
 		return val, nil
 	}
-	return transformDocument(val, m.project, hasAnonymous)
-}
-
-// isFirstFieldAnonymous check if interface has anonymous filed, just support one filed
-// for performance considerations.
-func isFirstFieldAnonymous(val any) (firstField, newValue reflect.Value, isPointer, ok bool) {
-	v := reflect.ValueOf(val).Elem()
-	t := v.Type()
-	sf := t.Field(0)
-	ok = sf.Anonymous
-	if !ok {
-		return
-	}
-	firstField = v.Field(0)
-	if firstField.Kind() == reflect.Pointer {
-		newValue = reflect.New(sf.Type.Elem())
-		isPointer = true
-	} else {
-		newValue = reflect.New(sf.Type)
-	}
-	return
-}
-
-// transformDocument transform any object to bson documents
-func transformDocument(val any, project string, hasAnonymous bool) (bson.D, error) {
-	dis, err := codecs.EncodeToDocument(val)
+	doc, err := encodeRecord(val)
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "%T cannot be written: %s", val, err)
 	}
-	if hasAnonymous {
-		disOther := dis[1:]
-		dis = dis[0].Value.(bson.D)
-		dis = append(dis, disOther...)
+	if m.project != "" {
+		doc = append(bson.D{{Key: "project", Value: m.project}}, doc...)
 	}
-	if project != "" {
-		dis = append(bson.D{{Key: "project", Value: project}}, dis...)
-	}
-	return dis, nil
+	return doc, nil
 }
 
 // Collection get Collection

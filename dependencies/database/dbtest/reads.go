@@ -2,6 +2,7 @@ package dbtest
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -118,5 +119,171 @@ func (s *suite) checkRead(t *testing.T, how string, record func() reflect.Value,
 	}
 	if !equal {
 		t.Errorf("%s: read %#v, want %#v", how, got, want)
+	}
+}
+
+// itemLine is what a list shows of an Item.
+type itemLine struct {
+	ID    string                 `json:"id"`
+	Title string                 `json:"title"`
+	Due   *timestamppb.Timestamp `json:"due_time"`
+}
+
+func (itemLine) PartOfRecord() {}
+
+// testPartOfRecord reads some fields of the records, whichever way there is: they are
+// found, sorted and paged by fields that are not among them, and have their values.
+func (s *suite) testPartOfRecord(t *testing.T) {
+	s.reset(t)
+	ctx := t.Context()
+	want := make([]*itemLine, 3)
+	for i := range want {
+		item := s.item(i, "a")
+		item.DueTime = timestamppb.New(s.base.Truncate(time.Second))
+		if err := s.db.InsertOne(ctx, Table, item); err != nil {
+			t.Fatal(err)
+		}
+		want[i] = &itemLine{ID: item.ID, Title: item.Title, Due: item.DueTime}
+	}
+	same := func(what string, got []*itemLine, want ...*itemLine) {
+		t.Helper()
+		if !slices.EqualFunc(got, want, func(a, b *itemLine) bool {
+			return a.ID == b.ID && a.Title == b.Title && a.Due.AsTime().Equal(b.Due.AsTime())
+		}) {
+			t.Errorf("%s: %v, want %v", what, got, want)
+		}
+	}
+	owned := database.C{{Key: "owner", Value: "a"}}
+
+	var one itemLine
+	if err := s.db.FindOne(ctx, Table, database.C{{Key: "id", Value: want[1].ID}}, &one); err != nil {
+		t.Fatalf("FindOne: %v", err)
+	}
+	same("FindOne", []*itemLine{&one}, want[1])
+
+	var all []*itemLine
+	if err := s.db.Find(ctx, Table, owned, []string{"-rank"}, 2, &all); err != nil {
+		t.Fatalf("Find: %v", err)
+	}
+	same("Find", all, want[2], want[1])
+
+	rows, err := s.db.FindRows(ctx, Table, owned, []string{"rank"}, 0, &itemLine{})
+	if err != nil {
+		t.Fatalf("FindRows: %v", err)
+	}
+	all = nil
+	for rows.Next() {
+		row, err := rows.Decode()
+		if err != nil {
+			t.Fatalf("FindRows: %v", err)
+		}
+		all = append(all, row.(*itemLine))
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("FindRows: %v", err)
+	}
+	same("FindRows", all, want...)
+
+	all = nil
+	if err := database.FindAfter(ctx, s.db, Table, owned, []string{"rank", "id"}, []any{int64(0), want[0].ID}, 0, &all); err != nil {
+		t.Fatalf("FindAfter: %v", err)
+	}
+	same("FindAfter", all, want[1], want[2])
+}
+
+// ItemHead is embedded in the records below, whose fields are those of an Item.
+type ItemHead struct {
+	ID    string `json:"id"`
+	Owner string `json:"owner"`
+	Rank  int64  `json:"rank"`
+}
+
+type (
+	headFirst struct {
+		ItemHead
+		Title      string    `json:"title"`
+		CreateTime time.Time `json:"create_time"`
+	}
+	headPointer struct {
+		*ItemHead
+		Title      string    `json:"title"`
+		CreateTime time.Time `json:"create_time"`
+	}
+	// headLast needs the tag for MongoDB, where without it only the first field is
+	// taken apart.
+	headLast struct {
+		Title      string    `json:"title"`
+		CreateTime time.Time `json:"create_time"`
+		ItemHead   `bson:",inline"`
+	}
+)
+
+// testEmbedded: the fields of an embedded struct are fields of the record. They are
+// keys, conditions and an order as all others are, and are read into the same places.
+func (s *suite) testEmbedded(t *testing.T) {
+	at := s.base.Truncate(time.Second)
+	t.Run("First", func(t *testing.T) {
+		checkEmbedded(t, s, func(head ItemHead, title string) *headFirst { return &headFirst{head, title, at} },
+			func(r *headFirst) (ItemHead, string) { return r.ItemHead, r.Title })
+	})
+	t.Run("Pointer", func(t *testing.T) {
+		checkEmbedded(t, s, func(head ItemHead, title string) *headPointer { return &headPointer{&head, title, at} },
+			func(r *headPointer) (ItemHead, string) { return *r.ItemHead, r.Title })
+	})
+	t.Run("Last", func(t *testing.T) {
+		checkEmbedded(t, s, func(head ItemHead, title string) *headLast { return &headLast{title, at, head} },
+			func(r *headLast) (ItemHead, string) { return r.ItemHead, r.Title })
+	})
+}
+
+func checkEmbedded[T any](t *testing.T, s *suite, record func(head ItemHead, title string) *T, parts func(*T) (ItemHead, string)) {
+	t.Helper()
+	s.reset(t)
+	ctx := t.Context()
+	same := func(what string, got *T, want ItemHead, title string) {
+		t.Helper()
+		if head, its := parts(got); head != want || its != title {
+			t.Errorf("%s: %+v with the title %q, want %+v with %q", what, head, its, want, title)
+		}
+	}
+	one, two := ItemHead{"one", "a", 1}, ItemHead{"two", "a", 2}
+
+	if err := s.db.InsertOne(ctx, Table, record(one, "old")); err != nil {
+		t.Fatalf("InsertOne: %v", err)
+	}
+	if n, err := s.db.Replace(ctx, Table, []string{"id"}, []*T{record(one, "first")}); err != nil || n != 1 {
+		t.Fatalf("Replace: %d, %v", n, err)
+	}
+	for _, want := range []bool{true, false} {
+		added, err := database.InsertNew(ctx, s.db, Table, []string{"id"}, record(two, "second"))
+		if err != nil || added != want {
+			t.Fatalf("InsertNew: %v, %v, want %v", added, err, want)
+		}
+	}
+	two.Owner = "b"
+	if n, err := s.db.UpdateOne(ctx, Table, database.C{{Key: "id", Value: "two"}, {Key: "rank", Value: int64(2)}}, database.D{{Key: "owner", Value: "b"}}); err != nil || n != 1 {
+		t.Fatalf("UpdateOne: %d, %v", n, err)
+	}
+
+	var all []*T
+	if err := s.db.Find(ctx, Table, database.C{{Key: "rank", Value: int64(0), C: database.Gt}}, []string{"-rank"}, 0, &all); err != nil || len(all) != 2 {
+		t.Fatalf("Find: %d, %v", len(all), err)
+	}
+	same("Find", all[0], two, "second")
+	same("Find", all[1], one, "first")
+
+	found := new(T)
+	if err := s.db.FindOne(ctx, Table, database.C{{Key: "owner", Value: "b"}}, found); err != nil {
+		t.Fatalf("FindOne: %v", err)
+	}
+	same("FindOne", found, two, "second")
+
+	// The record is the same whichever type it is read into.
+	var whole Item
+	if err := s.db.FindOne(ctx, Table, database.C{{Key: "id", Value: "one"}}, &whole); err != nil {
+		t.Fatalf("FindOne: %v", err)
+	}
+	if whole.ID != "one" || whole.Owner != "a" || whole.Rank != 1 || whole.Title != "first" {
+		t.Errorf("read as an Item it is %+v", whole)
 	}
 }

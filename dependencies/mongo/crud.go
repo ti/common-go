@@ -355,30 +355,21 @@ func (m *Mongo) FindOne(ctx context.Context, table string, conds database.C, dat
 	if err != nil {
 		return err
 	}
-	result := col.FindOne(ctx, filter)
+	opts := options.FindOne()
+	if part := partOf(reflect.TypeOf(data)); part != nil {
+		opts.SetProjection(part)
+	}
+	result := col.FindOne(ctx, filter, opts)
 	err = result.Err()
 	if err != nil {
 		return convertToStatusError(table, err)
 	}
-	err = result.Decode(data)
+	err = decodeRecord(result.Decode, data)
 	if err != nil {
 		if IsNotFoundError(err) {
 			return status.Errorf(codes.NotFound, "%s not found", table)
 		}
 		return status.Errorf(codes.Internal, "db error %s", err)
-	}
-	// if first element is anonymous
-	firstField, newValue, isPointer, ok := isFirstFieldAnonymous(data)
-	if ok {
-		err = result.Decode(newValue.Interface())
-		if err != nil {
-			return status.Errorf(codes.Internal, "db decode error %s", err)
-		}
-		if isPointer {
-			firstField.Set(newValue)
-		} else {
-			firstField.Set(newValue.Elem())
-		}
 	}
 	return nil
 }
@@ -425,6 +416,9 @@ func (m *Mongo) findRows(ctx context.Context, table string, filter bson.D, sortB
 	opts.SetSort(sortFields)
 	if limit > 0 {
 		opts.SetLimit(int64(limit))
+	}
+	if part := partOf(elemType); part != nil {
+		opts.SetProjection(part)
 	}
 	cur, err := col.Find(ctx, filter, opts)
 	if err != nil {
@@ -723,7 +717,7 @@ func (m *monogRow) Close() error {
 // Decode implements database.Row
 func (m *monogRow) Decode() (any, error) {
 	data := reflect.New(m.dataType).Interface()
-	err := m.cur.Decode(data)
+	err := decodeRecord(m.cur.Decode, data)
 	return data, err
 }
 
