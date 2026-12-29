@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,6 +89,76 @@ func TestIssuerDoesNotAnswer(t *testing.T) {
 
 	if _, err := p.Authenticate(t.Context(), "Bearer "+renewed); err != nil {
 		t.Errorf("when the issuer answers again: %v", err)
+	}
+}
+
+// An issuer that is in trouble may answer 200 with a set in which there is no key. Those that are known stay then: without
+// them each token of each user would be refused. One that is new has no key before its first token: a service starts beside
+// it all the same.
+func TestIssuerHasNoKey(t *testing.T) {
+	for name, set := range map[string]string{
+		"an empty set":                 `{"keys":[]}`,
+		"no set":                       `{"error":"internal"}`,
+		"only keys of another kind":    `{"keys":[{"kty":"EC","kid":"a","use":"sig","crv":"P-256","x":"AQAB","y":"AQAB"}]}`,
+		"only a key that is no number": `{"keys":[{"kty":"RSA","kid":"a","use":"sig","n":"","e":"AQAB"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			issuer := newCountingIssuer(t)
+			now := time.Now()
+
+			var instead atomic.Pointer[string]
+
+			whole := issuer.Config.Handler
+			issuer.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if text := instead.Load(); text != nil && r.URL.Path == "/jwks" {
+					_, _ = w.Write([]byte(*text))
+
+					return
+				}
+
+				whole.ServeHTTP(w, r)
+			})
+
+			p, err := Open(t.Context(), issuer.uri(""), WithHTTPClient(issuer.Client()), WithClock(func() time.Time { return now }))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			good := issuer.token(t, nil)
+
+			issuer.kp = generateTestKeyPair(t)
+			issuer.kp.kid = "a-new-key"
+			renewed := issuer.token(t, nil)
+
+			instead.Store(&set)
+
+			now = now.Add(DefaultJWKSRefreshInterval)
+
+			if _, err := p.ValidateToken(t.Context(), renewed); !errors.Is(err, ErrIssuerUnavailable) {
+				t.Errorf("a token whose key is not known: %v, want ErrIssuerUnavailable", err)
+			}
+
+			if _, err := p.ValidateToken(t.Context(), good); err != nil {
+				t.Errorf("a token whose key was known: %v", err)
+			}
+
+			late, err := Open(t.Context(), issuer.uri(""), WithHTTPClient(issuer.Client()))
+			if err != nil {
+				t.Fatalf("a service that starts now: %v", err)
+			}
+
+			if _, err := late.ValidateToken(t.Context(), renewed); !errors.Is(err, ErrIssuerUnavailable) {
+				t.Errorf("a token at a service that started now: %v, want ErrIssuerUnavailable", err)
+			}
+
+			instead.Store(nil)
+
+			for which, provider := range map[string]*Provider{"knew a key": p, "started without one": late} {
+				if _, err := provider.ValidateToken(t.Context(), renewed); err != nil {
+					t.Errorf("a service that %s, once the issuer has its key: %v", which, err)
+				}
+			}
+		})
 	}
 }
 

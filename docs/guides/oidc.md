@@ -108,6 +108,8 @@ The caller reads the error: `invalid token: no subject`. A condition holds for `
 
 A provider keeps the keys of its issuer, so tokens whose key it knows are checked without the issuer, and go on being accepted or refused while it is away. A token with another key, as after the issuer has changed its keys, needs the issuer. When that does not answer, nobody can say whether the token is good, and the error is `oidc.ErrIssuerUnavailable`: 503, `UNAVAILABLE`. It is not `oidc.ErrInvalidToken`, because a client that hears 401 renews its token or signs its user in again, which does not help here and asks more of an issuer that is in trouble. A client that hears 503 comes again with the same token.
 
+An answer with a key set in which there is no RSA key for signatures counts as none: the keys that are known stay, and a token with another key gets 503. A service that starts then does start, because a new issuer has no key before its first token. That token has it ask again.
+
 ```go
 claims, err := p.ValidateToken(ctx, token)
 switch {

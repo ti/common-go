@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [A key set without a key](#a-key-set-without-a-key-unreleased) | unreleased | 2026-12-29 |
 | [A field is on a line once](#a-field-is-on-a-line-once-unreleased) | unreleased | 2026-12-29 |
 | [An option that did nothing](#an-option-that-did-nothing-unreleased) | unreleased | 2026-12-29 |
 | [The messages of a stream in the log](#the-messages-of-a-stream-in-the-log-unreleased) | unreleased | 2026-12-29 |
@@ -68,6 +69,14 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## A key set without a key (unreleased)
+
+Rows L5 and L6 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#52-a-key-set-without-a-key); the guide is [docs/guides/oidc.md](docs/guides/oidc.md#when-the-issuer-does-not-answer).
+
+### Fixed
+
+- **A key set without a key took the place of the keys that were known.** `dependencies/oidc` asks the issuer for its keys when a token has one that is not known. An answer such as `{"keys":[]}`, or a JSON error with status 200, was stored like any other, and from then on every token of every user was refused with 401. It counts as no answer now: the keys that are known stay, and only the token with the other key hears that the issuer is away (`ErrIssuerUnavailable`, 503). A service that starts beside an issuer without a key starts as before, and a token gets that 503 until there is a key, not a 401 for a minute. **What to do:** nothing.
 
 ## A field is on a line once (unreleased)
 
