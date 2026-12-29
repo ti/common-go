@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+
+	"github.com/ti/common-go/log"
 )
 
 type claimsKey struct{}
@@ -22,8 +24,8 @@ func FromContext(ctx context.Context) (*Claims, bool) {
 }
 
 // HTTPStatus maps an [Provider.Authenticate] error to its HTTP status:
-// 401 for a missing or invalid token, 403 for a failed access rule, 500
-// otherwise (and 200 for nil).
+// 401 for a missing or invalid token, 403 for a failed access rule, 503 for a
+// token whose issuer does not answer, 500 otherwise (and 200 for nil).
 func HTTPStatus(err error) int {
 	switch {
 	case err == nil:
@@ -32,6 +34,8 @@ func HTTPStatus(err error) int {
 		return http.StatusUnauthorized
 	case errors.Is(err, ErrAccessDenied):
 		return http.StatusForbidden
+	case errors.Is(err, ErrIssuerUnavailable):
+		return http.StatusServiceUnavailable
 	default:
 		return http.StatusInternalServerError
 	}
@@ -40,10 +44,18 @@ func HTTPStatus(err error) int {
 // Middleware authenticates every request with [Provider.Authenticate] and
 // stores the claims for [FromContext]. Failures are answered with an RFC
 // 6750 WWW-Authenticate header and a JSON body
-// {"error","error_description"}.
+// {"error","error_description"}. While the issuer does not answer there is no
+// such header, because another token would not help: the caller has to come
+// again. What is wrong with the issuer goes to the log and not to the caller.
 func (p *Provider) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		claims, err := p.Authenticate(r.Context(), r.Header.Get("Authorization"))
+		if errors.Is(err, ErrIssuerUnavailable) {
+			log.Extract(r.Context()).Action("oidc.Middleware").Warn(err.Error())
+
+			err = ErrIssuerUnavailable
+		}
+
 		if err != nil {
 			writeAuthError(w, err)
 
@@ -67,6 +79,8 @@ func writeAuthError(w http.ResponseWriter, err error) {
 		code = "permission_denied"
 
 		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope"`)
+	case http.StatusServiceUnavailable:
+		code = "unavailable"
 	}
 
 	w.Header().Set("Content-Type", "application/json")

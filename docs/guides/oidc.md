@@ -62,6 +62,7 @@ gs := grpcmux.NewServer(
 
 - A missing or invalid token returns **UNAUTHENTICATED** (401).
 - A valid token that fails a rule returns **PERMISSION_DENIED** (403), and the user's `sub` is added to the request log.
+- A token that cannot be checked returns **UNAVAILABLE** (503): its key is not known yet, and the issuer does not answer. What went wrong is in the request log as `issuer_error`.
 - On success the claims are in the context (`oidc.FromContext(ctx)`), and `user_id`, `client_id` and `project_id` appear on the access log line through `mux.AuthInfo`.
 
 On a nil `*Provider`, which happens when the optional dependency is left unconfigured, `AuthFunc` admits every request. That gives you an "authentication off" mode without a separate code path.
@@ -103,6 +104,20 @@ The caller reads the error: `invalid token: no subject`. A condition holds for `
 
 `oidc.Unbound` refuses a token that is bound to a key: one with a `cnf` claim (RFC 7800), as issuers make for clients that use DPoP (RFC 9449) or mutual TLS (RFC 8705). Such a token is good only together with a proof that the caller has the key, so that nobody else can use it. `dependencies/oidc` does not check the proof, and without the condition it accepts the token from whoever holds it, like any other: what the binding was meant for is lost. Require `oidc.Unbound`, unless the service checks the proof itself or takes bound tokens as plain ones on purpose, for example while its clients move to DPoP.
 
+## When the issuer does not answer
+
+A provider keeps the keys of its issuer, so tokens whose key it knows are checked without the issuer, and go on being accepted or refused while it is away. A token with another key, as after the issuer has changed its keys, needs the issuer. When that does not answer, nobody can say whether the token is good, and the error is `oidc.ErrIssuerUnavailable`: 503, `UNAVAILABLE`. It is not `oidc.ErrInvalidToken`, because a client that hears 401 renews its token or signs its user in again, which does not help here and asks more of an issuer that is in trouble. A client that hears 503 comes again with the same token.
+
+```go
+claims, err := p.ValidateToken(ctx, token)
+switch {
+case errors.Is(err, oidc.ErrIssuerUnavailable): // 503: try again later
+case err != nil:                                // 401
+}
+```
+
+The text of the error names what was asked for and where, so give it to a log and not to the caller. `AuthFunc` and `Middleware` do that.
+
 ## When the issuer is not reachable at startup
 
 By default `Init`/`New` fetch discovery and the JWKS and fail when the issuer is down. That is the right default for a relying party, because it fails closed. Some services can't start that way, for example a service whose issuer is the service itself: its port isn't listening yet while dependencies initialize. Build those providers with `oidc.WithLazyDiscovery(ttl)`:
@@ -121,10 +136,10 @@ url := p.AuthorizationURL(oidc.AuthRequest{...})
 
 ```go
 p, err := oidc.Open(ctx, os.Getenv("AUTH_URI"))
-mux.Handle("/api/", p.Middleware(api))   // net/http; 401/403 with WWW-Authenticate and a JSON body
+mux.Handle("/api/", p.Middleware(api))   // net/http; 401/403 with WWW-Authenticate and a JSON body, 503 with the body alone
 
 claims, err := p.Authenticate(ctx, r.Header.Get("Authorization"))
-status := oidc.HTTPStatus(err)            // 200, 401, 403 or 500
+status := oidc.HTTPStatus(err)            // 200, 401, 403, 503 or 500
 ```
 
 ## Backend-for-frontend calls

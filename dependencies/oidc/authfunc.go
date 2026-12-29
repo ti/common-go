@@ -24,7 +24,9 @@ import (
 //
 //   - missing, non-Bearer or invalid token → UNAUTHENTICATED (HTTP 401);
 //   - valid token that fails an access rule → PERMISSION_DENIED (HTTP 403),
-//     with the denied user's sub added to the request log.
+//     with the denied user's sub added to the request log;
+//   - a token whose issuer does not answer → UNAVAILABLE (HTTP 503), with what
+//     went wrong in the request log as issuer_error, and not in the answer.
 //
 // Called on a nil *Provider, the function admits every request unchanged, so
 // an optional `Auth *oidc.Provider` dependency left unconfigured means
@@ -44,6 +46,10 @@ func (p *Provider) AuthFunc() func(ctx context.Context) (context.Context, error)
 			log.Inject(ctx, map[string]any{"user_id": claims.Sub})
 
 			return ctx, status.Error(codes.PermissionDenied, err.Error())
+		case errors.Is(err, ErrIssuerUnavailable):
+			log.Inject(ctx, map[string]any{"issuer_error": err.Error()})
+
+			return ctx, status.Error(codes.Unavailable, ErrIssuerUnavailable.Error())
 		case err != nil:
 			return ctx, status.Error(codes.Unauthenticated, err.Error())
 		}

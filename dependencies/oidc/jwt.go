@@ -27,8 +27,8 @@ const (
 )
 
 // Classification sentinels. Every error from [Provider.ValidateToken]
-// matches ErrInvalidToken with errors.Is while keeping its own message (the
-// messages are part of the cross-backend contract).
+// matches ErrInvalidToken or ErrIssuerUnavailable with errors.Is while keeping
+// its own message (the messages are part of the cross-backend contract).
 var (
 	// ErrMissingToken: no Authorization header (401).
 	ErrMissingToken = errors.New("missing authorization header")
@@ -36,6 +36,10 @@ var (
 	ErrNotBearer = errors.New("authorization header must use Bearer scheme")
 	// ErrInvalidToken: the JWT failed validation (401).
 	ErrInvalidToken = errors.New("invalid token")
+	// ErrIssuerUnavailable: the JWT could not be validated, because the issuer
+	// did not give its discovery document or the key that the token names (503).
+	// It says nothing about the token: the same one may be good a moment later.
+	ErrIssuerUnavailable = errors.New("the issuer of the token does not answer")
 )
 
 var (
@@ -58,6 +62,14 @@ type invalidTokenError struct{ err error }
 func (e invalidTokenError) Error() string        { return e.err.Error() }
 func (e invalidTokenError) Unwrap() error        { return e.err }
 func (e invalidTokenError) Is(target error) bool { return target == ErrInvalidToken }
+
+// issuerUnavailableError marks a failure to ask the issuer as
+// ErrIssuerUnavailable without changing its text.
+type issuerUnavailableError struct{ err error }
+
+func (e issuerUnavailableError) Error() string        { return e.err.Error() }
+func (e issuerUnavailableError) Unwrap() error        { return e.err }
+func (e issuerUnavailableError) Is(target error) bool { return target == ErrIssuerUnavailable }
 
 // StringSlice decodes a JSON array of strings or one space/comma-separated
 // string ("admin users") — issuers emit list claims both ways.
@@ -170,14 +182,19 @@ func (c *Claims) Lookup[T any](path string) (T, bool) { //nolint:ireturn // T is
 // ValidateToken checks a compact RS256 JWT — signature against the JWKS,
 // header markers, issuer, aud = client id (or one of Config.Audiences),
 // exp / nbf / iat, and the conditions of [Provider.Require] — and returns its
-// claims. Errors match [ErrInvalidToken].
+// claims. Errors match [ErrInvalidToken], or [ErrIssuerUnavailable] when the
+// issuer had to be asked for its keys and did not answer.
 func (p *Provider) ValidateToken(ctx context.Context, token string) (*Claims, error) {
 	claims, err := p.validate(ctx, token)
-	if err != nil {
+
+	switch {
+	case err == nil:
+		return claims, nil
+	case errors.Is(err, ErrIssuerUnavailable):
+		return nil, err
+	default:
 		return nil, invalidTokenError{err}
 	}
-
-	return claims, nil
 }
 
 // Authorize applies the URI's claim access rules to validated claims.
@@ -190,9 +207,9 @@ func (p *Provider) Authorize(claims *Claims) error {
 // Authenticate is the whole check for one request: it takes the
 // Authorization header value, validates the Bearer token and applies the
 // access rules. Errors match ErrMissingToken, ErrNotBearer, ErrInvalidToken
-// (all 401) or ErrAccessDenied (403); see [HTTPStatus]. With
-// ErrAccessDenied the (valid) claims are returned too, so the caller can log
-// who was denied.
+// (all 401), ErrAccessDenied (403) or ErrIssuerUnavailable (503); see
+// [HTTPStatus]. With ErrAccessDenied the (valid) claims are returned too, so
+// the caller can log who was denied.
 func (p *Provider) Authenticate(ctx context.Context, authorization string) (*Claims, error) {
 	token, err := BearerToken(authorization)
 	if err != nil {
@@ -222,12 +239,9 @@ func BearerToken(authorization string) (string, error) {
 	return strings.TrimSpace(token), nil
 }
 
+// validate looks at the form of the token first: for what is no JWT nobody is
+// asked anything.
 func (p *Provider) validate(ctx context.Context, token string) (*Claims, error) {
-	discovery, err := p.Discover(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	parts := strings.SplitN(token, ".", jwtParts)
 	if len(parts) != jwtParts {
 		return nil, errInvalidJWTFormat
@@ -236,6 +250,11 @@ func (p *Provider) validate(ctx context.Context, token string) (*Claims, error) 
 	header, err := parseHeader(parts[0])
 	if err != nil {
 		return nil, err
+	}
+
+	discovery, err := p.Discover(ctx)
+	if err != nil {
+		return nil, issuerUnavailableError{err}
 	}
 
 	key, err := p.lookupKey(ctx, header.Kid)
