@@ -163,6 +163,8 @@ func leaveOut(opts *options.IndexOptionsBuilder, keys bson.D) {
 // with MongoDB refuse the index instead, each with a code of its own; so when a
 // server refuses, the collection is created and the indexes are tried again.
 func createIndexes(ctx context.Context, collection *mongo.Collection, models []mongo.IndexModel) error {
+	ctx, cancel := context.WithTimeout(ctx, buildTimeout)
+	defer cancel()
 	_, err := collection.Indexes().CreateMany(ctx, models)
 	if _, refused := errors.AsType[mongo.ServerError](err); !refused || mongo.IsDuplicateKeyError(err) {
 		return err
@@ -187,6 +189,8 @@ func (m *Mongo) HealthCheck(ctx context.Context) error {
 	if m.Client == nil {
 		return errors.New("mongo client is not connected")
 	}
+	ctx, cancel := m.limit(ctx)
+	defer cancel()
 	return m.Ping(ctx, readpref.Primary())
 }
 

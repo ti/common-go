@@ -18,7 +18,9 @@ func (m *Mongo) InsertNew(ctx context.Context, table string, keys []string, doc 
 	if err != nil {
 		return false, err
 	}
-	return m.insertUnlessThere(m.sessionContext(ctx), table, filter, rest)
+	ctx, cancel := m.call(ctx)
+	defer cancel()
+	return m.insertUnlessThere(ctx, table, filter, rest)
 }
 
 // Upsert implements database.Upserter. MongoDB has no statement that either inserts
@@ -37,7 +39,8 @@ func (m *Mongo) Upsert(ctx context.Context, table string, keys []string, doc any
 	if err != nil {
 		return err
 	}
-	ctx = m.sessionContext(ctx)
+	ctx, cancel := m.call(ctx)
+	defer cancel()
 	for range 10 {
 		ret, err := m.updateOne(ctx, table, filter, u)
 		if err != nil {

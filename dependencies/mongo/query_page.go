@@ -22,11 +22,13 @@ func PageQuery[T any](ctx context.Context, s *Mongo, table string,
 	in *database.PageQueryRequest,
 ) (out *database.PageQueryResponse[T], err error) {
 	ctx = s.sessionContext(ctx)
+	asking, cancel := s.limit(ctx)
+	defer cancel()
 	out = &database.PageQueryResponse[T]{}
 	col := s.Collection(table)
 	var limit int64
 	var filter bson.D
-	out.Total, limit, filter, err = parseQuery(ctx, col, s.project, in.Filters, int64(in.Limit), in.NoCount)
+	out.Total, limit, filter, err = parseQuery(asking, col, s.project, in.Filters, int64(in.Limit), in.NoCount)
 	if err != nil {
 		return nil, err
 	}
@@ -70,16 +72,16 @@ func PageQuery[T any](ctx context.Context, s *Mongo, table string,
 		})
 	}
 	if distinct != "" {
-		return parseDistinct[T](ctx, col, distinct, filter)
+		return parseDistinct[T](asking, col, distinct, filter)
 	}
 	if limit > 0 {
 		opts.SetLimit(limit)
 	}
-	cur, errFind := col.Find(ctx, filter, opts)
+	cur, errFind := col.Find(asking, filter, opts)
 	if errFind != nil {
 		return nil, convertToStatusError(table, errFind)
 	}
-	if err = parseData(ctx, out, cur); err != nil {
+	if err = parseData(ctx, s, out, cur); err != nil {
 		return nil, err
 	}
 	if out.Total == 0 {
@@ -88,12 +90,12 @@ func PageQuery[T any](ctx context.Context, s *Mongo, table string,
 	return
 }
 
-func parseData[T any](ctx context.Context, out *database.PageQueryResponse[T], cur *mongo.Cursor,
+func parseData[T any](ctx context.Context, s *Mongo, out *database.PageQueryResponse[T], cur *mongo.Cursor,
 ) error {
 	defer func() {
-		_ = cur.Close(ctx)
+		_ = s.closeCursor(ctx, cur)
 	}()
-	for cur.Next(ctx) {
+	for s.next(ctx, cur) {
 		result := new(T)
 		err := decodeRecord(cur.Decode, result)
 		if err != nil {

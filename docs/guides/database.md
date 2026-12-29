@@ -33,6 +33,7 @@ dependencies:
   db: mongodb://localhost:27017/app
   db: mongodb://user:pass@localhost:27017/app?authSource=admin
   db: mongodb://m1:27017,m2:27017,m3:27017/app?replicaSet=rs0&authSource=admin&tls=true&maxPoolSize=100
+  db: mongodb://localhost:27017/app?timeoutMS=10000 # a call may take 10 s; without it 30 s
 
   # MySQL: write host:port; the adapter turns it into the driver's tcp(host:port) form.
   # (The driver-style "user:pass@tcp(host:3306)" does not parse as a URL.)
@@ -52,6 +53,17 @@ dependencies:
 Driver options are passed through to the driver (see their documentation). Options read by the SQL adapter itself: `loc` (time zone for time values, default local), `compact` (MariaDB-compatible queries), `bustedIndex` (no JSON indexes, MySQL 5.7 and older), `updateTime` (names a field that each of your writes changes, so that an update which changes nothing is `NotFound`; the adapter does not write it).
 
 SQLite is one writer at a time on one host. The adapter opens it in WAL mode with a 5 s busy timeout, foreign keys on and immediate transactions; every default can be overridden in the URI (`?_pragma=busy_timeout(10000)`). Details: [dependencies/sql](../../dependencies/sql/README.md#sqlite).
+
+### How long a call to MongoDB may take
+
+A call ends after 30 s, or with its context when that is earlier, and is `DeadlineExceeded` then. Without a limit of its own a call to a server that stands still, or whose machine is gone, waits for as long as its context lets it: in a job that may take an hour, for that hour. `timeoutMS` in the URI sets another number for every call, `0` is no limit.
+
+- **Reading is not cut off.** Records come in parts, and each part is a call of its own: `FindRows` may go through millions of them.
+- **`Insert`, `Delete` and `Count` are one call each**, however many records they touch, and so is `Update` where it can change them all at once. If one takes longer than the limit, do it in smaller steps, or open a second database with a `timeoutMS` of its own. What a `Delete` had deleted before it was cut off stays deleted, unless it was in a transaction.
+- An index has an hour, because building it takes as long as there are records. A commit, an abort and closing a cursor have 10 s at most.
+- **While a server is replaced, a call is tried again until its time is over.** The driver does so for every call that has an end; one without it was tried once more. It also tells the server how long the call may take, except where many records are read, so a slow one does not go on there after it was cut off here.
+- **A lease needs a shorter limit.** A call that may take 30 s cannot renew a lease of 30 s in time: give it a context that ends well before the lease does.
+- What you ask of the driver itself (`(*mongo.Mongo).Collection`) has its rules: no limit without `timeoutMS`, and with it none in a context that has a deadline, however far away. A change stream in which nothing happens for that long ends with an error.
 
 ## Interface
 
@@ -232,7 +244,7 @@ Every backend reports failures as gRPC status errors with the same codes, so a h
 | `AlreadyExists` | a unique key is taken (needs the unique index) | `database.IsAlreadyExists` |
 | `Aborted` | the write lost a race: version mismatch, serialization failure, deadlock, a lock that did not come. Read again and retry. ([AIP-154](https://google.aip.dev/154) prescribes `ABORTED` for an etag mismatch.) | `database.IsConflict` |
 | `InvalidArgument` | bad page token, negative page size, empty scope, a value that a field cannot have | `database.IsInvalidPageToken` |
-| `Canceled`, `DeadlineExceeded` | the context ended; `DeadlineExceeded` also when the server gives up a statement (`statement_timeout`, `max_execution_time`) | |
+| `Canceled`, `DeadlineExceeded` | the context ended; `DeadlineExceeded` also when the server gives up a statement (`statement_timeout`, `max_execution_time`), and when a call to MongoDB takes longer than [it may](#how-long-a-call-to-mongodb-may-take) | |
 | `Unavailable` | the server is not there, shuts down, or takes no more connections | |
 | `Unimplemented` | the backend lacks an optional capability, or has no such condition | |
 

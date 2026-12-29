@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -26,6 +25,7 @@ func (m *Mongo) GetDatabase(_ context.Context, project string) (database.Databas
 		defaultDatabase: m.defaultDatabase,
 		project:         project,
 		session:         m.session,
+		timeout:         m.timeout,
 	}, nil
 }
 
@@ -49,14 +49,14 @@ func (m *Mongo) Insert(ctx context.Context, table string, docs any) (count int, 
 			return 0, err
 		}
 	}
-	ctx, col := m.sessionContext(ctx), m.Collection(table)
+	ctx, cancel := m.call(ctx)
+	defer cancel()
+	col := m.Collection(table)
 	if len(records) == 1 || m.session != nil {
 		_, err = col.InsertMany(ctx, records)
 	} else {
-		err = m.UseSession(ctx, func(ctx context.Context) error {
-			_, err := mongo.SessionFromContext(ctx).WithTransaction(ctx, func(ctx context.Context) (any, error) {
-				return col.InsertMany(ctx, records)
-			})
+		err = m.inTransaction(ctx, func(ctx context.Context) error {
+			_, err := col.InsertMany(ctx, records)
 			return err
 		})
 		if hasNoTransactions(err) {
@@ -109,7 +109,8 @@ func convertToStatusError(table string, err error) error {
 
 // InsertOne insert one data
 func (m *Mongo) InsertOne(ctx context.Context, table string, data any) error {
-	ctx = m.sessionContext(ctx)
+	ctx, cancel := m.call(ctx)
+	defer cancel()
 	col := m.Collection(table)
 	doc, err := m.transformData(data, false)
 	if err != nil {
@@ -129,7 +130,7 @@ func (m *Mongo) Update(ctx context.Context, table string, conds database.C, data
 	if err != nil {
 		return 0, err
 	}
-	modified, err := m.updateMany(m.sessionContext(ctx), table, filter, u)
+	modified, err := m.updateMany(m.sessionContext(ctx), table, filter, u) // each of its calls has a limit
 	if err != nil {
 		return 0, convertToStatusError(table, err)
 	}
@@ -146,7 +147,9 @@ func (m *Mongo) UpdateOne(ctx context.Context, table string, conds database.C, d
 	if err != nil {
 		return 0, err
 	}
-	ret, err := m.updateOne(m.sessionContext(ctx), table, filter, u)
+	ctx, cancel := m.call(ctx)
+	defer cancel()
+	ret, err := m.updateOne(ctx, table, filter, u)
 	if err != nil {
 		return 0, convertToStatusError(table, err)
 	}
@@ -158,7 +161,8 @@ func (m *Mongo) UpdateOne(ctx context.Context, table string, conds database.C, d
 
 // ReplaceOne replace one data
 func (m *Mongo) ReplaceOne(ctx context.Context, table string, conds database.C, data any) (count int, err error) {
-	ctx = m.sessionContext(ctx)
+	ctx, cancel := m.call(ctx)
+	defer cancel()
 	col := m.Collection(table)
 	doc, err := m.transformData(data, false)
 	if err != nil {
@@ -177,7 +181,8 @@ func (m *Mongo) ReplaceOne(ctx context.Context, table string, conds database.C, 
 
 // Replace update data in bulk
 func (m *Mongo) Replace(ctx context.Context, table string, indexKeys []string, docs any) (count int, err error) {
-	ctx = m.sessionContext(ctx)
+	ctx, cancel := m.call(ctx)
+	defer cancel()
 	col := m.Collection(table)
 	if len(indexKeys) == 0 {
 		indexKeys = []string{"_id"}
@@ -257,7 +262,8 @@ func getBulkError(err error) (ok bool, errorBulk *database.BulkError) {
 
 // Delete delete data
 func (m *Mongo) Delete(ctx context.Context, table string, conds database.C) (int, error) {
-	ctx = m.sessionContext(ctx)
+	ctx, cancel := m.call(ctx)
+	defer cancel()
 	col := m.Collection(table)
 	filter, err := getCondition(m.project, conds)
 	if err != nil {
@@ -272,7 +278,8 @@ func (m *Mongo) Delete(ctx context.Context, table string, conds database.C) (int
 
 // DeleteOne delete one
 func (m *Mongo) DeleteOne(ctx context.Context, table string, conds database.C) (int, error) {
-	ctx = m.sessionContext(ctx)
+	ctx, cancel := m.call(ctx)
+	defer cancel()
 	col := m.Collection(table)
 	filter, err := getCondition(m.project, conds)
 	if err != nil {
@@ -349,7 +356,8 @@ func collectRows(table string, rows database.Row, arrayPtr any) error {
 
 // FindOne find one
 func (m *Mongo) FindOne(ctx context.Context, table string, conds database.C, data any) error {
-	ctx = m.sessionContext(ctx)
+	ctx, cancel := m.call(ctx)
+	defer cancel()
 	col := m.Collection(table)
 	filter, err := getCondition(m.project, conds)
 	if err != nil {
@@ -420,16 +428,19 @@ func (m *Mongo) findRows(ctx context.Context, table string, filter bson.D, sortB
 	if part := partOf(elemType); part != nil {
 		opts.SetProjection(part)
 	}
-	cur, err := col.Find(ctx, filter, opts)
+	asking, cancel := m.limit(ctx)
+	defer cancel()
+	cur, err := col.Find(asking, filter, opts)
 	if err != nil {
 		return nil, convertToStatusError(table, err)
 	}
-	return &monogRow{cur: cur, ctx: ctx, table: table, dataType: elemType}, nil
+	return &monogRow{m: m, cur: cur, ctx: ctx, table: table, dataType: elemType}, nil
 }
 
 // Exist check if cond exist
 func (m *Mongo) Exist(ctx context.Context, table string, conds database.C) (bool, error) {
-	ctx = m.sessionContext(ctx)
+	ctx, cancel := m.call(ctx)
+	defer cancel()
 	col := m.Collection(table)
 	filter, err := getCondition(m.project, conds)
 	if err != nil {
@@ -444,7 +455,8 @@ func (m *Mongo) Exist(ctx context.Context, table string, conds database.C) (bool
 
 // Count data.
 func (m *Mongo) Count(ctx context.Context, table string, conds database.C) (int64, error) {
-	ctx = m.sessionContext(ctx)
+	ctx, cancel := m.call(ctx)
+	defer cancel()
 	col := m.Collection(table)
 	filter, err := getCondition(m.project, conds)
 	if err != nil {
@@ -458,7 +470,8 @@ func (m *Mongo) Count(ctx context.Context, table string, conds database.C) (int6
 // becomes start+count-1: start is the value the first increment of 1 yields.
 // Callers racing to create a counter need a unique index on (project, key).
 func (m *Mongo) IncrCounter(ctx context.Context, counterTable, key string, start, count int64) error {
-	ctx = m.sessionContext(ctx)
+	ctx, cancel := m.call(ctx)
+	defer cancel()
 	col := m.Collection(counterTable)
 	filter := m.counter(key)
 	var docsNew counter
@@ -506,7 +519,8 @@ type counter struct {
 // DecrCounter subtracts count from a counter; see database/dbtest for the
 // contract shared by the backends.
 func (m *Mongo) DecrCounter(ctx context.Context, counterTable, key string, count int64) error {
-	ctx = m.sessionContext(ctx)
+	ctx, cancel := m.call(ctx)
+	defer cancel()
 	col := m.Collection(counterTable)
 	filter := m.counter(key)
 	// A counter that does not exist matches nothing and stays absent. One
@@ -522,7 +536,8 @@ func (m *Mongo) DecrCounter(ctx context.Context, counterTable, key string, count
 // GetCounter returns the value of a counter; a counter that does not exist
 // reads 0.
 func (m *Mongo) GetCounter(ctx context.Context, counterTable, key string) (int64, error) {
-	ctx = m.sessionContext(ctx)
+	ctx, cancel := m.call(ctx)
+	defer cancel()
 	col := m.Collection(counterTable)
 	doc := counter{}
 	filter := m.counter(key)
@@ -535,29 +550,33 @@ func (m *Mongo) GetCounter(ctx context.Context, counterTable, key string) (int64
 
 // StartTransaction start transaction
 func (m *Mongo) StartTransaction(ctx context.Context) (database.Transaction, error) {
-	session, err := m.StartSession()
+	tx, err := m.begin(ctx)
 	if err != nil {
 		return nil, convertToStatusError("transaction", err)
+	}
+	return tx, nil
+}
+
+// begin opens a transaction. The server hears of it with the first call in it.
+func (m *Mongo) begin(ctx context.Context) (*sessionTransaction, error) {
+	session, err := m.StartSession()
+	if err != nil {
+		return nil, err
 	}
 	// Without this the session exists but no transaction is open: writes
 	// were applied immediately and Commit/Rollback failed.
 	if err = session.StartTransaction(); err != nil {
 		session.EndSession(ctx)
-		return nil, convertToStatusError("transaction", err)
+		return nil, err
 	}
-	return &sessionTransaction{
-		session: session,
-		ctx:     ctx,
-	}, nil
+	return &sessionTransaction{m: m, session: session, ctx: ctx}, nil
 }
 
 type sessionTransaction struct {
+	m       *Mongo
 	session *mongo.Session
 	ctx     context.Context
 }
-
-// endTimeout bounds the commit or abort of a transaction.
-const endTimeout = 10 * time.Second
 
 // endContext is the context for ending the transaction. It is detached from
 // the request: a transaction is usually rolled back because the request was
@@ -565,15 +584,19 @@ const endTimeout = 10 * time.Second
 // never reach the server, which would keep the transaction (and its locks)
 // until the server-side timeout.
 func (s *sessionTransaction) endContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(s.ctx), endTimeout)
+	return s.m.end(context.WithoutCancel(s.ctx))
 }
 
 // Commit implements database.Transaction
 func (s *sessionTransaction) Commit() error {
+	return convertToStatusError("transaction", s.commit())
+}
+
+func (s *sessionTransaction) commit() error {
 	ctx, cancel := s.endContext()
 	defer cancel()
 	defer s.session.EndSession(ctx)
-	return convertToStatusError("transaction", s.session.CommitTransaction(ctx))
+	return s.session.CommitTransaction(ctx)
 }
 
 // Rollback implements database.Transaction
@@ -595,6 +618,7 @@ func (m *Mongo) WithTransaction(_ context.Context, tx database.Transaction) data
 		defaultDatabase: m.defaultDatabase,
 		project:         m.project,
 		session:         sessionTx,
+		timeout:         m.timeout,
 	}
 }
 
@@ -703,6 +727,7 @@ func convertDocs(src database.D) bson.D {
 }
 
 type monogRow struct {
+	m        *Mongo
 	cur      *mongo.Cursor
 	ctx      context.Context
 	table    string
@@ -711,7 +736,7 @@ type monogRow struct {
 
 // Close implements database.Row
 func (m *monogRow) Close() error {
-	return convertToStatusError(m.table, cmp.Or(m.cur.Err(), m.cur.Close(m.ctx)))
+	return convertToStatusError(m.table, cmp.Or(m.cur.Err(), m.m.closeCursor(m.ctx, m.cur)))
 }
 
 // Decode implements database.Row
@@ -723,7 +748,7 @@ func (m *monogRow) Decode() (any, error) {
 
 // Next implements database.Row
 func (m *monogRow) Next() bool {
-	return m.cur.Next(m.ctx)
+	return m.m.next(m.ctx, m.cur)
 }
 
 //	 mongodb query array

@@ -27,6 +27,7 @@ type Mongo struct {
 	defaultDatabase string
 	project         string
 	session         *sessionTransaction
+	timeout         time.Duration // how long a call may take, 0: that has no limit
 }
 
 func init() {
@@ -47,7 +48,7 @@ func New(ctx context.Context, uri string) (*Mongo, error) {
 }
 
 // Init the mongo client
-func (m *Mongo) Init(ctx context.Context, u *url.URL) error {
+func (m *Mongo) Init(ctx context.Context, u *url.URL) (err error) {
 	uri := u.String()
 	opts := options.Client().
 		ApplyURI(uri).
@@ -62,17 +63,27 @@ func (m *Mongo) Init(ctx context.Context, u *url.URL) error {
 			OmitZeroStruct:          false,
 			StringifyMapKeysWithFmt: false,
 		})
+	m.timeout = timeoutOf(opts)
 	mongoClient, err := mongo.Connect(opts)
 	if err != nil {
 		return errors.New("can not dial mongo " + depuri.Redact(uri) + " - " + err.Error())
 	}
+	defer func() {
+		if err != nil { // nobody has this client, and it would go on asking the server
+			ctx, cancel := m.end(context.WithoutCancel(ctx))
+			defer cancel()
+			_ = mongoClient.Disconnect(ctx)
+		}
+	}()
 	if u.Path == "" {
 		err = errors.New("default database not set in mongo uri")
 		return err
 	}
 	if len(u.Path) > 1 {
 		defaultDatabase := u.Path[1:]
-		err = mongoClient.Database(defaultDatabase).RunCommand(ctx, bson.M{"ping": 1}).Err()
+		pinging, cancel := m.limit(ctx)
+		defer cancel()
+		err = mongoClient.Database(defaultDatabase).RunCommand(pinging, bson.M{"ping": 1}).Err()
 		if err != nil {
 			return errors.New("can not ping mongo " + depuri.Redact(uri) + " - " + err.Error())
 		}

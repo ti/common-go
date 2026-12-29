@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [MongoDB: no call waits for good](#mongodb-no-call-waits-for-good-unreleased) | unreleased | 2026-12-29 |
 | [A unique value that not every record has](#a-unique-value-that-not-every-record-has-unreleased) | unreleased | 2026-12-28 |
 | [Kafka: a new topic can be used at once](#kafka-a-new-topic-can-be-used-at-once-unreleased) | unreleased | 2026-12-28 |
 | [Kafka: another chance for what was given up](#kafka-another-chance-for-what-was-given-up-unreleased) | unreleased | 2026-12-28 |
@@ -60,6 +61,19 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## MongoDB: no call waits for good (unreleased)
+
+Rows U31 to U34 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#44-mongodb-no-call-waits-for-good).
+
+### Changed
+
+- **Every call to MongoDB ends after 30 seconds**, or with its context when that is earlier, and is `DeadlineExceeded` then. A call to a server that stood still, or whose machine was gone, waited for as long as its context let it, and in one without an end for good. `timeoutMS` in the URI did not help everywhere: the driver leaves it out where the context has a deadline, however far away. Now it is the limit of every call, and `0` is none. Reading many records is not cut off, and building an index may take an hour ([guide](docs/guides/database.md#how-long-a-call-to-mongodb-may-take)). **What to do:** look for an `Insert`, `Update`, `Delete` or `Count` that takes longer than 30 seconds in one call. It needs smaller steps, or `timeoutMS`.
+
+### Fixed
+
+- **MongoDB: an `Insert` of several records could wait for good for its commit or its abort**, in any context, because the driver does both in one that never ends. They have 10 seconds, as `Commit` and `Rollback` of a transaction have. The whole `Insert` has the time of one call, and two minutes at most; it was tried again for two minutes when another transaction was in its way.
+- **MongoDB: an `Init` that failed left its client behind**, which went on asking the server for good. A service that tried again had one more each time. It is closed now.
 
 ## A unique value that not every record has (unreleased)
 
