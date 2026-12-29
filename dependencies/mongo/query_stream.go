@@ -21,11 +21,13 @@ func StreamQuery[T any](ctx context.Context, mgo *Mongo, table string,
 	in *database.StreamQueryRequest,
 ) (out *database.StreamResponse[T], err error) {
 	ctx = mgo.sessionContext(ctx)
+	asking, cancel := mgo.limit(ctx)
+	defer cancel()
 	col := mgo.Collection(table)
 	out = &database.StreamResponse[T]{}
 	var limit int64
 	var filter bson.D
-	out.Total, limit, filter, err = parseQuery(ctx, col, mgo.project, in.Filters, int64(in.Limit), in.NoCount)
+	out.Total, limit, filter, err = parseQuery(asking, col, mgo.project, in.Filters, int64(in.Limit), in.NoCount)
 	if err != nil {
 		return nil, err
 	}
@@ -68,11 +70,11 @@ func StreamQuery[T any](ctx context.Context, mgo *Mongo, table string,
 			return nil, err
 		}
 	}
-	cur, errFind := col.Find(ctx, filter, opts)
+	cur, errFind := col.Find(asking, filter, opts)
 	if errFind != nil {
 		return nil, convertToStatusError(table, errFind)
 	}
-	if err = decodeData(ctx, in, out, cur); err != nil {
+	if err = decodeData(ctx, mgo, in, out, cur); err != nil {
 		return nil, err
 	}
 	if out.Total == 0 {
@@ -134,7 +136,7 @@ func parseSelect(opts *options.FindOptionsBuilder, selectData []string) {
 	}
 }
 
-func decodeData[T any](ctx context.Context, in *database.StreamQueryRequest,
+func decodeData[T any](ctx context.Context, mgo *Mongo, in *database.StreamQueryRequest,
 	out *database.StreamResponse[T], cur *mongo.Cursor,
 ) error {
 	if in.PageField == "" {
@@ -144,11 +146,11 @@ func decodeData[T any](ctx context.Context, in *database.StreamQueryRequest,
 	var last *mongo.Cursor
 	var lastResult any
 	defer func() {
-		_ = cur.Close(ctx)
+		_ = mgo.closeCursor(ctx, cur)
 	}()
 	var pageToken PageToken
 	for {
-		hasNext := cur.Next(ctx)
+		hasNext := mgo.next(ctx, cur)
 		if !hasNext {
 			if last != nil && len(out.Data) == in.Limit {
 				if in.PageField == docID {

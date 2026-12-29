@@ -173,36 +173,50 @@ func (m *Mongo) primary(table string) *mongo.Collection {
 // stays the same: in the order of a field that changes one could come twice.
 func (m *Mongo) updateMany(ctx context.Context, table string, filter bson.D, u *update) (modified int64, err error) {
 	col, id := m.Collection(table), bson.D{{Key: "_id", Value: 1}}
+	asking, cancel := m.limit(ctx)
+	defer cancel()
 	if len(u.changes) > 0 {
 		null := make(bson.A, len(u.changes))
 		for i, e := range u.changes {
 			null[i] = isNull(e.Key)
 		}
 		some := and(filter, bson.D{{Key: "$or", Value: null}})
-		err = col.FindOne(ctx, some, options.FindOne().SetProjection(id)).Err()
+		err = col.FindOne(asking, some, options.FindOne().SetProjection(id)).Err()
 		if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
 			return 0, err
 		}
 	}
 	if len(u.changes) == 0 || err != nil {
-		ret, err := col.UpdateMany(ctx, filter, u.document(nil))
+		ret, err := col.UpdateMany(asking, filter, u.document(nil))
 		if err != nil {
 			return 0, err
 		}
 		return ret.ModifiedCount, nil
 	}
-	records, err := col.Find(ctx, and(filter), options.Find().SetProjection(id).SetSort(id))
+	records, err := col.Find(asking, and(filter), options.Find().SetProjection(id).SetSort(id))
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = records.Close(ctx) }()
-	for records.Next(ctx) {
+	defer func() { _ = m.closeCursor(ctx, records) }()
+	for m.next(ctx, records) {
 		this := bson.D{{Key: "_id", Value: records.Current.Lookup("_id")}}
-		ret, err := m.updateOne(ctx, table, and(filter, this), u)
+		changed, err := m.updateThis(ctx, table, and(filter, this), u)
 		if err != nil {
 			return 0, err
 		}
-		modified += ret.ModifiedCount
+		modified += changed
 	}
 	return modified, records.Err()
+}
+
+// updateThis changes one of many records. There can be any number of them, so each
+// has the time that a call may take.
+func (m *Mongo) updateThis(ctx context.Context, table string, filter bson.D, u *update) (changed int64, err error) {
+	ctx, cancel := m.limit(ctx)
+	defer cancel()
+	ret, err := m.updateOne(ctx, table, filter, u)
+	if err != nil {
+		return 0, err
+	}
+	return ret.ModifiedCount, nil
 }
