@@ -9,7 +9,7 @@
 | Field | Meaning |
 |---|---|
 | `time`, `level`, `msg` | Standard slog fields (`DEBUG`, `INFO`, `WARN`, `ERROR`) |
-| `action` | What happened: for requests the RPC `/pkg.Service/Method` (HTTP paths are cut to their first two segments to keep cardinality low); for your own logs, the name you pass to `Action` |
+| `action` | What happened: for requests the RPC `/pkg.Service/Method` (HTTP paths are cut to their first two segments to keep cardinality low); for your own logs, inside a request too, the name you pass to `Action` |
 | `request_id` | `x-request-id` from the request, or generated; propagated as gRPC metadata |
 | `ip`, `peer`, `protocol`, `status`, `method` | Added to access logs. `peer` is the connection's remote address; `ip` is the client address: the peer, or what a peer listed in `rateLimit.trustedProxies` says in `X-Forwarded-For` ([rate-limiting.md](rate-limiting.md#client-ip)). A caller cannot set either with a header. `status` is the HTTP status the client received (an auth rejection logs `401` or `403`); it is `499`, at INFO, when the client had gone before it was answered ([server.md](server.md#a-caller-that-has-gone)) |
 | `duration` | How long the call took, in milliseconds, on both ports. Authentication is in it; of a stream it is the time that it lived |
@@ -54,7 +54,7 @@ grpcmux.WithLoggingOptions(
 
 `logging` is `github.com/ti/common-go/grpcmux/logging` here, and `interceptors` is `github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors`.
 
-**The HTTP port masks nothing.** With `logBody` its line has the body of a request as it came. Leave `logBody` off where passwords or tokens come in over HTTP.
+**The HTTP port masks nothing.** With `logBody` its line has the body of a request as it came, as far as the handler has read it, at most 1,024,000 bytes. Leave `logBody` off where passwords or tokens come in over HTTP.
 
 ## API
 
@@ -70,6 +70,8 @@ log.Inject(ctx, map[string]any{"user_id": id}) // add fields to the request's ac
 ctx = log.NewContext(ctx, map[string]any{"job": "nightly"}) // for work outside requests
 log.SetLevel("info") // debug (default), info, warn, error; set from config Log.Level
 ```
+
+A field is on a line once. Where a request has it and the line names it again, with `Action` or `With`, the line has its own value, so all lines of a request are found by `request_id`.
 
 The message argument is a format string only when extra arguments are passed; key/value pairs are not supported, use `With` for fields. `Fatal` writes the line at error level with the logger's fields and `"fatal":true`, then exits with status 1.
 

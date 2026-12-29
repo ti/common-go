@@ -1,6 +1,7 @@
 package grpcmux
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
@@ -17,6 +18,7 @@ import (
 
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
 	"google.golang.org/grpc"
 	pbhealth "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -296,5 +298,63 @@ func TestLoggedBodiesOfARESTStream(t *testing.T) {
 				t.Errorf("the log has the response %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// Whoever sends a stream may wait for an answer before it goes on. The code of
+// protoc-gen-grpc-gateway has each message when it arrives, with logBody too, and
+// the line has what it has read.
+func TestLoggedBodyIsReadAsItArrives(t *testing.T) {
+	const path = "/generated/talk"
+	s := newTestServer(t, WithConfig(&Config{LogBody: true}))
+	gw := s.ServeMux()
+	if err := gw.HandlePath(http.MethodPost, path, func(w http.ResponseWriter, r *http.Request, _ map[string]string) {
+		if _, err := runtime.AnnotateIncomingContext(r.Context(), gw, r, "/talk.v1.Talk/Talk"); err != nil {
+			t.Error(err)
+		}
+		inbound, _ := runtime.MarshalerForRequest(gw, r)
+		for dec := inbound.NewDecoder(r.Body); ; {
+			var in pbhealth.HealthCheckRequest
+			if err := dec.Decode(&in); err != nil {
+				return
+			}
+			_, _ = fmt.Fprintln(w, in.GetService())
+			_ = http.NewResponseController(w).Flush()
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runTestServer(t, s)
+	lines := captureLogs(t)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	body, says := io.Pipe()
+	context.AfterFunc(ctx, func() { _ = says.CloseWithError(ctx.Err()) })
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+s.opts.httpAddr+path, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.WriteString(says, `{"service":"one"}`) }()
+	resp, err := h2cClient.Do(req)
+	if err != nil {
+		t.Fatalf("the first message has no answer: %v", err)
+	}
+	defer resp.Body.Close()
+	answers := bufio.NewReader(resp.Body)
+	for _, next := range []string{"one", "two", "three"} {
+		if next != "one" {
+			_, _ = io.WriteString(says, `{"service":"`+next+`"}`)
+		}
+		if got, err := answers.ReadString('\n'); got != next+"\n" {
+			t.Fatalf("the answer to %s is %q, %v", next, got, err)
+		}
+	}
+	_ = says.Close()
+	if _, err := io.ReadAll(answers); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := findLog(t, lines, path)["request"], `{"service":"one"}{"service":"two"}{"service":"three"}`; got != want {
+		t.Errorf("the log has the request %q, want %q", got, want)
 	}
 }
