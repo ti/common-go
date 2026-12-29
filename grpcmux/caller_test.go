@@ -206,6 +206,24 @@ func isRunning(t *testing.T, o *outlasted) {
 	}
 }
 
+// inTime makes a call with a deadline that is soon over, until one gets to its
+// handler in time, and returns the log of that one. When the machine stands
+// still for a moment, the time of a call is over before its handler begins.
+func inTime(t *testing.T, o *outlasted, call func()) (lines func() []map[string]any) {
+	t.Helper()
+	for range 10 {
+		lines = captureLogs(t)
+		call()
+		select {
+		case <-o.running:
+			return lines
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	t.Fatal("no call reached its handler in time")
+	return nil
+}
+
 // logged says what a log line says of the end of a call; -1 is a field that is
 // not there.
 func logged(l map[string]any) string {
@@ -418,14 +436,15 @@ func TestCallersDeadline(t *testing.T) {
 		for name, end := range failures {
 			t.Run(tt.name+", "+name, func(t *testing.T) {
 				o.end = end
-				lines := captureLogs(t)
 				body := "{}"
 				if tt.method == http.MethodGet {
 					body = ""
 				}
-				// The client has no deadline of its own: it reads the answer.
-				answer, _ := do(t, tt.method, "http://"+s.opts.httpAddr+tt.path, tt.header, body)
-				<-o.running
+				var answer httpResult
+				lines := inTime(t, o, func() {
+					// The client has no deadline of its own: it reads the answer.
+					answer, _ = do(t, tt.method, "http://"+s.opts.httpAddr+tt.path, tt.header, body)
+				})
 				if got := logged(findLog(t, lines, tt.action)); got != tt.want || answer.StatusCode != http.StatusGatewayTimeout {
 					t.Errorf("logged as %s and answered with %d, want %s", got, answer.StatusCode, tt.want)
 				}
@@ -439,16 +458,16 @@ func TestCallersDeadline(t *testing.T) {
 		for name, end := range failures {
 			t.Run("gRPC "+path+", "+name, func(t *testing.T) {
 				o.end = end
-				lines := captureLogs(t)
-				emptyMessage := make([]byte, 5)
-				req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+s.opts.grpcAddr+path, bytes.NewReader(emptyMessage))
-				req.Header.Set("Content-Type", "application/grpc")
-				req.Header.Set("Te", "trailers")
-				req.Header.Set(grpcTimeout, "20m")
-				if resp, err := h2cClient.Do(req); err == nil {
-					_ = resp.Body.Close()
-				}
-				<-o.running
+				lines := inTime(t, o, func() {
+					emptyMessage := make([]byte, 5)
+					req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+s.opts.grpcAddr+path, bytes.NewReader(emptyMessage))
+					req.Header.Set("Content-Type", "application/grpc")
+					req.Header.Set("Te", "trailers")
+					req.Header.Set(grpcTimeout, "20m")
+					if resp, err := h2cClient.Do(req); err == nil {
+						_ = resp.Body.Close()
+					}
+				})
 				if got, want := logged(findLog(t, lines, path)), "WARN status=-1 code=4"; got != want {
 					t.Errorf("logged as %s, want %s", got, want)
 				}
@@ -668,7 +687,7 @@ func TestCallerIsStillThere(t *testing.T) {
 		o.end = failures[name]
 		for i, a := range []away{awayOnGRPC[0], unary} {
 			check("deadline of the server, "+name, s, a, want[i])
-			<-o.running
+			isRunning(t, o)
 		}
 	}
 
