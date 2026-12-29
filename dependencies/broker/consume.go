@@ -250,6 +250,9 @@ const (
 	HeaderDeadBody      = "dead-letter-body" // "left out", if it was too large
 )
 
+// deadPrefix is what the names of these headers begin with.
+const deadPrefix = "dead-letter-"
+
 // maxReason keeps a long error from making a message larger than the topic takes.
 const maxReason = 1 << 10
 
@@ -261,6 +264,8 @@ const maxReason = 1 << 10
 //
 // With these headers a message can be too large, if it was at the limit before (they take up to 2 KiB). Then it goes
 // without its body, which can still be read at the place that the headers name.
+//
+// The way back is [Broker.Redrive].
 func (b *Broker) DeadLetters(topic string) func(ctx context.Context, m *Message, reason error) error {
 	return func(ctx context.Context, m *Message, reason error) error {
 		header := make(map[string]string, len(m.Header)+7)

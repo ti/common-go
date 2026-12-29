@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Kafka: another chance for what was given up](#kafka-another-chance-for-what-was-given-up-unreleased) | unreleased | 2026-12-28 |
 | [Some fields of a record, and embedded structs](#some-fields-of-a-record-and-embedded-structs-unreleased) | unreleased | 2026-12-28 |
 | [SQL: a connection that ends while it is opened](#sql-a-connection-that-ends-while-it-is-opened-unreleased) | unreleased | 2026-12-28 |
 | [Kafka: in order, and none lost](#kafka-in-order-and-none-lost-unreleased) | unreleased | 2026-12-28 |
@@ -57,6 +58,15 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Kafka: another chance for what was given up (unreleased)
+
+Section 41 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#41-kafka-another-chance-for-what-was-given-up).
+
+### Added
+
+- **`Broker.Redrive(ctx, topic, group)`** publishes what `DeadLetters` has put into a topic to the topics that it came from, as it was, and returns how many messages went. It ends with the last one that was there when it began, so a message that is given up again does not go round and round ([guide](docs/guides/kafka.md#another-chance)).
+- **`Broker.Progress(ctx, topic, group)`** tells for each partition the first message that a group has not done and where the topic ends: to measure what waits, or to see when all is done ([guide](docs/guides/kafka.md#how-far-a-group-is)).
 
 ## Some fields of a record, and embedded structs (unreleased)
 
