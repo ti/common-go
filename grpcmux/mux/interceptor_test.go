@@ -2,10 +2,14 @@ package mux
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/ti/common-go/log"
 )
 
 // TestRPCAction pins the first-two-segments reduction used for the "action" log
@@ -59,5 +63,32 @@ func TestLogBodyDoesNotTruncateTheRequest(t *testing.T) {
 	}
 	if err := req.Body.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// With logBody a line has what the handler has read of the body by then, at most
+// logBodyLimit bytes, and no such field when that is nothing.
+func TestLogBodyIsWhatTheHandlerHasRead(t *testing.T) {
+	const size = logBodyLimit + 512*1024
+	var line bytes.Buffer
+	log.SetOutput(&line)
+	t.Cleanup(func() { log.SetOutput(io.Discard) })
+
+	ctx := log.NewContext(t.Context(), nil)
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/things", strings.NewReader(strings.Repeat("x", size)))
+	medaGetter(evaluateOptions([]Option{WithLogBody()}))(ctx, req)
+	for _, tt := range []struct{ reads, logged int }{{0, 0}, {1000, 1000}, {size - 1000, logBodyLimit}} {
+		if _, err := io.CopyN(io.Discard, req.Body, int64(tt.reads)); err != nil {
+			t.Fatal(err)
+		}
+		line.Reset()
+		log.Extract(ctx).Action("Read").Info("read %d bytes", tt.reads)
+		var got map[string]string
+		if err := json.Unmarshal(line.Bytes(), &got); err != nil {
+			t.Fatalf("%v: %.200s", err, line.String())
+		}
+		if text, isThere := got["request"]; len(text) != tt.logged || isThere != (tt.logged > 0) {
+			t.Errorf("%d more bytes were read, and the line has %d (the field: %t), want %d", tt.reads, len(text), isThere, tt.logged)
+		}
 	}
 }

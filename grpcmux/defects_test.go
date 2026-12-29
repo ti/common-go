@@ -3,7 +3,7 @@ package grpcmux
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,17 +25,23 @@ import (
 )
 
 // captureLogs redirects the library's log output for the test and returns a
-// function that reports the lines written so far, decoded.
+// function that reports the lines written so far, decoded. No line has a name
+// twice.
 func captureLogs(t *testing.T) func() []map[string]any {
 	t.Helper()
 	text := captureLogText(t)
 	return func() []map[string]any {
+		t.Helper()
 		var lines []map[string]any
-		for line := range strings.SplitSeq(text(), "\n") {
+		for line := range strings.SplitSeq(strings.TrimSuffix(text(), "\n"), "\n") {
 			var m map[string]any
-			if json.Unmarshal([]byte(line), &m) == nil {
-				lines = append(lines, m)
+			if line == "" {
+				continue
 			}
+			if err := jsonv2.Unmarshal([]byte(line), &m); err != nil { // refuses a name that comes twice
+				t.Errorf("%v: %s", err, line)
+			}
+			lines = append(lines, m)
 		}
 		return lines
 	}

@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [A field is on a line once](#a-field-is-on-a-line-once-unreleased) | unreleased | 2026-12-29 |
 | [An option that did nothing](#an-option-that-did-nothing-unreleased) | unreleased | 2026-12-29 |
 | [The messages of a stream in the log](#the-messages-of-a-stream-in-the-log-unreleased) | unreleased | 2026-12-29 |
 | [A panic in a plain HTTP route](#a-panic-in-a-plain-http-route-unreleased) | unreleased | 2026-12-29 |
@@ -67,6 +68,15 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## A field is on a line once (unreleased)
+
+Rows O23 and O24 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#51-a-field-is-on-a-line-once); the guide is [docs/guides/logging.md](docs/guides/logging.md).
+
+### Fixed
+
+- **A line that is written inside a request had `action` twice**, first that of the call and then its own, and so it was with every field that both had. Such are the lines of `log.Extract(ctx).Action("...")` in a handler, and those that the library writes there: the SQL adapter, the HTTP client, the broker, the rate limiter. Some readers refuse a line in which a name comes twice, and the others take one of the two. It has the later one now, its own. **What to do:** find all lines of a call by `request_id`.
+- **With `logBody` generated gateway code got a client or bidi stream only when that was over.** The body was read for the log before the handler had any of it, up to its end or 1,024,000 bytes. A client that waited for an answer before it sent the next message waited for ever. The handler reads the body as it comes, and the line has what the handler has read of it, at most as much as before. What a handler leaves unread is not on the line any more.
 
 ## An option that did nothing (unreleased)
 

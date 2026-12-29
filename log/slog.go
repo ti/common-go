@@ -124,12 +124,27 @@ func (l *sLogger) With(m map[string]any) StdLogger {
 // with returns a logger that has the fields injected so far, and then more.
 func (l *sLogger) with(more ...any) StdLogger {
 	l.mu.Lock()
-	fields := slices.Concat(l.fields, more)
+	fields := slices.Clone(l.fields)
 	l.mu.Unlock()
 	return &sLogger{
-		logger: l.logger.With(fields...),
+		logger: l.logger.With(put(fields, more)...),
 		level:  l.level,
 	}
+}
+
+// put adds fields to those that a line has. One that has the name of an earlier
+// one takes its place: slog would write both, and with a name that comes twice
+// some readers refuse the line, and the others take one of the two.
+func put(fields, more []any) []any {
+	for _, field := range more {
+		i := slices.IndexFunc(fields, func(f any) bool { return f.(slog.Attr).Key == field.(slog.Attr).Key })
+		if i < 0 {
+			fields = append(fields, field)
+		} else {
+			fields[i] = field
+		}
+	}
+	return fields
 }
 
 func tagsToFields(m map[string]any) []any {
@@ -165,8 +180,9 @@ func tagsToFields(m map[string]any) []any {
 // newWithTags new logger with tags
 func (l *sLogger) newWithTags(m map[string]any) Logger {
 	return &sLogger{
-		logger: l.logger.With(tagsToFields(m)...),
+		logger: l.logger,
 		level:  l.level,
+		fields: tagsToFields(m),
 	}
 }
 
@@ -176,12 +192,5 @@ func (l *sLogger) Inject(m map[string]any) {
 	fields := tagsToFields(m)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for _, field := range fields {
-		i := slices.IndexFunc(l.fields, func(f any) bool { return f.(slog.Attr).Key == field.(slog.Attr).Key })
-		if i < 0 {
-			l.fields = append(l.fields, field)
-		} else {
-			l.fields[i] = field
-		}
-	}
+	l.fields = put(l.fields, fields)
 }

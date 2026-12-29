@@ -1,15 +1,16 @@
 package mux
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"uuid"
 
@@ -547,19 +548,8 @@ func medaGetter(opts *options) func(ctx context.Context, r *http.Request) grpcMe
 		}
 		if opts.logBody {
 			if r.Method == http.MethodPost || r.Method == http.MethodPatch {
-				// Log at most logBodyLimit bytes, and hand the handler the
-				// whole body: what was read for the log, then the rest of the
-				// stream. Logging must never change the request.
-				body := r.Body
-				buf, err := io.ReadAll(io.LimitReader(body, logBodyLimit))
-				if len(buf) > 0 {
-					logData[requestTag] = string(buf)
-				}
-				var rest io.Reader = body
-				if err != nil {
-					rest = errReader{err} // the handler sees the read error too
-				}
-				r.Body = bodyReader{Reader: io.MultiReader(bytes.NewReader(buf), rest), Closer: body}
+				body := &loggedBody{ReadCloser: r.Body}
+				r.Body, logData[requestTag] = body, body
 			} else if r.URL.RawQuery != "" {
 				logData[requestTag] = r.URL.RawQuery
 			}
@@ -572,15 +562,35 @@ func medaGetter(opts *options) func(ctx context.Context, r *http.Request) grpcMe
 // logBodyLimit is how much of a request body is copied into the access log.
 const logBodyLimit = 1024000
 
-// bodyReader reads from Reader and closes the original body.
-type bodyReader struct {
-	io.Reader
-	io.Closer
+// loggedBody is the body of a request that keeps the beginning of what is read of
+// it, at most logBodyLimit bytes, and is that as the field of a log line. Logging
+// must never change the request: nothing is read ahead of the handler, for whoever
+// sends a stream may wait for an answer before the next message.
+type loggedBody struct {
+	io.ReadCloser
+
+	mu   sync.Mutex // what the call has started may log while the handler reads
+	kept []byte
 }
 
-type errReader struct{ err error }
+func (b *loggedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.kept = append(b.kept, p[:min(n, logBodyLimit-len(b.kept))]...)
+	return n, err
+}
 
-func (e errReader) Read([]byte) (int, error) { return 0, e.err }
+// LogValue implements [slog.LogValuer] with what was read by now. An empty group
+// is no field.
+func (b *loggedBody) LogValue() slog.Value {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.kept) == 0 {
+		return slog.GroupValue()
+	}
+	return slog.StringValue(string(b.kept))
+}
 
 func forwardResponser(opts *options) func(ctx context.Context, w http.ResponseWriter, message proto.Message) error {
 	return func(ctx context.Context, w http.ResponseWriter, message proto.Message) error {
