@@ -17,6 +17,8 @@ type Dependencies struct {
 | You need | Use |
 |---|---|
 | Handle every message, in order, and lose none | [`Consume`](#consume) |
+| Give what a handler could not do another chance, once it can | [`Redrive`](#another-chance) |
+| Measure what waits, or see when all is done | [`Progress`](#how-far-a-group-is) |
 | Hear of something while the process runs, where a message may be lost (a cache) | [`Subscribe`](#subscribe) |
 | Topics that have their settings before the first message | [`kafka.EnsureTopics`](#topics) |
 | Something else that Kafka has: transactions, a position of your own | [A client of your own](dependencies.md#a-kafka-client-of-your-own) |
@@ -108,6 +110,32 @@ opts.DeadLetter = func(ctx context.Context, m *broker.Message, reason error) err
 ```
 
 Nobody reads such a topic by itself: watch how many messages it has. Each one is an `ERROR` in the log too (`action: broker.Consume`), with its topic, partition and offset and nothing of what is in it.
+
+### Another chance
+
+When the reason is gone, because the handler was repaired for example, `Redrive` publishes the messages to the topic that they came from, as they were. It belongs into a command of the service that somebody runs:
+
+```go
+n, err := s.Events.Redrive(ctx, "orders.dead", "billing.redrive")
+log.Info("%d messages were put back", n)
+```
+
+- It ends with the last message that was there when it began. One that is given up again is in `orders.dead` once more, for the next call: nothing goes round and round.
+- The group remembers what went. Give it a name of its own, and the same one each time.
+- A message comes behind those that were published with its key in the meantime. A handler that must not go back to an older state has to look at what it has.
+- A message can go twice when `Redrive` is interrupted. It has the header by which the handler knows it, so the second time has no effect.
+- What was put away without its body, or by something else than `DeadLetters`, cannot go. It is an `ERROR` in the log and stays where it is.
+
+## How far a group is
+
+```go
+places, err := s.Events.Progress(ctx, "orders", "billing")
+for _, p := range places {
+	waits += p.Lag() // messages of this partition that are not done yet
+}
+```
+
+What is handled counts when it is committed, within a second. To see when all is done that was published until now, keep `End` of each partition and ask again until `Next` has reached it. With the topic and the group of `Redrive` it says how many messages wait for another chance. Each call asks the brokers: that is right for a metric that is read every few seconds, and too much for every message.
 
 ## Topics
 
