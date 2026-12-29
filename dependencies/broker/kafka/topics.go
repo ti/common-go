@@ -13,6 +13,9 @@ import (
 	"github.com/IBM/sarama"
 )
 
+// upWithin is how long new partitions may take until they can be used. It is a moment.
+const upWithin = 10 * time.Second
+
 // Topic says how a topic is kept. What is zero is as the cluster has it for every topic.
 type Topic struct {
 	Name string
@@ -34,6 +37,8 @@ type Topic struct {
 // can be called by several replicas of a service at the same time, and each time they start. u is the URL of the broker
 // ([broker.Broker.URI]).
 //
+// What it has made takes messages when it returns: the brokers name a new topic a moment before its leaders do.
+//
 // A topic gets more partitions if it has too few, and never fewer. From then on some keys are in another partition: what
 // comes with such a key can be handled before what is still in the old one.
 //
@@ -50,7 +55,7 @@ func EnsureTopics(ctx context.Context, u *url.URL, topics ...Topic) error {
 	}
 
 	done := make(chan error, 1)
-	go func() { done <- ensureAll(addrs, config, topics) }()
+	go func() { done <- ensureAll(ctx, addrs, config, topics) }()
 	select {
 	case err := <-done:
 		return err
@@ -59,14 +64,22 @@ func EnsureTopics(ctx context.Context, u *url.URL, topics ...Topic) error {
 	}
 }
 
-func ensureAll(addrs []string, config *sarama.Config, topics []Topic) error {
-	admin, err := sarama.NewClusterAdmin(addrs, config)
+func ensureAll(ctx context.Context, addrs []string, config *sarama.Config, topics []Topic) error {
+	client, err := sarama.NewClient(addrs, config)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = admin.Close() }()
+	defer func() { _ = client.Close() }()
+	admin, err := sarama.NewClusterAdminFromClient(client)
+	if err != nil {
+		return err
+	}
 	for _, t := range topics {
-		if err := t.ensure(admin); err != nil {
+		made, err := t.ensure(admin)
+		if err == nil && made {
+			err = t.comesUp(ctx, client, admin)
+		}
+		if err != nil {
 			return fmt.Errorf("kafka: topic %s: %w", t.Name, err)
 		}
 	}
@@ -88,12 +101,14 @@ func (t *Topic) settings() map[string]*string {
 	return settings
 }
 
-func (t *Topic) ensure(admin sarama.ClusterAdmin) error {
+// ensure reports whether the topic is new, or has partitions that are.
+func (t *Topic) ensure(admin sarama.ClusterAdmin) (made bool, err error) {
 	partitions, err := partitionsOf(admin, t.Name)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if partitions == 0 {
+		made = true
 		detail := &sarama.TopicDetail{NumPartitions: -1, ReplicationFactor: -1, ConfigEntries: t.settings()}
 		if t.Partitions > 0 {
 			detail.NumPartitions = t.Partitions
@@ -102,7 +117,7 @@ func (t *Topic) ensure(admin sarama.ClusterAdmin) error {
 			detail.ReplicationFactor = t.Replicas
 		}
 		if err := admin.CreateTopic(t.Name, detail, false); !errors.Is(err, sarama.ErrTopicAlreadyExists) {
-			return err
+			return made, err
 		}
 		// Another replica of the service was faster. It is seen a moment later.
 		for range 50 {
@@ -112,18 +127,49 @@ func (t *Topic) ensure(admin sarama.ClusterAdmin) error {
 			time.Sleep(100 * time.Millisecond)
 		}
 		if err != nil {
-			return err
+			return made, err
 		}
 	}
 
 	if t.Partitions > partitions {
+		made = true
 		if err := admin.CreatePartitions(t.Name, t.Partitions, nil, false); err != nil {
 			if now, errNow := partitionsOf(admin, t.Name); errNow != nil || now < t.Partitions {
-				return err
+				return made, err
 			}
 		}
 	}
-	return t.change(admin)
+	return made, t.change(admin)
+}
+
+// comesUp waits until the topic can be used.
+func (t *Topic) comesUp(ctx context.Context, client sarama.Client, admin sarama.ClusterAdmin) error {
+	ctx, cancel := context.WithTimeout(ctx, upWithin)
+	defer cancel()
+	for {
+		err := t.isUp(client, admin)
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-time.After(50 * time.Millisecond):
+		case <-ctx.Done():
+			return fmt.Errorf("it cannot be used yet: %w", err)
+		}
+	}
+}
+
+// isUp returns nil when the leader of each partition says where that ends: then it takes messages for it too.
+func (t *Topic) isUp(client sarama.Client, admin sarama.ClusterAdmin) error {
+	partitions, err := partitionsOf(admin, t.Name)
+	if err != nil {
+		return err
+	}
+	if partitions < max(t.Partitions, 1) {
+		return fmt.Errorf("it has %d partitions", partitions)
+	}
+	_, err = offsets(client, admin, t.Name, partitions, sarama.OffsetNewest)
+	return err
 }
 
 // change sets what is different. Whoever may not change a topic can still use one that is as it should be.

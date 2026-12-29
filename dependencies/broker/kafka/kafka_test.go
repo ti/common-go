@@ -514,6 +514,40 @@ func TestKafkaEnsureTopics(t *testing.T) {
 	}
 }
 
+// A new topic takes a message for each of its partitions as soon as EnsureTopics returns, and so do partitions that were
+// added. The producer of this test does not try twice.
+func TestKafkaEnsureTopicsReturnsWhenTheyTakeMessages(t *testing.T) {
+	t.Parallel()
+	addrs, config, err := Config(address(t, "v=4.2.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Metadata.Retry.Max, config.Metadata.AllowAutoTopicCreation = 0, false
+	config.Producer.Retry.Max, config.Producer.Return.Successes = 0, true
+	config.Producer.Partitioner = sarama.NewManualPartitioner
+	fill := func(topic string, partitions int32) {
+		t.Helper()
+		p, err := sarama.NewSyncProducer(addrs, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = p.Close() }()
+		for partition := range partitions {
+			if _, _, err := p.SendMessage(&sarama.ProducerMessage{Topic: topic, Partition: partition, Value: sarama.StringEncoder("first")}); err != nil {
+				t.Errorf("partition %d of %d: %v", partition, partitions, err)
+			}
+		}
+	}
+	for range 5 {
+		topic := newTopic(t, Topic{Partitions: 30})
+		fill(topic, 30)
+		if err := EnsureTopics(t.Context(), address(t, ""), Topic{Name: topic, Partitions: 60}); err != nil {
+			t.Fatal(err)
+		}
+		fill(topic, 60)
+	}
+}
+
 // network is what the clients of a test reach Kafka through. It can be down, and it counts.
 type network struct {
 	mu    sync.Mutex
