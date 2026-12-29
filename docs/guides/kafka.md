@@ -147,7 +147,7 @@ err := kafka.EnsureTopics(ctx, s.Events.URI(),
 )
 ```
 
-It makes what is missing and changes the settings that differ; the number of replicas is for a new topic only. Several replicas of a service can call it each time they start, before the first message is published or read: a cluster that makes topics on their first use makes them with settings of its own.
+It makes what is missing and changes the settings that differ; the number of replicas is for a new topic only. Several replicas of a service can call it each time they start, before the first message is published or read: a cluster that makes topics on their first use makes them with settings of its own. When it returns, the leader of each partition that it has made takes messages, so the first one can go at once.
 
 - **Partitions** can grow and never shrink. When they grow, some keys go to another partition, and what comes there can be handled before what is still in the old one.
 - **Retention.** Kafka deletes whole files, never single messages, and begins a new file after a week or a gigabyte. A topic with few messages would keep them for a week longer than asked for. `Retention` sets the age of a file too (`segment.ms`), so it is an eighth and some minutes longer at most.

@@ -49,8 +49,8 @@ func progress(client sarama.Client, topic, group string) ([]broker.Progress, err
 		return nil, status.Errorf(codes.NotFound, "kafka: there is no topic %s", topic)
 	}
 	partitions := make([]int32, count)
-	for i := range partitions {
-		partitions[i] = int32(i)
+	for p := range count {
+		partitions[p] = p
 	}
 
 	// The newest are asked for last: or a group could be further than the topic.
@@ -58,17 +58,17 @@ func progress(client sarama.Client, topic, group string) ([]broker.Progress, err
 	if err != nil {
 		return nil, err
 	}
-	oldest, err := offsets(client, admin, topic, partitions, sarama.OffsetOldest)
+	oldest, err := offsets(client, admin, topic, count, sarama.OffsetOldest)
 	if err != nil {
 		return nil, err
 	}
-	newest, err := offsets(client, admin, topic, partitions, sarama.OffsetNewest)
+	newest, err := offsets(client, admin, topic, count, sarama.OffsetNewest)
 	if err != nil {
 		return nil, err
 	}
 
 	places := make([]broker.Progress, count)
-	for i, p := range partitions {
+	for p := range count {
 		block := committed.GetBlock(topic, p)
 		if block == nil {
 			return nil, sarama.ErrIncompleteResponse
@@ -77,23 +77,23 @@ func progress(client sarama.Client, topic, group string) ([]broker.Progress, err
 			return nil, block.Err
 		}
 		next := block.Offset // -1: none
-		if next < oldest[i] || next > newest[i] {
-			next = oldest[i] // the topic may have been deleted and made anew
+		if next < oldest[p] || next > newest[p] {
+			next = oldest[p] // the topic may have been deleted and made anew
 		}
-		places[i] = broker.Progress{Partition: p, Next: next, End: newest[i]}
+		places[p] = broker.Progress{Partition: p, Next: next, End: newest[p]}
 	}
 	return places, nil
 }
 
 // offsets returns the oldest or the newest offset of each partition.
-func offsets(client sarama.Client, admin sarama.ClusterAdmin, topic string, partitions []int32, which int64) ([]int64, error) {
-	asked := make(map[int32]int64, len(partitions))
-	for _, p := range partitions {
+func offsets(client sarama.Client, admin sarama.ClusterAdmin, topic string, partitions int32, which int64) ([]int64, error) {
+	asked := make(map[int32]int64, partitions)
+	for p := range partitions {
 		asked[p] = which
 	}
 	answer, err := admin.ListOffsets(map[string]map[int32]int64{topic: asked}, nil)
-	found := make([]int64, len(partitions))
-	for i, p := range partitions {
+	found := make([]int64, partitions)
+	for p := range partitions {
 		one := answer[topic][p]
 		switch {
 		case err != nil:
@@ -102,7 +102,7 @@ func offsets(client sarama.Client, admin sarama.ClusterAdmin, topic string, part
 		case one.Err != nil && !errors.Is(one.Err, sarama.ErrNoError):
 			err = fmt.Errorf("kafka: topic %s, partition %d: %w", topic, p, one.Err)
 		default:
-			found[i] = one.Offset
+			found[p] = one.Offset
 		}
 	}
 	if err != nil {
