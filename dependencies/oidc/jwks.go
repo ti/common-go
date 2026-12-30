@@ -14,6 +14,7 @@ import (
 var (
 	errUnknownKeyID   = errors.New("unknown key id")
 	errJWKSHTTPStatus = errors.New("jwks endpoint returned non-success status")
+	errNoKeys         = errors.New("jwks has no key for signatures that can be used")
 )
 
 // JWK is one JSON Web Key (only RSA signing keys are used).
@@ -90,7 +91,13 @@ func (p *Provider) fetchJWKS(ctx context.Context) (*keySet, error) {
 		return nil, err
 	}
 
-	return &keySet{keys: parseJWKS(jwks), fetched: p.opts.now()}, nil
+	// The keys that are known stay then: without them every token would be refused.
+	keys := parseJWKS(jwks)
+	if len(keys) == 0 {
+		return nil, errNoKeys
+	}
+
+	return &keySet{keys: keys, fetched: p.opts.now()}, nil
 }
 
 // parseJWKS keeps the usable RSA signing keys; malformed entries are skipped

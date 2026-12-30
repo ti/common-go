@@ -200,6 +200,11 @@ func (p *Provider) open(ctx context.Context, cfg Config, opts []Option) error {
 	p.discovery.Store(&discoveryState{doc: discovery, fetched: o.now()})
 
 	keys, err := p.fetchJWKS(ctx)
+	// A new issuer has no key before its first token, and that token has us ask again.
+	if errors.Is(err, errNoKeys) {
+		return nil
+	}
+
 	if err != nil {
 		return fmt.Errorf("fetch jwks: %w", err)
 	}
