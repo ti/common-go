@@ -10,6 +10,8 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/ti/common-go/grpcmux/internal/exempt"
 )
 
 var defaultOptions = &options{
@@ -56,11 +58,28 @@ var defaultMarshalOptions = protojson.MarshalOptions{
 type CORSConfig struct {
 	// Disabled completely disables CORS header injection.
 	// Use this when CORS is handled by a reverse proxy (e.g. Envoy, Nginx).
+	//
+	// An OPTIONS request then reaches the handler of its path: without the
+	// AuthFunc, without the rate limit and without a line in the access log. A
+	// preflight has no credentials, so a 401 would keep every browser out, and
+	// the handler is the one who answers it here. A handler that serves every
+	// method alike (a reverse proxy, an http.HandlerFunc that does not look at
+	// r.Method) must therefore check the method itself, or have the proxy that
+	// handles CORS answer OPTIONS and never pass one on.
 	Disabled bool `yaml:"disabled"`
 	// AllowedOrigins is the list of allowed origins.
 	// Use ["*"] to allow all origins (default).
 	// When set to ["*"], the response mirrors the request Origin.
 	// Otherwise only origins in this list are allowed.
+	//
+	// Every allowed origin is allowed credentials too
+	// (Access-Control-Allow-Credentials: true). With ["*"], the default, the
+	// script of any website may thus call the server and read the answer with
+	// what the browser sends by itself: a cookie, a client certificate, HTTP
+	// basic auth, the network the user is in. A bearer token in the
+	// Authorization header is not among them. A server that takes any of these
+	// must name its origins; it says so once when it starts with an AuthFunc
+	// and without a list.
 	AllowedOrigins []string `yaml:"allowedOrigins"`
 	// AllowedHeaders is the list of extra allowed request headers
 	// appended to the built-in set (Authorization, Content-Type, the
@@ -118,7 +137,9 @@ func WithAuthFunc(fn func(context.Context) (context.Context, error)) Option {
 // of the prefixes (strings.HasPrefix). A prefix is not aware of path
 // segments: "/pkg.Service/Token" also exempts "/pkg.Service/TokenAdmin".
 // Use it for path trees ("/public/"); for single methods and whole services
-// use [WithNoAuthMethods]. Calling it again replaces the list.
+// use [WithNoAuthMethods]. A path with dot segments is exempt only when it is
+// below a prefix with them and without them: "/public/%2e%2e/admin" is not.
+// Calling it again replaces the list.
 func WithNoAuthPrefixes(prefix ...string) Option {
 	return func(o *options) {
 		o.noAuthPrefix = prefix
@@ -131,7 +152,8 @@ func WithNoAuthPrefixes(prefix ...string) Option {
 //	/pkg.Service/Method   that method (or that exact HTTP path) only
 //	/pkg.Service/*        every method of the service, and any deeper path
 //
-// Calling it again adds to the list.
+// A path with dot segments has to match with them and without them, as with
+// [WithNoAuthPrefixes]. Calling it again adds to the list.
 func WithNoAuthMethods(patterns ...string) Option {
 	return func(o *options) {
 		o.noAuthMethods = append(slices.Clip(o.noAuthMethods), patterns...)
@@ -157,14 +179,13 @@ func MatchPath(patterns []string, path string) bool {
 	return false
 }
 
-// noAuth reports whether path is exempt from authentication.
+// noAuth reports whether path is exempt from authentication, as it is written
+// and with its dot segments resolved (see exempt.Path).
 func (o *options) noAuth(path string) bool {
-	for _, v := range o.noAuthPrefix {
-		if strings.HasPrefix(path, v) {
-			return true
-		}
-	}
-	return MatchPath(o.noAuthMethods, path)
+	return exempt.Path(path, func(p string) bool {
+		return slices.ContainsFunc(o.noAuthPrefix, func(prefix string) bool { return strings.HasPrefix(p, prefix) }) ||
+			MatchPath(o.noAuthMethods, p)
+	})
 }
 
 // WithoutQueryAccessToken stops the middleware from accepting a bearer token

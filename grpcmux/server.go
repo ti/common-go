@@ -562,6 +562,7 @@ func (s *Server) startHTTP(ctx context.Context) error {
 	s.mu.Lock()
 	s.HTTPServer = srv
 	s.mu.Unlock()
+	s.warnOfOpenCORS(ctx)
 	if useTLS {
 		s.Logger.Log(ctx, logging.LevelInfo, "Start https (TLS) at "+s.opts.httpAddr)
 		err = srv.ServeTLS(lis, tlsCert, tlsKey)
@@ -573,6 +574,20 @@ func (s *Server) startHTTP(ctx context.Context) error {
 		return fmt.Errorf("serve http: %w", err)
 	}
 	return nil
+}
+
+// warnOfOpenCORS says that nobody has chosen who may call this server from a
+// browser: the default is every website, with the cookies of its visitor (see
+// CORSConfig.AllowedOrigins). It stays the default, because services rely on it
+// whose callers send a token in a header. A server without an AuthFunc has no
+// credentials to lose, and a list that names "*" is a choice.
+func (s *Server) warnOfOpenCORS(ctx context.Context) {
+	cors := s.opts.cors
+	if s.opts.authFunction == nil || (cors != nil && (cors.Disabled || len(cors.AllowedOrigins) > 0)) {
+		return
+	}
+	s.Logger.Log(ctx, logging.LevelWarn, "CORS: any website can call this server with the cookies of its visitors, and read the answers. "+
+		`Name the origins in cors.allowedOrigins (WithCORS), or "*" where no caller is known by a cookie`)
 }
 
 func (s *Server) startGRPC(ctx context.Context) error {

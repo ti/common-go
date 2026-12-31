@@ -63,7 +63,7 @@ spec:
       appProtocol: kubernetes.io/h2c
 ```
 
-Route `/pkg.Service/*` (Connect) and your REST prefixes with an `HTTPRoute` (or a `GRPCRoute` to port 8081 for native gRPC). Don't set request timeouts shorter than your longest stream on routes that carry streams. If the gateway handles CORS, set `CORSConfig{Disabled: true}`.
+Route `/pkg.Service/*` (Connect) and your REST prefixes with an `HTTPRoute` (or a `GRPCRoute` to port 8081 for native gRPC). Don't set request timeouts shorter than your longest stream on routes that carry streams. If the gateway handles CORS, set `CORSConfig{Disabled: true}`, and have the gateway answer `OPTIONS` itself: the server passes on to its handlers every `OPTIONS` request that reaches it, without authentication, rate limit and access log ([server.md](server.md#cors)).
 
 ## Observability
 

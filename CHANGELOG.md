@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Authentication of every path and method](#authentication-of-every-path-and-method-unreleased) | unreleased | 2026-12-31 |
 | [Dependency refresh](#dependency-refresh-unreleased) | unreleased | 2026-12-31 |
 | [A key set without a key](#a-key-set-without-a-key-unreleased) | unreleased | 2026-12-29 |
 | [A field is on a line once](#a-field-is-on-a-line-once-unreleased) | unreleased | 2026-12-29 |
@@ -70,6 +71,20 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Authentication of every path and method (unreleased)
+
+Rows W2 to W5 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#53-authentication-of-every-path-and-method); the guide is [docs/guides/server.md](docs/guides/server.md#auth).
+
+### Security
+
+- **A path with dot segments was exempt from authentication although it means another one.** `WithNoAuthPrefixes("/public/")` and `WithNoAuthMethods("/public/*")` looked at the path as it is written. `/public/%2e%2e/private/file` begins with `/public/`, and a file server or the server behind a reverse proxy, mounted with `gs.Handle`, serves `/private/file` for it. Such a path needs credentials now, unless it is on a list without its dot segments as well. RPCs were not concerned: their paths are compared as a whole. **What to do:** nothing.
+- **`TRACE` and `CONNECT` were not authenticated.** They went to the handler before the AuthFunc, the rate limit by client IP and the access log, and a handler that does not look at the method serves them like a `GET`: `http.FileServer`, `httputil.ReverseProxy`, any `http.HandlerFunc`. They are requests like the others now. RPCs answer them with 405, as before. **What to do:** nothing.
+
+### Changed
+
+- **A server that authenticates says at the start that every website may call it.** The default for CORS allows every origin, with credentials, so the script of any website can call a server that knows its users by a cookie, and read the answer. The default stays, and one line at WARN names it: `CORS: any website can call this server ...`. **What to do:** name the origins in `cors.allowedOrigins`, or `"*"` when your callers send a token in a header; either ends the line. See [CORS](docs/guides/server.md#cors).
+- The guide says what `CORSConfig{Disabled: true}` leaves to you: an `OPTIONS` request reaches the handler of its path without authentication. **What to do:** have the gateway that handles CORS answer `OPTIONS`, or a handler of `gs.Handle` refuse it.
 
 ## Dependency refresh (unreleased)
 

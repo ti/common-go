@@ -84,7 +84,7 @@ The file form of the most common server options, applied with `grpcmux.WithConfi
 | `tracing` | `false` | OpenTelemetry server spans (gRPC stats handler and `otelhttp`, health probes excluded) and `trace_id`/`span_id` on request logs; [`tracing.Init`](tracing.md) installs the exporter |
 | `useCamelCase` | `false` | JSON field names in camelCase instead of snake_case ([json-format.md](json-format.md)) |
 | `tlsCertFile`, `tlsKeyFile` | | Serve HTTPS (h2) instead of h2c on the HTTP port |
-| `cors` | allow all origins | A `mux.CORSConfig`: `disabled`, `allowedOrigins`, `allowedHeaders`, `exposeHeaders` (the last two add to the built-in lists) |
+| `cors` | allow all origins | A `mux.CORSConfig`: `disabled`, `allowedOrigins`, `allowedHeaders`, `exposeHeaders` (the last two add to the built-in lists). Name the origins when callers are known by a cookie ([server.md](server.md#cors)) |
 | `maxRequestBodyBytes` | 4 MiB | Largest request body of an RPC on the HTTP port: Connect, gRPC-Web, REST, auto-HTTP, generated gateway routes ([request-bodies.md](request-bodies.md)) |
 | `bodyLimits` | | Limits per method and for all bodies together: `noAuthBytes`, `rules[]`, `inFlight` ([request-bodies.md](request-bodies.md)) |
 | `disableHTTPInterceptors` | `false` | Do not run the gRPC interceptor chain on HTTP bridges ([server.md](server.md#interceptors)) |

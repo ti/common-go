@@ -81,7 +81,7 @@ const client = createClient(UserService, createConnectTransport({
 const { user } = await client.getUser({ userId: "42" });
 ```
 
-CORS: the default allows every origin, allows the request headers Connect and gRPC-Web clients send (`Connect-Protocol-Version`, `Connect-Timeout-Ms`, `Grpc-Timeout`, `X-Grpc-Web`, `X-User-Agent`, the encoding headers) and exposes the response headers they read (`Grpc-Status`, `Grpc-Message`, `Grpc-Status-Details-Bin`, the encoding headers, `X-Request-Id`), so cross-origin connect-web and grpc-web clients work without extra configuration. Restrict origins with `WithCORS` or the `cors` block of the config ([configuration.md](configuration.md#grpcmuxconfig)); `AllowedHeaders` and `ExposeHeaders` add to the built-in lists. See [examples/web/connect](../../examples/web/connect) for a Vite project.
+CORS: the default allows every origin, allows the request headers Connect and gRPC-Web clients send (`Connect-Protocol-Version`, `Connect-Timeout-Ms`, `Grpc-Timeout`, `X-Grpc-Web`, `X-User-Agent`, the encoding headers) and exposes the response headers they read (`Grpc-Status`, `Grpc-Message`, `Grpc-Status-Details-Bin`, the encoding headers, `X-Request-Id`), so cross-origin connect-web and grpc-web clients work without extra configuration. The default also allows credentials, so restrict the origins of a server that knows its callers by a cookie ([server.md](server.md#cors)): with `WithCORS` or the `cors` block of the config ([configuration.md](configuration.md#grpcmuxconfig)); `AllowedHeaders` and `ExposeHeaders` add to the built-in lists. See [examples/web/connect](../../examples/web/connect) for a Vite project.
 
 ## Streams from the browser (WebSocket)
 
