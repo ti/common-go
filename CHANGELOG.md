@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [SQL: the pool, passwords and page tokens](#sql-the-pool-passwords-and-page-tokens-unreleased) | unreleased | 2026-12-31 |
 | [Authentication of every path and method](#authentication-of-every-path-and-method-unreleased) | unreleased | 2026-12-31 |
 | [Dependency refresh](#dependency-refresh-unreleased) | unreleased | 2026-12-31 |
 | [A key set without a key](#a-key-set-without-a-key-unreleased) | unreleased | 2026-12-29 |
@@ -71,6 +72,24 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## SQL: the pool, passwords and page tokens (unreleased)
+
+Rows W6 to W11 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#54-sql-the-pool-passwords-and-page-tokens); the guide is [docs/guides/database.md](docs/guides/database.md#connection-strings).
+
+### Security
+
+- **A page token that is none ended the call in a panic.** The token of `StreamQuery` has a length in it that was not checked, and it comes from the caller: `AQoA` was enough. It is `INVALID_ARGUMENT` now. **What to do:** nothing.
+- **A password with `%`, `/`, `?` or `#` in it did not reach PostgreSQL.** The adapter unescaped it and put it into the address of the driver as it was. The driver then cut or refused the address, and quoted it with the password in the error. **What to do:** if you have escaped a password twice to get it through, escape it once.
+
+### Changed
+
+- **The pool keeps 16 idle connections, and closes the ones that nobody has needed for 3 minutes.** It was the default of `database/sql`: two, for good. A service with more calls than that at a time closed a connection after almost every statement and opened another for the next one. `maxIdleConns`, `connMaxIdleTime` and `maxOpenConns` in the URI set other limits, for MySQL, PostgreSQL and SQLite. There is still no limit of open connections unless you set one: a program that needs a second connection while it holds one could wait for ever. A pool of `sql.Over` keeps the limits that the program has given it. **What to do:** compare 16 connections for each replica with what your server allows, and set `maxIdleConns` when that is too many.
+
+### Fixed
+
+- **`postgres://user:pass@host` was a panic.** An address without a path means what the one with `/` means.
+- **`EnsureDatabase` left a connection open.** It opens a pool for its one statement, and closes it now.
 
 ## Authentication of every path and method (unreleased)
 

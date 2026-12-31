@@ -1,6 +1,7 @@
 package sql_test
 
 import (
+	"context"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -375,4 +376,52 @@ func TestSQLitePageAndStream(t *testing.T) {
 	if want := []string{"g", "f", "e", "d", "c", "b", "a"}; !slices.Equal(got, want) {
 		t.Fatalf("StreamQuery order = %v, want %v", got, want)
 	}
+}
+
+// A database in memory is gone when its last connection closes. The handle holds
+// one, so it survives the end of the idle ones and a limit of one connection.
+func TestSQLiteInMemoryPool(t *testing.T) {
+	ctx := t.Context()
+	record := &sqliteKV{ID: "1", Name: "here"}
+	find := func(db *sql.SQL) error {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		var got sqliteKV
+		return db.FindOne(ctx, "kv", database.C{{Key: "id", Value: "1"}}, &got)
+	}
+	t.Run("no idle connection is kept", func(t *testing.T) {
+		db := openSQLite(t, "sqlite::memory:?maxIdleConns=0", sqliteKVTable)
+		if err := db.InsertOne(ctx, "kv", record); err != nil {
+			t.Fatal(err)
+		}
+		if open := db.Stats().OpenConnections; open != 1 {
+			t.Errorf("%d connections are open, want the one that is held", open)
+		}
+		if err := find(db); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("idle connections end", func(t *testing.T) {
+		db := openSQLite(t, "sqlite::memory:?connMaxIdleTime=1ms", sqliteKVTable)
+		if err := db.InsertOne(ctx, "kv", record); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(5 * time.Second); db.Stats().OpenConnections > 1; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("no idle connection has been closed")
+			}
+		}
+		if err := find(db); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("one connection at a time", func(t *testing.T) {
+		db := openSQLite(t, "sqlite::memory:?maxOpenConns=1", sqliteKVTable)
+		if err := db.InsertOne(ctx, "kv", record); err != nil {
+			t.Fatal(err)
+		}
+		if err := find(db); err != nil {
+			t.Error(err)
+		}
+	})
 }

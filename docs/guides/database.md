@@ -50,7 +50,17 @@ dependencies:
   db: sqlite::memory:
 ```
 
-Driver options are passed through to the driver (see their documentation). Options read by the SQL adapter itself: `loc` (time zone for time values, default local), `compact` (MariaDB-compatible queries), `bustedIndex` (no JSON indexes, MySQL 5.7 and older), `updateTime` (names a field that each of your writes changes, so that an update which changes nothing is `NotFound`; the adapter does not write it).
+Driver options are passed through to the driver (see their documentation). Options read by the SQL adapter itself: `loc` (time zone for time values, default local), `compact` (MariaDB-compatible queries), `bustedIndex` (no JSON indexes, MySQL 5.7 and older), `updateTime` (names a field that each of your writes changes, so that an update which changes nothing is `NotFound`; the adapter does not write it), and the limits of the pool:
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `maxIdleConns=N` | `16` | Idle connections kept (`0`: none). With fewer than the calls that run at a time, connections are closed and opened again all the time |
+| `connMaxIdleTime=3m` | `3m` | How long an idle connection is kept (`0`: for good) |
+| `maxOpenConns=N` | `0`, no limit | The most connections at a time. Set it when many replicas share a server with few connections, and see the note below |
+
+They are for MySQL, PostgreSQL and SQLite; the driver of MongoDB has `maxPoolSize`, `minPoolSize` and `maxIdleTimeMS`. A call over `maxOpenConns` waits until a connection is free or its context ends. A program that needs a second connection while it holds one can then wait for ever: a statement on the `db` itself inside of `WithTransaction`, or while the rows of `FindRows` are open. There is no limit by default for that reason.
+
+A user name or a password with special characters has to be escaped once, as in every URL (`p%25w%40rd` for `p%w@rd`); `url.UserPassword(user, password).String()` does it.
 
 SQLite is one writer at a time on one host. The adapter opens it in WAL mode with a 5 s busy timeout, foreign keys on and immediate transactions; every default can be overridden in the URI (`?_pragma=busy_timeout(10000)`). Details: [dependencies/sql](../../dependencies/sql/README.md#sqlite).
 

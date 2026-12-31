@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/ti/common-go/dependencies/database"
+	depuri "github.com/ti/common-go/dependencies/uri"
 	"github.com/ti/common-go/log"
 )
 
@@ -46,10 +47,19 @@ type SQL struct {
 // The mysql and postgres drivers are linked with this package. The sqlite
 // scheme needs its driver, which is linked by a blank import of
 // github.com/ti/common-go/dependencies/sql/sqlite (see sqlite.go).
+//
+// These query parameters are of the pool; every other one goes to the driver:
+//
+//	maxIdleConns=16      idle connections kept (0: none)
+//	connMaxIdleTime=3m   how long an idle connection is kept (0: for good)
+//	maxOpenConns=0       the most connections at a time (0: no limit); a call
+//	                     waits for one that is free. A program that needs a second
+//	                     connection while it holds one, a statement outside of its
+//	                     open transaction for example, can then wait for ever
 func New(ctx context.Context, uri string) (database.Database, error) {
 	u, err := url.Parse(uri)
 	if err != nil {
-		return nil, err
+		return nil, depuri.RedactError(err, uri)
 	}
 	s := &SQL{}
 	return s, s.Init(ctx, u)
@@ -101,17 +111,20 @@ func (s *SQL) Init(ctx context.Context, u *url.URL) error {
 	for _, k := range []string{compactKey, bustedIndexKey, logKey, updateTime} {
 		query.Del(k)
 	}
+	limits, err := takePoolLimits(query)
+	if err != nil {
+		return err
+	}
 	u.RawQuery = query.Encode()
 	if u.Scheme == schemeSQLite {
-		return s.initSQLite(ctx, u)
+		return s.initSQLite(ctx, u, limits)
 	}
-	var err error
-	s.DB, err = newSQLClient(u, s.logMode)
+	s.DB, err = newSQLClient(u, s.logMode, limits)
 	if err != nil {
 		return err
 	}
 	s.uri = u
-	s.dbName = u.Path[1:]
+	s.dbName = strings.TrimPrefix(u.Path, "/") // "postgres://host" has no path, and means what "postgres://host/" means
 	if s.dbName == "" {
 		return nil
 	}
@@ -148,26 +161,42 @@ func convertError(scheme string, err error) error {
 	}
 }
 
-func newSQLClient(uri *url.URL, logMode string) (*sql.DB, error) {
+func newSQLClient(uri *url.URL, logMode string, limits poolLimits) (*sql.DB, error) {
 	if uri.Scheme == schemeMysql && strings.Contains(uri.Host, ":") && !strings.Contains(uri.Host, "(") {
 		uri.Host = fmt.Sprintf("tcp(%s)", uri.Host)
 	}
+	return openDB(uri.Scheme, driverDSN(uri), logMode, limits)
+}
+
+// driverDSN returns the address in the form the driver reads.
+//
+// The driver of MySQL has a form of its own, in which nothing is escaped. The one
+// of PostgreSQL parses a URI, so what the parser has unescaped must be escaped
+// again: a password with "%", "/", "?" or "#" in it would else be cut or refused,
+// and the driver would quote it in the error.
+func driverDSN(uri *url.URL) string {
 	passwd, _ := uri.User.Password()
-	dsn := fmt.Sprintf("%s:%s@%s%s?%s", uri.User.Username(), passwd, uri.Host, uri.Path, uri.RawQuery)
-	if uri.Scheme != schemeMysql {
-		dsn = uri.Scheme + "://" + dsn
+	if uri.Scheme == schemeMysql {
+		return fmt.Sprintf("%s:%s@%s%s?%s", uri.User.Username(), passwd, uri.Host, uri.Path, uri.RawQuery)
 	}
-	return openDB(uri.Scheme, dsn, logMode)
+	return (&url.URL{
+		Scheme:   uri.Scheme,
+		User:     url.UserPassword(uri.User.Username(), passwd),
+		Host:     uri.Host,
+		Path:     uri.Path,
+		RawQuery: uri.RawQuery,
+	}).String()
 }
 
 // openDB opens a pool for a registered database/sql driver, wrapped with the
 // statement logger when logMode is set.
-func openDB(driverName, dsn, logMode string) (*sql.DB, error) {
+func openDB(driverName, dsn, logMode string, limits poolLimits) (*sql.DB, error) {
 	db, err := sql.Open(driverName, dsn)
 	if err != nil {
 		return nil, err
 	}
 	if logMode == "" {
+		limits.apply(db)
 		return db, nil
 	}
 	logLevelMap := map[string]sqldblogger.Level{
@@ -183,9 +212,11 @@ func openDB(driverName, dsn, logMode string) (*sql.DB, error) {
 	}
 	driver := db.Driver()
 	_ = db.Close() // only needed to obtain the driver
-	return sqldblogger.OpenDriver(dsn, driver, &sqlLogger{
+	db = sqldblogger.OpenDriver(dsn, driver, &sqlLogger{
 		Level: logLevel,
-	}), nil
+	})
+	limits.apply(db)
+	return db, nil
 }
 
 type sqlLogger struct {
@@ -229,14 +260,12 @@ func (s *SQL) EnsureDatabase(ctx context.Context) error {
 		return status.Error(codes.FailedPrecondition, "EnsureDatabase needs an address, and a handle of Over has none")
 	}
 	s.uri.Path = "/"
-	sqlDB, err := newSQLClient(s.uri, s.logMode)
+	sqlDB, err := newSQLClient(s.uri, s.logMode, poolLimits{}) // for this one statement
 	if err != nil {
 		return err
 	}
+	defer func() { _ = sqlDB.Close() }()
 	_, err = sqlDB.ExecContext(ctx, GenerateDBScheme(s.dbName))
-	if err != nil {
-		return err
-	}
 	return err
 }
 
