@@ -15,6 +15,8 @@ func TestRedact(t *testing.T) {
 		"postgres://app:s3cret@host/db":            "postgres://app:xxxxx@host/db",
 		"postgres://host/db?user=a&password=s3cre": "postgres://host/db?user=a&password=xxxxx",
 		"dns://host:80?timeout=5s":                 "dns://host:80?timeout=5s",
+		"https://host/t?id=1&CorpSecret=s3cret":    "https://host/t?id=1&CorpSecret=xxxxx",
+		"/t?refresh_token=s3cret&client_id=a":      "/t?refresh_token=xxxxx&client_id=a",
 		"postgres://app:s3/cret@host/db":           "postgres://xxxxx",
 		"s3cret\x7f":                               "xxxxx",
 	} {

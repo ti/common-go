@@ -118,6 +118,7 @@ Rows W12 to W14 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#55-no-cre
 
 - **An address that cannot be parsed was in the error with its password**, wherever a client is opened without `dependencies.Init`: `database.New`, `sql.New`, `mock.New`, `broker.New`, `mqlru.New`, `http.New` and its `proxy=`, `oidc.ParseURI`, `grpcmux.NewClient` and `grpcmux.NewClientConn`. A password with a `%` that is not escaped is enough for that. The error is `uri.ErrInvalid` now, as it already was for `redis.New` and `mongo.New`. **What to do:** nothing, unless you look for a `*url.Error` in it.
 - **The error for an HTTP answer that cannot be decoded had the whole answer in it**, a token or personal data included. `dependencies/http` names its length, status and content type instead, and the place where the decoder stopped. **What to do:** where you have looked for the answer in the error, set `logBody=true` on the client, or decode a `*[]byte` yourself.
+- **The error for a request of `dependencies/http` that got no answer had the whole address in it**, and with it a `client_secret`, an `access_token` or the signature of a link in the query. The query is left out (`Get "https://host/token?…": dial tcp …`); it is still a `*url.Error` with the same cause. With `log=true` the field `params` of the request line has `xxxxx` for every parameter with `password`, `passwd`, `secret` or `token` in its name, and so has every address that `uri.Redact` writes. **What to do:** nothing, unless you read the query out of the error or the log.
 
 ### Fixed
 

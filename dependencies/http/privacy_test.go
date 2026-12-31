@@ -1,11 +1,14 @@
 package http
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -129,5 +132,47 @@ func TestSpanNameHasNoQuery(t *testing.T) {
 	}
 	if !slices.Contains(names, "/users") || strings.Contains(strings.Join(names, " "), "?") {
 		t.Errorf("the spans are %q, want /users among them and no query", names)
+	}
+}
+
+// TestErrorHasNoQuery: a token endpoint that takes the client's secret in the
+// query, or a signed link, that cannot be reached.
+func TestErrorHasNoQuery(t *testing.T) {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", closed.URL+"/next?access_token=s3cret-value")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer redirect.Close()
+	h, err := New(t.Context(), closed.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const query = "?client_secret=s3cret-value"
+	for name, address := range map[string]string{
+		"whole address":     closed.URL + "/token" + query,
+		"path":              "/token" + query,
+		"redirect":          redirect.URL + "/",
+		"not an address":    closed.URL + "/%zz" + query,
+		"password and port": "http://user:s3cret-value@host:port/" + query,
+	} {
+		_, errDownload := h.Download(t.Context(), address, io.Discard)
+		for call, err := range map[string]error{
+			"Request": h.Request(t.Context(), http.MethodGet, address, nil, nil, nil), "Download": errDownload,
+		} {
+			if err == nil || strings.Contains(err.Error(), "s3cret-value") {
+				t.Errorf("%s, %s: %v", name, call, err)
+			}
+			if _, ok := errors.AsType[*url.Error](err); !ok {
+				t.Errorf("%s, %s: %T is no *url.Error any more", name, call, err)
+			}
+		}
+	}
+	// The cause is still there for whoever asks what has happened.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err = h.Request(ctx, http.MethodGet, "/token"+query, nil, nil, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("a canceled request: %v", err)
 	}
 }

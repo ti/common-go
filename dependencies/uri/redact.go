@@ -14,8 +14,15 @@ const (
 	minPassword = 4
 )
 
-// secretKeys are the query parameters whose values are credentials.
-var secretKeys = []string{"password", "passwd", "secret", "client_secret", "token", "access_token"}
+// secretWords are what the name of a query parameter has in it when its value is
+// a credential. Whole names would miss the ones that other APIs have invented:
+// refresh_token, corpsecret, X-Amz-Security-Token.
+var secretWords = []string{"password", "passwd", "secret", "token"}
+
+func isSecret(key string) bool {
+	key = strings.ToLower(key)
+	return slices.ContainsFunc(secretWords, func(word string) bool { return strings.Contains(key, word) })
+}
 
 // ErrInvalid is a URI that cannot be parsed. The text of the parser is left
 // out: it quotes the URI, and with it the password.
@@ -37,7 +44,7 @@ func Redact(raw string) string {
 		pairs := strings.Split(u.RawQuery, "&")
 		for i, pair := range pairs {
 			key, _, ok := strings.Cut(pair, "=")
-			if ok && slices.Contains(secretKeys, strings.ToLower(key)) {
+			if ok && isSecret(key) {
 				pairs[i] = key + "=" + redacted
 			}
 		}

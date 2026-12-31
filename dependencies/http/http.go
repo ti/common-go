@@ -372,6 +372,7 @@ func (h *HTTP) Request(ctx context.Context, method,
 	var resp *http.Response
 	resp, tryTimes, err = h.request(ctx, method, httpRequestURL, header, reqBody)
 	if err != nil {
+		err = withoutQuery(err)
 		return err
 	}
 	defer func() {
@@ -431,7 +432,7 @@ func (h *HTTP) readResponse(resp *http.Response) ([]byte, error) {
 func (h *HTTP) getRequestURI(ctx context.Context, header http.Header, path string) (string, error) {
 	requestURI, err := url.Parse(path)
 	if err != nil {
-		return "", err
+		return "", withoutQuery(err)
 	}
 	_ = header
 	requestURI, err = resolveURL(ctx, requestURI)
@@ -439,6 +440,24 @@ func (h *HTTP) getRequestURI(ctx context.Context, header http.Header, path strin
 		return "", err
 	}
 	return requestURI.String(), nil
+}
+
+// withoutQuery takes the query out of the address in an error of net/http, and
+// the password too when the address could not be parsed. The error goes to logs
+// and often to the caller of an RPC, and the query of a token endpoint, or of a
+// signed link, is a credential. It stays a *url.Error with the same cause.
+func withoutQuery(err error) error {
+	e, ok := errors.AsType[*url.Error](err)
+	if !ok {
+		return err
+	}
+	address, _, cut := strings.Cut(e.URL, "?")
+	if e.Op == "parse" {
+		address = depuri.Redact(address)
+	} else if cut {
+		address += "?…"
+	}
+	return &url.Error{Op: e.Op, URL: address, Err: e.Err}
 }
 
 // Download the file
@@ -456,11 +475,11 @@ func (h *HTTP) Download(ctx context.Context, downloadURL string, writer io.Write
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
-		return 0, err
+		return 0, withoutQuery(err)
 	}
 	resp, _, errGet := h.retry.do(req, h.clientFor(ctx).Do)
 	if errGet != nil {
-		return 0, errGet
+		return 0, withoutQuery(errGet)
 	}
 	defer func() {
 		_ = resp.Body.Close()
@@ -535,7 +554,7 @@ func (h *HTTP) onRequestClose(ctx context.Context,
 		}
 		if i := strings.Index(path, "?"); i > 1 {
 			logData["action"] = method + ":" + path[0:i]
-			logData["params"] = path[i+1:]
+			_, logData["params"], _ = strings.Cut(depuri.Redact(path), "?")
 		} else {
 			logData["action"] = method + ":" + path
 		}
