@@ -34,10 +34,7 @@ func init() {
 		if regionIDStr != "" {
 			regionID, err := strconv.Atoi(regionIDStr)
 			if err == nil && regionID > 0 {
-				// Limits: Up to 99 nodes per region.
-				// region_0: 0-99
-				// region_1: 100-199
-				nodeNumber = int64(regionID*NodesPerRegion) + nodeNumber
+				nodeNumber = regionNode(regionID, nodeNumber)
 			}
 		}
 
@@ -47,6 +44,23 @@ func init() {
 			slog.Warn("failed to initialize snowflake node, ID generation will fail", "node", nodeNumber, "error", initErr)
 		}
 	})
+}
+
+// regionNode returns the node number of a pod in a region: 100 numbers for each,
+// from 100*regionID on (NodesPerRegion).
+//
+//	region_0: 0-99
+//	region_1: 100-199
+//
+// The number of a pod without an ordinal in its name is a hash of the name, up to
+// 1022, so it is beyond those 100 and the sum can be beyond MaxNodeNumber, where
+// there is no node and ID returned 0. The sum starts again at 0 then. Pods of one
+// region that had different numbers still do, which a hash into the 100 numbers of
+// the region would not keep, and a sum that is a node number stays as it is: the
+// ids of a pod must not change with an update of this package.
+func regionNode(regionID int, nodeNumber int64) int64 {
+	const nodes = MaxNodeNumber + 1
+	return (int64(regionID%nodes)*NodesPerRegion + nodeNumber) % nodes
 }
 
 // ID generates a new snowflake ID.

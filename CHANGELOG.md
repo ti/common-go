@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Snowflake: every pod has a node](#snowflake-every-pod-has-a-node-unreleased) | unreleased | 2026-12-31 |
 | [MongoDB: the different values of a field](#mongodb-the-different-values-of-a-field-unreleased) | unreleased | 2026-12-31 |
 | [HTTP client: no ids in metrics and span names](#http-client-no-ids-in-metrics-and-span-names-unreleased) | unreleased | 2026-12-31 |
 | [No credentials and no content in errors](#no-credentials-and-no-content-in-errors-unreleased) | unreleased | 2026-12-31 |
@@ -75,6 +76,14 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Snowflake: every pod has a node (unreleased)
+
+Row W20 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#58-snowflake-every-pod-has-a-node).
+
+### Fixed
+
+- **`snowflake.ID` returned 0 on some pods when `REGION_ID` is set.** The node number of a pod is 100 for each region and the ordinal of the pod, or a hash of its name up to 1022 when it has none (a Deployment). The sum was often beyond 1023, where there is no node: with `REGION_ID=1` for one pod of ten, with `9` for nine of ten. All that was in the log was a warning at the start and an error with every call. The sum starts again at 0 now. A pod that had a node keeps it. **What to do:** where `REGION_ID` is set, look for records with the id 0.
 
 ## MongoDB: the different values of a field (unreleased)
 
