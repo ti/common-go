@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [MongoDB: the different values of a field](#mongodb-the-different-values-of-a-field-unreleased) | unreleased | 2026-12-31 |
 | [HTTP client: no ids in metrics and span names](#http-client-no-ids-in-metrics-and-span-names-unreleased) | unreleased | 2026-12-31 |
 | [No credentials and no content in errors](#no-credentials-and-no-content-in-errors-unreleased) | unreleased | 2026-12-31 |
 | [SQL: the pool, passwords and page tokens](#sql-the-pool-passwords-and-page-tokens-unreleased) | unreleased | 2026-12-31 |
@@ -74,6 +75,22 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## MongoDB: the different values of a field (unreleased)
+
+Rows W17 to W19 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#57-mongodb-the-different-values-of-a-field).
+
+### Security
+
+- **`StreamQuery` with a `PageField` that the records do not have was a panic** as soon as there was a full page, and the field often comes from a request. It is `INVALID_ARGUMENT`. The name may be in any case (`offset` for the field `Offset`), as the query has it. **What to do:** nothing.
+
+### Fixed
+
+- **`PageQuery` with `"$field"` works with every type of value.** The values were put together as JSON by hand. A small integer (`int32`), a bool, a time, an `ObjectID` or null as the first one was an error, values of different types were a panic, and a text with a quote or a backslash was an error or another text. The error had all values in it; it has the type of the one that does not fit now. **What to do:** nothing.
+
+### Performance
+
+- `PageQuery` with `"$field"` took a time that grew with the square of the number of values: 200,000 took two minutes, and take less than a second. `Exist` asks for the `_id` of a record, not for all of it.
 
 ## HTTP client: no ids in metrics and span names (unreleased)
 

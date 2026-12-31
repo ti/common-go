@@ -446,7 +446,8 @@ func (m *Mongo) Exist(ctx context.Context, table string, conds database.C) (bool
 	if err != nil {
 		return false, err
 	}
-	err = col.FindOne(ctx, filter).Err()
+	// The answer is whether there is one, so the record stays where it is.
+	err = col.FindOne(ctx, filter, options.FindOne().SetProjection(bson.D{{Key: docID, Value: 1}})).Err()
 	if IsNotFoundError(err) {
 		return false, nil
 	}

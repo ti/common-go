@@ -156,7 +156,10 @@ func decodeData[T any](ctx context.Context, mgo *Mongo, in *database.StreamQuery
 				if in.PageField == docID {
 					pageToken.PageLastValue = getDocObjectIDFromCursor(last)
 				} else {
-					pageToken.PageLastValue = getFiledByName(lastResult, in.PageField)
+					var err error
+					if pageToken.PageLastValue, err = getFiledByName(lastResult, in.PageField); err != nil {
+						return err
+					}
 				}
 			}
 			break
@@ -171,7 +174,9 @@ func decodeData[T any](ctx context.Context, mgo *Mongo, in *database.StreamQuery
 			if in.PageField == docID {
 				pageToken.PageFirstValue = getDocObjectIDFromCursor(cur)
 			} else {
-				pageToken.PageFirstValue = getFiledByName(result, in.PageField)
+				if pageToken.PageFirstValue, err = getFiledByName(result, in.PageField); err != nil {
+					return err
+				}
 			}
 		} else {
 			last = cur
@@ -217,8 +222,25 @@ func getDocObjectIDFromCursor(cur *mongo.Cursor) bson.ObjectID {
 	return bson.ObjectID{}
 }
 
-func getFiledByName(src any, field string) any {
-	return reflect.Indirect(reflect.ValueOf(src)).FieldByName(field).Interface()
+// getFiledByName returns the value of the field of a record that the pages are
+// sorted by. The name is that of the Go field, in any case, because the query
+// sorts by the name in lower case. It often comes from a request, so one that the
+// record does not have is INVALID_ARGUMENT and no panic.
+func getFiledByName(src any, field string) (any, error) {
+	v := reflect.Indirect(reflect.ValueOf(src))
+	if v.Kind() == reflect.Struct {
+		f, ok := v.Type().FieldByName(field)
+		if !ok {
+			f, ok = v.Type().FieldByNameFunc(func(name string) bool { return strings.EqualFold(name, field) })
+		}
+		if ok && f.IsExported() {
+			// Fails for a field of an embedded pointer that is nil.
+			if value, err := v.FieldByIndexErr(f.Index); err == nil {
+				return value.Interface(), nil
+			}
+		}
+	}
+	return nil, status.Errorf(codes.InvalidArgument, "page field %q: a record has no such field", field)
 }
 
 // String page token as string
