@@ -43,10 +43,11 @@ func (t *redactedSpan) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// spanName is the name of the span around a request: its path, or the address
-// when it has one of its own. It has no query, which can hold a token or an id,
-// because the name is what a backend groups by.
-func spanName(path string) string {
+// plainPath is what a request is called in the name of the span around it and in
+// the http_path label of the metrics: its path, or the address when it has one of
+// its own. It has no query and no fragment, which can hold a token or an id,
+// because these names are what a backend groups by.
+func plainPath(path string) string {
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
 		path = path[:i]
 	}

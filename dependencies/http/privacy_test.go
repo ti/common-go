@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -68,6 +69,34 @@ func TestUnreadableAnswerIsNotQuoted(t *testing.T) {
 	}
 }
 
+// handledPaths returns the calls of the client of address for each http_path, and
+// how many series the two metrics have for them.
+func handledPaths(t *testing.T, address string) (counts map[string]float64, series int) {
+	t.Helper()
+	families, err := prom.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts = map[string]float64{}
+	for _, family := range families {
+		if name := family.GetName(); name != "http_client_handled_total" && name != "http_client_handling_seconds" {
+			continue
+		}
+		for _, m := range family.GetMetric() {
+			labels := map[string]string{}
+			for _, l := range m.GetLabel() {
+				labels[l.GetName()] = l.GetValue()
+			}
+			if labels["http_service"] != strings.TrimPrefix(address, "http://") {
+				continue
+			}
+			series++
+			counts[labels["http_path"]] += m.GetCounter().GetValue() // 0 for the histogram
+		}
+	}
+	return counts, series
+}
+
 // Ids in paths do not make a series each, for ever.
 func TestMetricPathsHaveAnEnd(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
@@ -86,35 +115,42 @@ func TestMetricPathsHaveAnEnd(t *testing.T) {
 	}
 	get("/users?page=2") // has a label, and keeps it
 
-	counts := map[string]float64{}
-	families, err := prom.DefaultGatherer.Gather()
-	if err != nil {
-		t.Fatal(err)
-	}
-	series := 0
-	for _, family := range families {
-		if name := family.GetName(); name != "http_client_handled_total" && name != "http_client_handling_seconds" {
-			continue
-		}
-		for _, m := range family.GetMetric() {
-			labels := map[string]string{}
-			for _, l := range m.GetLabel() {
-				labels[l.GetName()] = l.GetValue()
-			}
-			if labels["http_service"] != strings.TrimPrefix(server.URL, "http://") {
-				continue
-			}
-			series++
-			if m.GetCounter() != nil {
-				counts[labels["http_path"]] += m.GetCounter().GetValue()
-			}
-		}
-	}
+	counts, series := handledPaths(t, server.URL)
 	if len(counts) != maxMetricPaths+1 || series != 2*(maxMetricPaths+1) {
 		t.Errorf("%d paths have %d values and %d series, want %d values", calls+1, len(counts), series, maxMetricPaths+1)
 	}
 	if counts["/users"] != 2 || counts["/users/0"] != 1 || counts[otherPaths] != calls-maxMetricPaths+1 {
 		t.Errorf("/users %v, /users/0 %v, other %v", counts["/users"], counts["/users/0"], counts[otherPaths])
+	}
+}
+
+// The path of a request can be a whole address, with a password in it. The
+// metrics have neither that nor the fragment, and one series for the address.
+func TestMetricPathHasNoCredentials(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	h := newTestClient(t, server.URL)
+	host := strings.TrimPrefix(server.URL, "http://")
+	for _, path := range []string{
+		"http://me:s3cret-1@" + host + "/t?token=s3cret#access_token=s3cret-1",
+		"http://me:s3cret-2@" + host + "/t#access_token=s3cret-2",
+		server.URL + "/t?token=s3cret",
+		"/t#access_token=s3cret",
+		"/t?token=s3cret",
+		"/users/a:b@c/%7Eme/ü", // an ordinary path stays as it is written
+	} {
+		if err := h.Request(t.Context(), http.MethodGet, path, nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string]float64{
+		"http://me:xxxxx@" + host + "/t": 2,
+		server.URL + "/t":                1,
+		"/t":                             2,
+		"/users/a:b@c/%7Eme/ü":           1,
+	}
+	if counts, series := handledPaths(t, server.URL); !maps.Equal(counts, want) || series != 2*len(want) {
+		t.Errorf("the metrics have %d series for the paths %v, want %v", series, counts, want)
 	}
 }
 
