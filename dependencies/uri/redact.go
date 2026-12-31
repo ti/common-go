@@ -14,16 +14,35 @@ const (
 	minPassword = 4
 )
 
-// secretKeys are the query parameters whose values are credentials.
-var secretKeys = []string{"password", "passwd", "secret", "client_secret", "token", "access_token"}
+// The value of a query parameter is a credential when one of secretWords is
+// anywhere in its name (refresh_token, corpsecret, X-Amz-Signature), or when the
+// name is one of secretNames. Those are too short to be looked for in a name:
+// keyword, country_code and design are none.
+var (
+	secretWords = []string{"password", "passwd", "secret", "token", "signature", "assertion"}
+	secretNames = []string{
+		"key", "api_key", "apikey", "sig", "sign", "ticket",
+		"code", "js_code", "auth_code", "code_verifier",
+	}
+)
+
+func isSecret(key string) bool {
+	if name, err := url.QueryUnescape(key); err == nil {
+		key = name
+	}
+	key = strings.ToLower(key)
+	return slices.Contains(secretNames, key) ||
+		slices.ContainsFunc(secretWords, func(word string) bool { return strings.Contains(key, word) })
+}
 
 // ErrInvalid is a URI that cannot be parsed. The text of the parser is left
 // out: it quotes the URI, and with it the password.
 var ErrInvalid = errors.New("invalid URI")
 
 // Redact returns raw without its credentials, for messages: the password of the
-// user part and the values of query parameters such as password and token. Of a
-// URI that cannot be parsed only the scheme is left.
+// user part, the values of query parameters such as password, token and code,
+// and the fragment, which is where an OAuth answer has its token. Of a URI that
+// cannot be parsed only the scheme is left.
 func Redact(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -37,11 +56,14 @@ func Redact(raw string) string {
 		pairs := strings.Split(u.RawQuery, "&")
 		for i, pair := range pairs {
 			key, _, ok := strings.Cut(pair, "=")
-			if ok && slices.Contains(secretKeys, strings.ToLower(key)) {
+			if ok && isSecret(key) {
 				pairs[i] = key + "=" + redacted
 			}
 		}
 		u.RawQuery = strings.Join(pairs, "&")
+	}
+	if u.Fragment != "" {
+		u.Fragment, u.RawFragment = redacted, ""
 	}
 	return u.Redacted()
 }
