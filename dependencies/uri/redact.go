@@ -19,7 +19,7 @@ const (
 // name is one of secretNames. Those are too short to be looked for in a name:
 // keyword, country_code and design are none.
 var (
-	secretWords = []string{"password", "passwd", "secret", "token", "signature", "assertion"}
+	secretWords = []string{"password", "passwd", "secret", "token", "signature", "assertion", "credential"}
 	secretNames = []string{
 		"key", "api_key", "apikey", "sig", "sign", "ticket",
 		"code", "js_code", "auth_code", "code_verifier",
