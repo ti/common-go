@@ -8,6 +8,8 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	depuri "github.com/ti/common-go/dependencies/uri"
 )
 
 // Broker broker for message queue.
@@ -79,7 +81,7 @@ type NewMQ func(ctx context.Context, u *url.URL) (MQ, error)
 func New(ctx context.Context, uri string) (*Broker, error) {
 	u, err := url.Parse(uri)
 	if err != nil {
-		return nil, err
+		return nil, depuri.RedactError(err, uri)
 	}
 	b := &Broker{}
 	return b, b.Init(ctx, u)

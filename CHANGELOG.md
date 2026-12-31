@@ -8,6 +8,8 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [HTTP client: no ids in metrics and span names](#http-client-no-ids-in-metrics-and-span-names-unreleased) | unreleased | 2026-12-31 |
+| [No credentials and no content in errors](#no-credentials-and-no-content-in-errors-unreleased) | unreleased | 2026-12-31 |
 | [SQL: the pool, passwords and page tokens](#sql-the-pool-passwords-and-page-tokens-unreleased) | unreleased | 2026-12-31 |
 | [Authentication of every path and method](#authentication-of-every-path-and-method-unreleased) | unreleased | 2026-12-31 |
 | [Dependency refresh](#dependency-refresh-unreleased) | unreleased | 2026-12-31 |
@@ -72,6 +74,28 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## HTTP client: no ids in metrics and span names (unreleased)
+
+Rows W15 and W16 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#56-http-client-no-ids-in-metrics-and-span-names); the guide is [docs/guides/http-client.md](docs/guides/http-client.md#uri-parameters).
+
+### Fixed
+
+- **An id in a path made a metric of its own, for ever.** `http_client_handled_total` and `http_client_handling_seconds` have the path as a label, so a client of `/users/{id}` had a counter and a histogram for each user, in its own memory and in that of Prometheus. The label has at most 200 values per client now, and the paths after them count as `other`. **What to do:** nothing with fewer paths. With more, `other` in a dashboard is what does not fit.
+- **The name of a client span had the query in it** (`?tracing=true`), with tokens and ids. It is the path alone. **What to do:** update a filter that matches such a name.
+
+## No credentials and no content in errors (unreleased)
+
+Rows W12 to W14 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#55-no-credentials-and-no-content-in-errors).
+
+### Security
+
+- **An address that cannot be parsed was in the error with its password**, wherever a client is opened without `dependencies.Init`: `database.New`, `sql.New`, `mock.New`, `broker.New`, `mqlru.New`, `http.New` and its `proxy=`, `oidc.ParseURI`, `grpcmux.NewClient` and `grpcmux.NewClientConn`. A password with a `%` that is not escaped is enough for that. The error is `uri.ErrInvalid` now, as it already was for `redis.New` and `mongo.New`. **What to do:** nothing, unless you look for a `*url.Error` in it.
+- **The error for an HTTP answer that cannot be decoded had the whole answer in it**, a token or personal data included. `dependencies/http` names its length, status and content type instead, and the place where the decoder stopped. **What to do:** where you have looked for the answer in the error, set `logBody=true` on the client, or decode a `*[]byte` yourself.
+
+### Fixed
+
+- **`mqlru.New` with a broker and without a topic (`kafka://host:9092`) was a panic.** It is an error at the start that says what is missing, also for `kafka://host:9092/`, which subscribed to a topic without a name.
 
 ## SQL: the pool, passwords and page tokens (unreleased)
 

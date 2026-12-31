@@ -31,6 +31,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 
+	depuri "github.com/ti/common-go/dependencies/uri"
 	"github.com/ti/common-go/graceful"
 	"github.com/ti/common-go/grpcmux/logging"
 )
@@ -42,7 +43,7 @@ func NewClient[T any](ctx context.Context, uri string, pbNewXxxClient func(cc gr
 	var u *url.URL
 	u, err = url.Parse(uri)
 	if err != nil {
-		err = fmt.Errorf("parse grpc uri %s error for %w", uri, err)
+		err = fmt.Errorf("parse grpc uri %s error for %w", depuri.Redact(uri), depuri.RedactError(err, uri))
 		return
 	}
 	return NewClientWithURL(ctx, u, pbNewXxxClient, opts...)
@@ -68,7 +69,7 @@ func NewClientWithURL[T any](ctx context.Context, uri *url.URL, pbNewXxxClient f
 func NewClientConn(ctx context.Context, uri string, opts ...grpc.DialOption) (grpc.ClientConnInterface, error) {
 	u, err := url.Parse(uri)
 	if err != nil {
-		return nil, fmt.Errorf("parse grpc uri %s error for %w", uri, err)
+		return nil, fmt.Errorf("parse grpc uri %s error for %w", depuri.Redact(uri), depuri.RedactError(err, uri))
 	}
 	return NewClientConnWithURI(ctx, u, opts...)
 }

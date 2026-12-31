@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/ti/common-go/dependencies/database"
+	depuri "github.com/ti/common-go/dependencies/uri"
 )
 
 func init() {
@@ -46,7 +47,7 @@ func New(ctx context.Context, uri string) (*Mock, error) {
 	m := &Mock{}
 	u, err := url.Parse(uri)
 	if err != nil {
-		return nil, err
+		return nil, depuri.RedactError(err, uri)
 	}
 	return m, m.Init(ctx, u)
 }

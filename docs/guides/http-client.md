@@ -22,6 +22,7 @@ As a dependency field: `Users *dephttp.HTTP` with `users: http://users.svc:8080?
 - **Request body** (`reqData`): `[]byte` and `string` are sent as is; a `proto.Message` is encoded with protojson (proto names; `emitUnpopulated=true` to include zero values); anything else is JSON-encoded with `encoding/json` and `Content-Type: application/json` is set.
 - **Response** (`respDataPtr`): `*string` or `*[]byte` receive the raw body; a `proto.Message` is decoded with protojson (unknown fields ignored); anything else is decoded with `encoding/json` (field names matched case-insensitively, as usual for third-party JSON). `nil` discards the body.
 - **Status**: a non-2xx response returns `status.Error(codes.Code(httpStatus), ...)`, so `status.Code(err)` is the HTTP status number.
+- **An answer that cannot be decoded** is an error with its length, status, content type and the place, and without its content: errors end up in logs. `errors.AsType` finds the error of the decoder. `logBody=true` shows the body.
 
 `Download(ctx, url, w)` streams a GET response into a writer. `Client()` returns the underlying `*http.Client`, which does not retry ([below](#retries-for-an-httpclient-of-your-own)).
 
@@ -39,7 +40,7 @@ As a dependency field: `Users *dephttp.HTTP` with `users: http://users.svc:8080?
 | `h2c=true` | off | HTTP/2 without TLS (prior knowledge) for `http://` URLs |
 | `tracing=true` | off | OpenTelemetry client spans |
 | `log=true`, `logBody=true` | off | Access log, with bodies (truncated to 2 KiB) |
-| `metrics=false` | on | Prometheus `http_client_handled_total` and `http_client_handling_seconds` (labels: scheme, host, path without query, status) |
+| `metrics=false` | on | Prometheus `http_client_handled_total` and `http_client_handling_seconds` (labels: scheme, host, path without query, status). The path label has at most 200 values per client; the paths after them count as `other`, so ids in a path do not make a series each |
 | `emitUnpopulated=true` | off | Include zero values in proto request bodies |
 | `bufSize=N` | 96 KiB | `Download` buffer size |
 | `maxResponse=N` | no limit | The most bytes `Request` reads of an answer ([below](#large-answers)). Not a number, or negative: `New` fails |
