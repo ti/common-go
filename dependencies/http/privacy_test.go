@@ -1,6 +1,7 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ti/common-go/log"
 
 	prom "github.com/prometheus/client_golang/prometheus"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -140,8 +143,17 @@ func TestSpanNameHasNoQuery(t *testing.T) {
 func TestErrorHasNoQuery(t *testing.T) {
 	closed := httptest.NewServer(http.NotFoundHandler())
 	closed.Close()
-	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Location", closed.URL+"/next?access_token=s3cret-value")
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Location", map[string]string{
+			"/":         closed.URL + "/next?access_token=s3cret-value",
+			"/fragment": closed.URL + "/next#access_token=s3cret-value",
+			// net/http quotes a Location that it cannot parse in the cause of its error.
+			"/bad":          "http://h/%zz?access_token=s3cret-value",
+			"/bad-relative": "/%zz?access_token=s3cret-value",
+			"/bad-quote":    `http://h/%zz?a="&access_token=s3cret-value`,
+			"/bad-fragment": "http://h/%zz#access_token=s3cret-value",
+			"/bad-password": "http://user:s3cret-value@h/%zz",
+		}[r.URL.Path])
 		w.WriteHeader(http.StatusFound)
 	}))
 	defer redirect.Close()
@@ -153,7 +165,14 @@ func TestErrorHasNoQuery(t *testing.T) {
 	for name, address := range map[string]string{
 		"whole address":     closed.URL + "/token" + query,
 		"path":              "/token" + query,
+		"fragment":          closed.URL + "/token#access_token=s3cret-value",
 		"redirect":          redirect.URL + "/",
+		"redirect fragment": redirect.URL + "/fragment",
+		"bad Location":      redirect.URL + "/bad",
+		"relative Location": redirect.URL + "/bad-relative",
+		"quote in Location": redirect.URL + "/bad-quote",
+		"bad, fragment":     redirect.URL + "/bad-fragment",
+		"bad, password":     redirect.URL + "/bad-password",
 		"not an address":    closed.URL + "/%zz" + query,
 		"password and port": "http://user:s3cret-value@host:port/" + query,
 	} {
@@ -174,5 +193,36 @@ func TestErrorHasNoQuery(t *testing.T) {
 	cancel()
 	if err = h.Request(ctx, http.MethodGet, "/token"+query, nil, nil, nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("a canceled request: %v", err)
+	}
+}
+
+// TestLogHasNoCredentials: the line of a request with log=true, for the calls
+// that have a credential in the address.
+func TestLogHasNoCredentials(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	h, err := New(t.Context(), server.URL+"?log=true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := strings.TrimPrefix(server.URL, "http://")
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	t.Cleanup(func() { log.SetOutput(io.Discard) })
+	for address, want := range map[string]string{
+		server.URL + "/sns/jscode2session?appid=a&secret=s3cret-value&js_code=s3cret-value": "appid=a&secret=xxxxx&js_code=xxxxx",
+		"/getuserinfo?access_token=s3cret-value&code=s3cret-value&country_code=86":          "country_code=86",
+		"/object?X-Amz-Date=20261231&X-Amz-Signature=s3cret-value":                          "X-Amz-Date=20261231",
+		"http://user:s3cret-value@" + host + "/path?a=1":                                    "/path",
+		"http://user:s3cret-value@" + host + "/path":                                        "/path",
+	} {
+		out.Reset()
+		if err = h.Request(t.Context(), http.MethodGet, address, nil, nil, nil); err != nil {
+			t.Errorf("%s: %v", address, err)
+		}
+		line := strings.ReplaceAll(out.String(), `\u0026`, "&")
+		if strings.Contains(line, "s3cret-value") || !strings.Contains(line, want) {
+			t.Errorf("%s: %s; want it with %s", address, line, want)
+		}
 	}
 }

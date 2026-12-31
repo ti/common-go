@@ -14,14 +14,25 @@ const (
 	minPassword = 4
 )
 
-// secretWords are what the name of a query parameter has in it when its value is
-// a credential. Whole names would miss the ones that other APIs have invented:
-// refresh_token, corpsecret, X-Amz-Security-Token.
-var secretWords = []string{"password", "passwd", "secret", "token"}
+// The value of a query parameter is a credential when one of secretWords is
+// anywhere in its name (refresh_token, corpsecret, X-Amz-Signature), or when the
+// name is one of secretNames. Those are too short to be looked for in a name:
+// keyword, country_code and design are none.
+var (
+	secretWords = []string{"password", "passwd", "secret", "token", "signature", "assertion"}
+	secretNames = []string{
+		"key", "api_key", "apikey", "sig", "sign", "ticket",
+		"code", "js_code", "auth_code", "code_verifier",
+	}
+)
 
 func isSecret(key string) bool {
+	if name, err := url.QueryUnescape(key); err == nil {
+		key = name
+	}
 	key = strings.ToLower(key)
-	return slices.ContainsFunc(secretWords, func(word string) bool { return strings.Contains(key, word) })
+	return slices.Contains(secretNames, key) ||
+		slices.ContainsFunc(secretWords, func(word string) bool { return strings.Contains(key, word) })
 }
 
 // ErrInvalid is a URI that cannot be parsed. The text of the parser is left
@@ -29,8 +40,9 @@ func isSecret(key string) bool {
 var ErrInvalid = errors.New("invalid URI")
 
 // Redact returns raw without its credentials, for messages: the password of the
-// user part and the values of query parameters such as password and token. Of a
-// URI that cannot be parsed only the scheme is left.
+// user part, the values of query parameters such as password, token and code,
+// and the fragment, which is where an OAuth answer has its token. Of a URI that
+// cannot be parsed only the scheme is left.
 func Redact(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -49,6 +61,9 @@ func Redact(raw string) string {
 			}
 		}
 		u.RawQuery = strings.Join(pairs, "&")
+	}
+	if u.Fragment != "" {
+		u.Fragment, u.RawFragment = redacted, ""
 	}
 	return u.Redacted()
 }
