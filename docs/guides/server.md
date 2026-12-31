@@ -103,9 +103,29 @@ Two options exempt routes from auth, on both ports:
 
 Both lists apply together. `WithNoAuthMethods` adds to its list on every call; `WithNoAuthPrefixes` replaces its list. gRPC health, `/healthz` and `/readyz` are always exempt.
 
+An HTTP path with dot segments is exempt only when it is on a list with them and without them. `/public/%2e%2e/admin` begins with `/public/` and means `/admin` to a file server, or to the server behind a reverse proxy, so it needs credentials.
+
+Every HTTP method is authenticated but `OPTIONS` ([below](#cors)), `TRACE` and `CONNECT` too: a file server and a reverse proxy that are mounted with `gs.Handle` serve those like a `GET`.
+
 On HTTP, `?access_token=` is accepted as a bearer token when there is no `Authorization` header (see above for turning that off).
 
 An auth failure is logged with `code` and `error`, on the HTTP port also with the status the client received (`401` for `UNAUTHENTICATED`, `403` for `PERMISSION_DENIED`). One on the gRPC port is counted in `grpc_server_handled_total` too. The HTTP middleware refuses a request before the chain runs, so the metrics do not have it. What an AuthFunc adds with `log.Inject(ctx, ...)` is on the line of the call, on both ports.
+
+## CORS
+
+By default every origin is allowed, and allowed to send credentials: the answer names the origin of the request and has `Access-Control-Allow-Credentials: true`. That suits an API whose callers send a token in the `Authorization` header, which no other website has.
+
+It does not suit a server that knows its callers by what the browser sends by itself: a cookie (one with `SameSite=None`, or any cookie when the page is on another host of the same site), HTTP basic auth, a client certificate, the network the user is in. The script of any website can call such a server for the user who has opened it, and read the answer. Name the origins there:
+
+```yaml
+apis:
+  cors:
+    allowedOrigins: ["https://app.example.com"]
+```
+
+A server with an AuthFunc and without a list writes one line at WARN when it starts, `CORS: any website can call this server ...`. If you want every origin, say so with `allowedOrigins: ["*"]`: the behaviour is the same and the line is gone.
+
+With `CORSConfig{Disabled: true}`, for a gateway that handles CORS, `OPTIONS` is not answered by the middleware. The handler of the path gets it, **without the AuthFunc, without the rate limit and without a line in the access log**, because a preflight has no credentials and a 401 would keep every browser out. RPCs, REST and gateway routes do not run for it. A handler of `gs.Handle` that does not look at the method does: have it refuse `OPTIONS`, register it with a method (`gs.Handle("GET /files/", h)`), or have the gateway answer `OPTIONS` and pass none on.
 
 ## A caller that has gone
 
@@ -180,7 +200,7 @@ Prefer standard codes with `google.rpc.ErrorInfo` details for machine-readable r
 | `WithGRPCUnaryServerInterceptor`, `WithGRPCStreamServerInterceptors` | | Your interceptors |
 | `WithoutHTTPInterceptors()` | chain on | Do not run the chain on HTTP bridges |
 | `WithPreHTTPMiddleWares`, `WithHTTPMiddleWares` | | HTTP middleware before / after the default middleware |
-| `WithCORS(CORSConfig)` | allow all | CORS; `CORSConfig{Disabled: true}` when a proxy handles it |
+| `WithCORS(CORSConfig)` | allow all | CORS, see [above](#cors); `CORSConfig{Disabled: true}` when a proxy handles it |
 | `WithUseCamelCase()` | snake_case | JSON naming ([json-format.md](json-format.md)) |
 | `WithAutoHTTP()` | off | JSON POST route per unary method |
 | `WithTracing()` | off | OpenTelemetry server spans on gRPC and HTTP (not for health probes) and `trace_id`/`span_id` on request logs; export them with [`tracing.Init`](tracing.md) |

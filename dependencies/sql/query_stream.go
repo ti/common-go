@@ -130,6 +130,9 @@ func encodePageToken(first, last int64) string {
 	return base64.RawURLEncoding.EncodeToString(pageTokenBytes)
 }
 
+// maxIDBytes is the most bytes that encodePageToken writes of an id.
+const maxIDBytes = 8
+
 func decodePageToken(src string) (first, last int64, err error) {
 	pageBytes, err := base64.RawURLEncoding.DecodeString(src)
 	if err != nil || len(pageBytes) < 3 {
@@ -138,13 +141,16 @@ func decodePageToken(src string) (first, last int64, err error) {
 	if pageBytes[0] != 1 {
 		return 0, 0, errors.New("invalid page token version")
 	}
-	firstBytesLen := pageBytes[1]
-	if firstBytesLen > 0 {
-		firstBytes := pageBytes[2 : 2+firstBytesLen]
+	// The token comes from the caller, and so does the length in it. It is an int
+	// here: as a byte, 2+254 is 0.
+	firstEnd := 2 + int(pageBytes[1])
+	if firstEnd > len(pageBytes) || firstEnd-2 > maxIDBytes || len(pageBytes)-firstEnd > maxIDBytes {
+		return 0, 0, errors.New("invalid page token")
+	}
+	if firstBytes := pageBytes[2:firstEnd]; len(firstBytes) > 0 {
 		first = (&big.Int{}).SetBytes(firstBytes).Int64()
 	}
-	lastBytes := pageBytes[2+firstBytesLen:]
-	if len(lastBytes) > 0 {
+	if lastBytes := pageBytes[firstEnd:]; len(lastBytes) > 0 {
 		last = (&big.Int{}).SetBytes(lastBytes).Int64()
 	}
 	return

@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/ti/common-go/dependencies/uri"
 )
 
 // URIScheme is the scheme of an auth configuration URI.
@@ -58,7 +60,7 @@ type Config struct {
 func ParseURI(raw string) (Config, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return Config{}, fmt.Errorf("%w: %w", ErrInvalidURI, err)
+		return Config{}, fmt.Errorf("%w: %w", ErrInvalidURI, uri.RedactError(err, raw))
 	}
 
 	return ParseURL(u)

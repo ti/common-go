@@ -27,13 +27,14 @@ db, err := database.New(ctx, "sqlite:///var/lib/app/app.db")
   - `loc=UTC`: time zone used for time values (default: the process's local zone; also passed to the MySQL driver; on SQLite only the zone of the values read back);
   - `compact`: MariaDB-compatible query forms;
   - `bustedIndex`: avoid JSON indexes (MySQL 5.7 and older);
-  - `updateTime=<field>`: says that every write of yours changes this field, so that an `UpdateOne` which changes nothing has found no record. It is `NotFound` then, and `ReplaceOne` inserts. The adapter does not write the field, and a handle of `GetDatabase` or of a transaction does without the option.
+  - `updateTime=<field>`: says that every write of yours changes this field, so that an `UpdateOne` which changes nothing has found no record. It is `NotFound` then, and `ReplaceOne` inserts. The adapter does not write the field, and a handle of `GetDatabase` or of a transaction does without the option;
+  - `maxIdleConns` (16), `connMaxIdleTime` (3m), `maxOpenConns` (no limit): the pool, see [Databases](../../docs/guides/database.md#connection-strings).
 
 The database name in the path is required for queries; `EnsureDatabase` creates it.
 
 ## A pool of your own
 
-`sql.Over(pool, scheme)` is the adapter over a `*sql.DB` that the program has opened itself, for what an address cannot say: a connector that sets an option of the socket, a setting for each connection, a driver that traces.
+`sql.Over(pool, scheme)` is the adapter over a `*sql.DB` that the program has opened itself, for what an address cannot say: a connector that sets an option of the socket, a setting for each connection, a driver that traces. The limits of such a pool are those that the program sets; the defaults of an address do not apply.
 
 ```go
 connector, err := pq.NewConnector(uri)

@@ -8,6 +8,12 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Snowflake: every pod has a node](#snowflake-every-pod-has-a-node-unreleased) | unreleased | 2026-12-31 |
+| [MongoDB: the different values of a field](#mongodb-the-different-values-of-a-field-unreleased) | unreleased | 2026-12-31 |
+| [HTTP client: no ids in metrics and span names](#http-client-no-ids-in-metrics-and-span-names-unreleased) | unreleased | 2026-12-31 |
+| [No credentials and no content in errors](#no-credentials-and-no-content-in-errors-unreleased) | unreleased | 2026-12-31 |
+| [SQL: the pool, passwords and page tokens](#sql-the-pool-passwords-and-page-tokens-unreleased) | unreleased | 2026-12-31 |
+| [Authentication of every path and method](#authentication-of-every-path-and-method-unreleased) | unreleased | 2026-12-31 |
 | [Dependency refresh](#dependency-refresh-unreleased) | unreleased | 2026-12-31 |
 | [A key set without a key](#a-key-set-without-a-key-unreleased) | unreleased | 2026-12-29 |
 | [A field is on a line once](#a-field-is-on-a-line-once-unreleased) | unreleased | 2026-12-29 |
@@ -70,6 +76,84 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Snowflake: every pod has a node (unreleased)
+
+Row W20 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#58-snowflake-every-pod-has-a-node).
+
+### Fixed
+
+- **`snowflake.ID` returned 0 on some pods when `REGION_ID` is set.** The node number of a pod is 100 for each region and the ordinal of the pod, or a hash of its name up to 1022 when it has none (a Deployment). The sum was often beyond 1023, where there is no node: with `REGION_ID=1` for one pod of ten, with `9` for nine of ten. All that was in the log was a warning at the start and an error with every call. The sum starts again at 0 now. A pod that had a node keeps it. **What to do:** where `REGION_ID` is set, look for records with the id 0.
+
+## MongoDB: the different values of a field (unreleased)
+
+Rows W17 to W19 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#57-mongodb-the-different-values-of-a-field).
+
+### Security
+
+- **`StreamQuery` with a `PageField` that the records do not have was a panic** as soon as there was a full page, and the field often comes from a request. It is `INVALID_ARGUMENT`. The name may be in any case (`offset` for the field `Offset`), as the query has it. **What to do:** nothing.
+
+### Fixed
+
+- **`PageQuery` with `"$field"` works with every type of value.** The values were put together as JSON by hand. A small integer (`int32`), a bool, a time, an `ObjectID` or null as the first one was an error, values of different types were a panic, and a text with a quote or a backslash was an error or another text. The error had all values in it; it has the type of the one that does not fit now. **What to do:** nothing.
+
+### Performance
+
+- `PageQuery` with `"$field"` took a time that grew with the square of the number of values: 200,000 took two minutes, and take less than a second. `Exist` asks for the `_id` of a record, not for all of it.
+
+## HTTP client: no ids in metrics and span names (unreleased)
+
+Rows W15 and W16 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#56-http-client-no-ids-in-metrics-and-span-names); the guide is [docs/guides/http-client.md](docs/guides/http-client.md#uri-parameters).
+
+### Fixed
+
+- **An id in a path made a metric of its own, for ever.** `http_client_handled_total` and `http_client_handling_seconds` have the path as a label, so a client of `/users/{id}` had a counter and a histogram for each user, in its own memory and in that of Prometheus. The label has at most 200 values per client now, and the paths after them count as `other`. **What to do:** nothing with fewer paths. With more, `other` in a dashboard is what does not fit.
+- **The name of a client span had the query in it** (`?tracing=true`), with tokens and ids. It is the path alone. **What to do:** update a filter that matches such a name.
+
+## No credentials and no content in errors (unreleased)
+
+Rows W12 to W14 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#55-no-credentials-and-no-content-in-errors).
+
+### Security
+
+- **An address that cannot be parsed was in the error with its password**, wherever a client is opened without `dependencies.Init`: `database.New`, `sql.New`, `mock.New`, `broker.New`, `mqlru.New`, `http.New` and its `proxy=`, `oidc.ParseURI`, `grpcmux.NewClient` and `grpcmux.NewClientConn`. A password with a `%` that is not escaped is enough for that. The error is `uri.ErrInvalid` now, as it already was for `redis.New` and `mongo.New`. **What to do:** nothing, unless you look for a `*url.Error` in it.
+- **The error for an HTTP answer that cannot be decoded had the whole answer in it**, a token or personal data included. `dependencies/http` names its length, status and content type instead, and the place where the decoder stopped. **What to do:** where you have looked for the answer in the error, set `logBody=true` on the client, or decode a `*[]byte` yourself.
+
+### Fixed
+
+- **`mqlru.New` with a broker and without a topic (`kafka://host:9092`) was a panic.** It is an error at the start that says what is missing, also for `kafka://host:9092/`, which subscribed to a topic without a name.
+
+## SQL: the pool, passwords and page tokens (unreleased)
+
+Rows W6 to W11 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#54-sql-the-pool-passwords-and-page-tokens); the guide is [docs/guides/database.md](docs/guides/database.md#connection-strings).
+
+### Security
+
+- **A page token that is none ended the call in a panic.** The token of `StreamQuery` has a length in it that was not checked, and it comes from the caller: `AQoA` was enough. It is `INVALID_ARGUMENT` now. **What to do:** nothing.
+- **A password with `%`, `/`, `?` or `#` in it did not reach PostgreSQL.** The adapter unescaped it and put it into the address of the driver as it was. The driver then cut or refused the address, and quoted it with the password in the error. **What to do:** if you have escaped a password twice to get it through, escape it once.
+
+### Changed
+
+- **The pool keeps 16 idle connections, and closes the ones that nobody has needed for 3 minutes.** It was the default of `database/sql`: two, for good. A service with more calls than that at a time closed a connection after almost every statement and opened another for the next one. `maxIdleConns`, `connMaxIdleTime` and `maxOpenConns` in the URI set other limits, for MySQL, PostgreSQL and SQLite. There is still no limit of open connections unless you set one: a program that needs a second connection while it holds one could wait for ever. A pool of `sql.Over` keeps the limits that the program has given it. **What to do:** compare 16 connections for each replica with what your server allows, and set `maxIdleConns` when that is too many.
+
+### Fixed
+
+- **`postgres://user:pass@host` was a panic.** An address without a path means what the one with `/` means.
+- **`EnsureDatabase` left a connection open.** It opens a pool for its one statement, and closes it now.
+
+## Authentication of every path and method (unreleased)
+
+Rows W2 to W5 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#53-authentication-of-every-path-and-method); the guide is [docs/guides/server.md](docs/guides/server.md#auth).
+
+### Security
+
+- **A path with dot segments was exempt from authentication although it means another one.** `WithNoAuthPrefixes("/public/")` and `WithNoAuthMethods("/public/*")` looked at the path as it is written. `/public/%2e%2e/private/file` begins with `/public/`, and a file server or the server behind a reverse proxy, mounted with `gs.Handle`, serves `/private/file` for it. Such a path needs credentials now, unless it is on a list without its dot segments as well. RPCs were not concerned: their paths are compared as a whole. **What to do:** nothing.
+- **`TRACE` and `CONNECT` were not authenticated.** They went to the handler before the AuthFunc, the rate limit by client IP and the access log, and a handler that does not look at the method serves them like a `GET`: `http.FileServer`, `httputil.ReverseProxy`, any `http.HandlerFunc`. They are requests like the others now. RPCs answer them with 405, as before. **What to do:** nothing.
+
+### Changed
+
+- **A server that authenticates says at the start that every website may call it.** The default for CORS allows every origin, with credentials, so the script of any website can call a server that knows its users by a cookie, and read the answer. The default stays, and one line at WARN names it: `CORS: any website can call this server ...`. **What to do:** name the origins in `cors.allowedOrigins`, or `"*"` when your callers send a token in a header; either ends the line. See [CORS](docs/guides/server.md#cors).
+- The guide says what `CORSConfig{Disabled: true}` leaves to you: an `OPTIONS` request reaches the handler of its path without authentication. **What to do:** have the gateway that handles CORS answer `OPTIONS`, or a handler of `gs.Handle` refuse it.
 
 ## Dependency refresh (unreleased)
 

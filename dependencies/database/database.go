@@ -7,6 +7,8 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	depuri "github.com/ti/common-go/dependencies/uri"
 )
 
 // Database the database interface that support mysql and mongodb
@@ -63,7 +65,7 @@ type Row interface {
 func New(ctx context.Context, uri string) (Database, error) {
 	u, err := url.Parse(uri)
 	if err != nil {
-		return nil, err
+		return nil, depuri.RedactError(err, uri)
 	}
 	d := &DB{}
 	err = d.Init(ctx, u)

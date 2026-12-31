@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"strconv"
 	"strings"
 
@@ -15,6 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/ti/common-go/dependencies/database"
+	"github.com/ti/common-go/dependencies/internal/jsonerror"
 )
 
 // PageQuery query the documents
@@ -137,28 +137,36 @@ func parseDistinct[T any](ctx context.Context, collection *mongo.Collection,
 	if len(ret) == 0 {
 		return retDistinct, nil
 	}
-	var retJSON string
-	switch t := ret[0].(type) {
-	case int:
-		retJSON = toJSONArray(ret, distinct, func(v any) string { return strconv.Itoa(v.(int)) })
-	case int64:
-		retJSON = toJSONArray(ret, distinct, func(v any) string { return strconv.FormatInt(v.(int64), 10) })
-	case float64:
-		retJSON = toJSONArray(ret, distinct, func(v any) string {
-			return strconv.FormatFloat(v.(float64), 'f', -1, 64)
-		})
-	case string:
-		retJSON = toJSONArray(ret, distinct, func(v any) string { return `"` + v.(string) + `"` })
-	default:
-		slog.Warn("MgoQuery unknown type", "type", t)
+	records, err := distinctRecords[T](ret, distinct)
+	if err != nil {
+		return nil, err
 	}
 	retDistinct.Total = int64(len(ret))
-	var result []*T
-	if err := json.Unmarshal([]byte(retJSON), &result); err != nil {
-		return nil, fmt.Errorf("conver json %s error %w", retJSON, err)
-	}
-	retDistinct.Data = result
+	retDistinct.Data = records
 	return retDistinct, nil
+}
+
+// distinctRecords returns a record for every value, with the value in the field
+// of that JSON name. The values of a field are of whatever types have been
+// written to it, null among them, so each is converted for itself.
+func distinctRecords[T any](values []any, key string) ([]*T, error) {
+	if key == docID {
+		key = "id"
+	}
+	records := make([]*T, 0, len(values))
+	for _, v := range values {
+		record := new(T)
+		doc, err := json.Marshal(map[string]any{key: v})
+		if err == nil {
+			err = json.Unmarshal(doc, record)
+		}
+		if err != nil {
+			// The type and not the value, which is data of a user.
+			return nil, fmt.Errorf("distinct %s: a value of type %T does not fit into %T: %w", key, v, record, jsonerror.Unquoted(err))
+		}
+		records = append(records, record)
+	}
+	return records, nil
 }
 
 type kv struct {
@@ -312,20 +320,6 @@ func getMongoID(idx any) (id any, validate bool) {
 		validate = true
 	}
 	return
-}
-
-func toJSONArray(array []any, key string, toString func(any) string) (ret string) {
-	if key == docID {
-		key = "id"
-	}
-	ret = "["
-	for i, v := range array {
-		if i > 0 {
-			ret += ","
-		}
-		ret += `{"` + key + `":` + toString(v) + `}`
-	}
-	return ret + "]"
 }
 
 const docID = "_id"

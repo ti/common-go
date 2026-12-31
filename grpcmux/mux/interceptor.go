@@ -40,12 +40,8 @@ import (
 	"github.com/ti/common-go/log"
 )
 
-var noLogMethod = map[string]bool{
-	http.MethodConnect: true,
-	http.MethodOptions: true,
-	http.MethodTrace:   true,
-}
-
+// noLogPath are the paths that go to their handler as they are: not logged, not
+// authenticated, not limited.
 var noLogPath = map[string]bool{
 	"/healthz":                           true,
 	"/favicon.ico":                       true,
@@ -77,7 +73,12 @@ func defaultInterceptor(opts *options) func(http.Handler) http.Handler {
 				r = r.WithContext(context.WithValue(r.Context(), headKey{}, true))
 				r.Method = http.MethodGet
 			}
-			if noLogMethod[r.Method] || noLogPath[r.URL.Path] {
+			// OPTIONS comes here when CORS is disabled, and the handler answers
+			// it: a preflight has no credentials (see CORSConfig.Disabled). Every
+			// other method is authenticated, TRACE and CONNECT like the rest: a
+			// handler that does not look at the method, a file server or a
+			// reverse proxy, serves them as it serves a GET.
+			if r.Method == http.MethodOptions || noLogPath[r.URL.Path] {
 				h.ServeHTTP(w, r)
 				return
 			}

@@ -28,7 +28,7 @@ var sqliteMemorySeq atomic.Int64
 //	sqlite:///var/lib/app/app.db   an absolute path
 //	sqlite:data/app.db             a path relative to the working directory
 //	sqlite::memory:                an in-memory database private to the handle
-func (s *SQL) initSQLite(ctx context.Context, u *url.URL) (err error) {
+func (s *SQL) initSQLite(ctx context.Context, u *url.URL, limits poolLimits) (err error) {
 	if !slices.Contains(sql.Drivers(), schemeSQLite) {
 		return errors.New(`the sqlite driver is not linked: import _ "github.com/ti/common-go/dependencies/sql/sqlite"`)
 	}
@@ -47,14 +47,17 @@ func (s *SQL) initSQLite(ctx context.Context, u *url.URL) (err error) {
 		return err
 	}
 	memory := name == sqliteMemory
-	s.DB, err = openDB(schemeSQLite, sqliteDSN(name, query), s.logMode)
+	if memory && limits.maxOpen > 0 {
+		limits.maxOpen++ // s.keep has one, and nobody else gets it
+	}
+	s.DB, err = openDB(schemeSQLite, sqliteDSN(name, query), s.logMode, limits)
 	if err != nil {
 		return err
 	}
 	s.uri, s.scheme, s.dbName = u, schemeSQLite, name
 	if memory {
 		// The database lives as long as one connection to it is open; the
-		// pool is free to close idle ones.
+		// pool is free to close idle ones, after connMaxIdleTime for example.
 		s.keep, err = s.Conn(ctx)
 	} else {
 		err = s.PingContext(ctx)

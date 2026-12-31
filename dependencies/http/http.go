@@ -24,6 +24,8 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ti/common-go/dependencies/internal/jsonerror"
+	depuri "github.com/ti/common-go/dependencies/uri"
 	"github.com/ti/common-go/log"
 )
 
@@ -55,6 +57,7 @@ type HTTP struct {
 	// non-*http.Transport RoundTripper was supplied.
 	baseTransport *http.Transport
 	proxyClients  sync.Map // proxy URL string -> *http.Client
+	metricPaths   pathLabels
 }
 
 // ErrResponseTooLarge is the error of Request for an answer with more bytes than
@@ -78,7 +81,7 @@ func New(ctx context.Context, uri string, opts ...Option) (client *HTTP, err err
 	var u *url.URL
 	u, err = url.Parse(uri)
 	if err != nil {
-		return nil, err
+		return nil, depuri.RedactError(err, uri)
 	}
 	h := &HTTP{
 		client:      o.client,
@@ -141,7 +144,7 @@ func (h *HTTP) Init(ctx context.Context, u *url.URL) error {
 	if h.proxy != "" {
 		var err error
 		if proxyURL, err = url.Parse(h.proxy); err != nil {
-			return fmt.Errorf("parse proxy %q: %w", h.proxy, err)
+			return fmt.Errorf("parse proxy %q: %w", depuri.Redact(h.proxy), depuri.RedactError(err, h.proxy))
 		}
 	}
 	if err := h.initClient(query, timeout, proxyURL); err != nil {
@@ -360,7 +363,10 @@ func (h *HTTP) Request(ctx context.Context, method,
 	}()
 	if h.tracing {
 		var span trace.Span
-		ctx, span = h.otelTracer.Start(ctx, path)
+		// The query can hold a token or an id, and the name of a span is what a
+		// backend groups by.
+		name, _, _ := strings.Cut(path, "?")
+		ctx, span = h.otelTracer.Start(ctx, name)
 		defer span.End()
 	}
 	var resp *http.Response
@@ -389,7 +395,11 @@ func (h *HTTP) Request(ctx context.Context, method,
 				err = json.Unmarshal(respBody, respDataPtr)
 			}
 			if err != nil {
-				err = fmt.Errorf(" can not unmarshal %s to %s for %w ", string(respBody), reflect.TypeOf(respDataPtr), err)
+				// Not what the body says: the error goes to logs, and the answer of
+				// a token endpoint, or of an API with personal data, does not belong
+				// there. logBody=true is for whoever wants it.
+				err = fmt.Errorf("can not unmarshal an answer of %d bytes (status %d, content type %q) to %s: %w",
+					len(respBody), statusCode, resp.Header.Get("Content-Type"), reflect.TypeOf(respDataPtr), jsonerror.Unquoted(err))
 			}
 		}
 	}
@@ -550,8 +560,7 @@ func (h *HTTP) onRequestClose(ctx context.Context,
 		}
 	}
 	if h.metrics != nil {
-		// Query strings are unbounded label values; keep only the path.
-		metricPath, _, _ := strings.Cut(path, "?")
+		metricPath := h.metricPaths.label(path)
 		h.metrics.clientHandledCounter.WithLabelValues(h.uri.Scheme, h.uri.Host, metricPath, strconv.Itoa(statusCode)).Inc()
 		h.metrics.clientHandledHistogram.WithLabelValues(h.uri.Scheme, h.uri.Host, metricPath).Observe(used.Seconds())
 	}

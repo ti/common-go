@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/keepalive"
 
+	"github.com/ti/common-go/grpcmux/internal/exempt"
 	muxlogging "github.com/ti/common-go/grpcmux/logging"
 	"github.com/ti/common-go/grpcmux/mux"
 	"github.com/ti/common-go/log"
@@ -96,10 +97,13 @@ type options struct {
 }
 
 // noAuth reports whether a full method or HTTP path is exempt from
-// authentication.
+// authentication: the answer the HTTP middleware (mux) gives for the same path,
+// which the body limit of calls without authentication relies on.
 func (o *options) noAuth(path string) bool {
-	return slices.ContainsFunc(o.noAuthPrefix, func(prefix string) bool { return strings.HasPrefix(path, prefix) }) ||
-		mux.MatchPath(o.noAuthMethods, path)
+	return exempt.Path(path, func(p string) bool {
+		return slices.ContainsFunc(o.noAuthPrefix, func(prefix string) bool { return strings.HasPrefix(p, prefix) }) ||
+			mux.MatchPath(o.noAuthMethods, p)
+	})
 }
 
 func evaluateOptions(opts []Option) *options {
@@ -153,7 +157,9 @@ func WithAuthFunc(f auth.AuthFunc) Option {
 // not aware of path segments: "/pkg.Service/Token" also exempts
 // "/pkg.Service/TokenAdmin" and "/pkg.Service/Token/anything". Use it for
 // HTTP path trees such as "/public/"; to exempt single methods or whole
-// services use [WithNoAuthMethods]. Calling it again replaces the list.
+// services use [WithNoAuthMethods]. A path with dot segments is exempt only
+// when it is below a prefix with them and without them: "/public/%2e%2e/admin"
+// is not. Calling it again replaces the list.
 func WithNoAuthPrefixes(prefix ...string) Option {
 	return func(o *options) {
 		o.noAuthPrefix = prefix
@@ -167,8 +173,9 @@ func WithNoAuthPrefixes(prefix ...string) Option {
 //	/pkg.Service/*        every method of the service (and any deeper HTTP path)
 //
 // Unlike [WithNoAuthPrefixes], exempting "/pkg.Service/Token" does not exempt
-// "/pkg.Service/TokenAdmin". Both options can be used together; calling this
-// one again adds to the list.
+// "/pkg.Service/TokenAdmin". A path with dot segments has to match with them and
+// without them. Both options can be used together; calling this one again adds
+// to the list.
 func WithNoAuthMethods(patterns ...string) Option {
 	return func(o *options) {
 		o.noAuthMethods = append(slices.Clip(o.noAuthMethods), patterns...)

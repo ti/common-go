@@ -3,10 +3,12 @@ package mqlru
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"os"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 	"uuid"
 
@@ -15,6 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/ti/common-go/dependencies/broker"
+	depuri "github.com/ti/common-go/dependencies/uri"
 	"github.com/ti/common-go/log"
 )
 
@@ -34,7 +37,7 @@ func New(ctx context.Context, configURL string) (*Lru, error) {
 	}
 	u, err := url.Parse(configURL)
 	if err != nil {
-		return nil, err
+		return nil, depuri.RedactError(err, configURL)
 	}
 	cache := &Lru{}
 	return cache, cache.Init(ctx, u)
@@ -54,15 +57,15 @@ func (l *Lru) Init(ctx context.Context, u *url.URL) error {
 	if query.Get("touch") == strFalse {
 		opts = append(opts, ttlcache.WithDisableTouchOnHit[string, []byte]())
 	}
-	if query.Get("mq") == strFalse {
+	if query.Get("mq") == strFalse || u.Host == "memory" {
 		l.disableMQ = true
+	}
+	l.topic = strings.TrimPrefix(u.Path, "/")
+	if !l.disableMQ && l.topic == "" {
+		return errors.New("mqlru: the URI has no topic, want kafka://host:9092/topic (or mq=false for a cache of this process alone)")
 	}
 	l.cache = ttlcache.New[string, []byte](opts...)
 	go l.cache.Start()
-	if u.Host == "memory" {
-		l.disableMQ = true
-		return nil
-	}
 	if l.disableMQ {
 		return nil
 	}
@@ -78,7 +81,6 @@ func (l *Lru) Init(ctx context.Context, u *url.URL) error {
 	} else {
 		l.instanceID = uuid.New().String()
 	}
-	l.topic = u.Path[1:]
 	logger := log.Extract(ctx)
 	err := l.broker.Subscribe(context.Background(),
 		[]string{l.topic}, l.instanceID, func(publication broker.Publication) error {
