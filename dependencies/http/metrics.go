@@ -64,10 +64,10 @@ type pathLabels struct {
 	seen map[string]struct{}
 }
 
-// label returns path without its query, or otherPaths when the client has used
+// label returns the plainPath of path, or otherPaths when the client has used
 // maxMetricPaths other paths already. A path that has a label keeps it.
 func (p *pathLabels) label(path string) string {
-	path, _, _ = strings.Cut(path, "?")
+	path = plainPath(path)
 	p.mu.RLock()
 	_, ok := p.seen[path]
 	full := len(p.seen) >= maxMetricPaths

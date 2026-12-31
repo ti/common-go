@@ -363,7 +363,7 @@ func (h *HTTP) Request(ctx context.Context, method,
 	}()
 	if h.tracing {
 		var span trace.Span
-		ctx, span = h.otelTracer.Start(ctx, spanName(path))
+		ctx, span = h.otelTracer.Start(ctx, plainPath(path))
 		defer span.End()
 	}
 	var resp *http.Response
