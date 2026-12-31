@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
+	semconv "go.opentelemetry.io/otel/semconv/v1.45.0"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -226,7 +226,7 @@ func (h *HTTP) initClient(query url.Values, timeout time.Duration, proxyURL *url
 		rt = h.baseTransport
 	}
 	if h.tracing {
-		rt = otelhttp.NewTransport(rt)
+		rt = traced(rt)
 	}
 	c.Transport = rt
 	h.client = &c
@@ -291,7 +291,7 @@ func (h *HTTP) clientFor(ctx context.Context) *http.Client {
 	tr.Proxy = http.ProxyURL(proxyURL)
 	var rt http.RoundTripper = tr
 	if h.tracing {
-		rt = otelhttp.NewTransport(tr)
+		rt = traced(tr)
 	}
 	c := &http.Client{
 		Transport:     rt,
@@ -363,10 +363,7 @@ func (h *HTTP) Request(ctx context.Context, method,
 	}()
 	if h.tracing {
 		var span trace.Span
-		// The query can hold a token or an id, and the name of a span is what a
-		// backend groups by.
-		name, _, _ := strings.Cut(path, "?")
-		ctx, span = h.otelTracer.Start(ctx, name)
+		ctx, span = h.otelTracer.Start(ctx, spanName(path))
 		defer span.End()
 	}
 	var resp *http.Response
@@ -496,6 +493,10 @@ func (s *shortened) Timeout() bool {
 	}](s.cause)
 	return ok && t.Timeout()
 }
+
+// ErrorType is what a span has in error.type: the type of the cause, as without
+// the shorter text.
+func (s *shortened) ErrorType() string { return semconv.ErrorType(s.cause).Value.AsString() }
 
 // Download the file
 func (h *HTTP) Download(ctx context.Context, downloadURL string, writer io.Writer) (written int64, err error) {
@@ -664,7 +665,7 @@ func (h *HTTP) SetTransport(transport http.RoundTripper) {
 		h.baseTransport = t
 	}
 	if h.tracing {
-		h.client.Transport = otelhttp.NewTransport(transport)
+		h.client.Transport = traced(transport)
 	} else {
 		h.client.Transport = transport
 	}

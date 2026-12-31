@@ -38,7 +38,7 @@ As a dependency field: `Users *dephttp.HTTP` with `users: http://users.svc:8080?
 | `maxIdlePerHost=N` | `64` | Idle connections kept per host |
 | `idleTimeout=90s` | `90s` | How long idle connections are kept |
 | `h2c=true` | off | HTTP/2 without TLS (prior knowledge) for `http://` URLs |
-| `tracing=true` | off | OpenTelemetry client spans |
+| `tracing=true` | off | OpenTelemetry client spans, [without credentials](tracing.md#query-strings) |
 | `log=true`, `logBody=true` | off | Access log, with bodies (truncated to 2 KiB) |
 | `metrics=false` | on | Prometheus `http_client_handled_total` and `http_client_handling_seconds` (labels: scheme, host, path without query, status). The path label has at most 200 values per client; the paths after them count as `other`, so ids in a path do not make a series each |
 | `emitUnpopulated=true` | off | Include zero values in proto request bodies |

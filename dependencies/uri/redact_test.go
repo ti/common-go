@@ -33,7 +33,7 @@ func TestRedactNames(t *testing.T) {
 	for _, name := range []string{
 		"password", "passwd", "client_secret", "corpsecret", "refresh_token", "X-Amz-Security-Token",
 		"code", "js_code", "auth_code", "code_verifier", "key", "api_key", "apikey", "sig", "sign", "signature",
-		"X-Amz-Signature", "assertion", "client_assertion", "ticket", "Code", "API_KEY",
+		"X-Amz-Signature", "X-Amz-Credential", "assertion", "client_assertion", "ticket", "Code", "API_KEY",
 	} {
 		if got, want := Redact("/t?a=1&"+name+"=s3cret"), "/t?a=1&"+name+"=xxxxx"; got != want {
 			t.Errorf("%s: %q, want %q", name, got, want)
@@ -41,7 +41,7 @@ func TestRedactNames(t *testing.T) {
 	}
 	for _, name := range []string{
 		"keyword", "country_code", "status_code", "monkey", "design", "signed_in", "ticket_id", "error_code",
-		"client_id", "X-Amz-Credential", "X-Amz-Date", "redirect_uri", "state",
+		"client_id", "X-Amz-Date", "redirect_uri", "state",
 	} {
 		if raw := "/t?" + name + "=readable"; Redact(raw) != raw {
 			t.Errorf("%s: %q is masked", name, Redact(raw))

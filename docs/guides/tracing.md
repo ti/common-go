@@ -48,7 +48,11 @@ The names are the OpenTelemetry specification's; a Helm chart sets them on the c
 
 Probes arrive every few seconds per pod and would dominate the trace store. They are excluded twice: grpcmux creates no span for `/healthz`, `/readyz`, `/favicon.ico` and `grpc.health.v1.Health` (as it writes no access log for them), and the sampler `Init` installs drops spans with those names whoever started them. `tracing.WithProbeSpans()` keeps them.
 
+## Query strings
+
 Query strings carry authorization codes, tokens and reset links, so the HTTP server span never exports their values: `url.query` keeps the parameter names and replaces every value with `REDACTED` (`code=REDACTED&state=REDACTED`).
+
+The client spans of `dependencies/http` (`?tracing=true`) have the address in `url.full`, where only the values of credentials and the fragment are masked: `https://host/token?client_id=web&client_secret=xxxxx`. It is the rule of its log ([`uri.Redact`](../../dependencies/uri/redact.go)), which knows a credential by the name of the parameter. A value with another name is exported, so do not put a secret into one, nor into the path.
 
 ## Logs
 
