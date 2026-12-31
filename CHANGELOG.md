@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Dependency refresh](#dependency-refresh-unreleased) | unreleased | 2026-12-31 |
 | [A key set without a key](#a-key-set-without-a-key-unreleased) | unreleased | 2026-12-29 |
 | [A field is on a line once](#a-field-is-on-a-line-once-unreleased) | unreleased | 2026-12-29 |
 | [An option that did nothing](#an-option-that-did-nothing-unreleased) | unreleased | 2026-12-29 |
@@ -69,6 +70,12 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Dependency refresh (unreleased)
+
+### Changed
+
+- **Every dependency is at its latest release**, the indirect ones too (among them `klauspost/compress` 1.21, `pierrec/lz4` 4.2, `coder/websocket` 1.8.17, `xdg-go/scram` 1.4.1, `prometheus/common` 0.75, cel-go 0.33.5). `modernc.org/libc` and `modernc.org/memory` stay at the versions that `modernc.org/sqlite` 1.64.0 names: its driver is generated against exactly those. The library has no SDK of a cloud vendor, directly or through another module. **What to do:** nothing.
 
 ## A key set without a key (unreleased)
 
