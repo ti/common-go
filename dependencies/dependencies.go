@@ -137,6 +137,10 @@ func initDepField(ctx context.Context, depElem reflect.Value, dependenciesConfig
 		if !configData.IsNil() {
 			continue
 		}
+		urlStr, hide, err := o.fill(urlStr)
+		if err != nil {
+			return fmt.Errorf("dependency %s: %w", f.Name, err)
+		}
 		required := f.Tag.Get(tagRequired) != "false"
 		if required && urlStr == "" {
 			return fmt.Errorf("dependency %s is required", f.Name)
@@ -145,9 +149,9 @@ func initDepField(ctx context.Context, depElem reflect.Value, dependenciesConfig
 		}
 		if future != nil {
 			future.Go(func(ctx context.Context) error {
-				return initItem(ctx, depElem, &f, i, urlStr, o)
+				return hide(initItem(ctx, depElem, &f, i, urlStr, o))
 			})
-		} else if err := initItem(ctx, depElem, &f, i, urlStr, o); err != nil {
+		} else if err := hide(initItem(ctx, depElem, &f, i, urlStr, o)); err != nil {
 			return err
 		}
 	}

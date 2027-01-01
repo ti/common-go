@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -228,6 +229,38 @@ func TestLogLevelOfNamedStringType(t *testing.T) {
 			t.Fatalf("level = %v after the reload, want ERROR", log.Level())
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+type opened struct{ uri string }
+
+func (o *opened) Init(_ context.Context, uri string) error { o.uri = uri; return nil }
+
+// The password of a dependency is in the environment, and the source names its
+// variable.
+func TestDependencyWithAVariable(t *testing.T) {
+	type config struct {
+		Dependencies struct {
+			dependencies.Dependency
+			DB    *opened
+			Cache *opened `required:"false"`
+		}
+	}
+	t.Setenv("CONFIG_TEST_PASSWORD", "a b/c")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeConfig(t, path, "dependencies:\n  db: db://app:${CONFIG_TEST_PASSWORD}@db/app\n")
+	var cfg config
+	if err := Init(t.Context(), path, &cfg, dependencies.WithVariables(os.LookupEnv)); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Dependencies.DB.uri; got != "db://app:a%20b%2Fc@db/app" {
+		t.Errorf("the dependency was opened with %q", got)
+	}
+
+	writeConfig(t, path, "dependencies:\n  db: db://db/app\n  cache: db://:${CONFIG_TEST_NOT_SET}@cache\n")
+	err := Init(t.Context(), path, new(config), dependencies.WithVariables(os.LookupEnv))
+	if err == nil || err.Error() != "dependency Cache: the variable CONFIG_TEST_NOT_SET is not set" {
+		t.Errorf("a variable that is not set: %v", err)
 	}
 }
 
