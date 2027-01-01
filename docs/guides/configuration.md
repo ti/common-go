@@ -122,6 +122,7 @@ Options passed after `WithConfig` override it, and options before it are overrid
 | Variable | Package | Meaning |
 |---|---|---|
 | `CONFIG_PATH` | `config` | Config URI when none is passed to `Init` |
+| whatever a URI names | `dependencies` | `${NAME}` in a URI of the dependencies, with `dependencies.WithVariables(os.LookupEnv)` ([dependencies.md](dependencies.md#a-password-in-a-variable)) |
 | `PRE_STOP` | `grpcmux` | Wait after turning unready, before stopping servers ([server.md](server.md#graceful-shutdown)) |
 | `GRACEFUL_TIMEOUT` | `graceful` | Overall shutdown deadline (default `6m`) |
 | `PANIC_RECOVERY=false` | `grpcmux` | Disable panic recovery (let panics crash; useful in development) |

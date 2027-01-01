@@ -8,6 +8,7 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 
 | Section | Commits | Dates |
 |---|---|---|
+| [Variables in the URIs of dependencies](#variables-in-the-uris-of-dependencies-unreleased) | unreleased | 2026-12-31 |
 | [Snowflake: every pod has a node](#snowflake-every-pod-has-a-node-unreleased) | unreleased | 2026-12-31 |
 | [MongoDB: the different values of a field](#mongodb-the-different-values-of-a-field-unreleased) | unreleased | 2026-12-31 |
 | [HTTP client: no ids in metrics and span names](#http-client-no-ids-in-metrics-and-span-names-unreleased) | unreleased | 2026-12-31 |
@@ -76,6 +77,14 @@ The four sections dated 2026-11 together are the 2026-Q4 modernization. Its upgr
 | [ConnectRPC, CORS, mongo-driver v2](#connectrpc-cors-mongo-driver-v2-0e201fa-to-4b40ff4-2026-03-03-to-2026-04-24) | `0e201fa` to `4b40ff4` | 2026-03-03 to 2026-04-24 |
 | [Mock database and camelCase JSON](#mock-database-and-camelcase-json-4a9b6a4-to-bba6d1a-2026-01-30-to-2026-02-02) | `4a9b6a4` to `bba6d1a` | 2026-01-30 to 2026-02-02 |
 | [Initial publication](#initial-publication-fdfddd6-to-41d53e1-2025-01-08-to-2025-07-04) | `fdfddd6` to `41d53e1` | 2025-01-08 to 2025-07-04 |
+
+## Variables in the URIs of dependencies (unreleased)
+
+Row W21 in [docs/upgrades/2026-12.md](docs/upgrades/2026-12.md#59-variables-in-the-uris-of-dependencies); the guide is [docs/guides/dependencies.md](docs/guides/dependencies.md#a-password-in-a-variable).
+
+### Added
+
+- **`dependencies.WithVariables(os.LookupEnv)`: a URI can name a variable, `postgres://app:${DB_PASSWORD}@db:5432/app`.** So the password of a dependency can stay out of the configuration, in a Kubernetes Secret for example, while the rest of the address stands where everybody can read it. The value may have any character and is escaped; a URI that is one variable alone, `${DB}`, is a whole URI. A variable that is not set ends the start with its name and that of the dependency, and no error has a value in it. **What to do:** nothing. Without the option `${NAME}` has no meaning, as before.
 
 ## Snowflake: every pod has a node (unreleased)
 

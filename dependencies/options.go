@@ -15,6 +15,7 @@ type options struct {
 	typeCreators    map[reflect.Type]*creator
 	grpcDialOptions []grpc.DialOption
 	sync            bool
+	lookup          func(name string) (string, bool)
 }
 
 type creator struct {

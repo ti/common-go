@@ -62,6 +62,28 @@ err := dependencies.InitMulti(ctx, &deps, map[string]map[string]string{
 
 Group names are matched case-insensitively; groups without configuration are skipped.
 
+## A password in a variable
+
+A password does not have to stand in the configuration. With `dependencies.WithVariables` a URI names a variable, `${NAME}`:
+
+```go
+err := config.Init(ctx, "", &cfg, dependencies.WithVariables(os.LookupEnv))
+```
+
+```yaml
+dependencies:
+  db: postgres://app:${DB_PASSWORD}@db:5432/app
+  hook: https://hooks.example.com/services/${HOOK}
+  cache: ${CACHE}          # the whole URI
+```
+
+- **Inside a URI** a variable is one part of it: a name, a password, a segment of the path or a value in the query. It may have any character. The variable has the password as it is, and the library escapes it. A host with its port is two parts, so it takes two variables or the next form.
+- **A URI that is one variable** and nothing else is the value as it is: a whole URI, in which special characters are escaped already. An empty one counts as no URI, so the field stays nil, or is missing when it is required.
+- **A variable that is not set** is an error at the start, `dependency DB: the variable DB_PASSWORD is not set`, also for a field that is not required. So is a `${` without a name.
+- **In an error** of a dependency that cannot be initialized, `${NAME}` stands for the value again. Whoever logs the URI or hands it on has to leave the value out without this help.
+
+The function looks up a name; `os.LookupEnv` is one, and a store of secrets can be another. Without the option `${NAME}` has no meaning.
+
 ## URI reference
 
 | Field type | Scheme | Example | Notes |
@@ -110,6 +132,7 @@ Each call returns a new configuration, which you may change.
 
 - `dependencies.WithNewFns(fns...)`: constructors, as above. Panics at startup if a function has an unsupported signature.
 - `dependencies.WithGRPCDialOptions(opts...)`: extra `grpc.DialOption`s for every gRPC client created from a URI.
+- `dependencies.WithVariables(lookup)`: `${NAME}` in a URI is the value of a variable ([a password in a variable](#a-password-in-a-variable)).
 - `dependencies.WithSync()`: initialize fields one after another instead of concurrently (useful when debugging start-up order).
 
 ## Writing your own dependency
